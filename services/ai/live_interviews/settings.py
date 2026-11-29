@@ -2,22 +2,26 @@
 
 The agent name must match Rails (`Interviews::JoinLiveService::AGENT_NAME`), because Rails'
 join token asks LiveKit to dispatch exactly that agent. The realtime and transcription models
-are fixed too: Rails bills only these two (`Interviews::LiveConversationBill::MODELS`) and
-refuses a heartbeat that names any other model, so they are not environment settings. Each
+are fixed too: Rails bills only these two, plus the earlier transcription model for workers
+still on older code (`Interviews::LiveConversationBill::MODELS`), and refuses a heartbeat that
+names any other model, so they are not environment settings. Each
 persona always speaks with the same voice. LiveKit itself reads LIVEKIT_URL, LIVEKIT_API_KEY
 and LIVEKIT_API_SECRET.
 """
 
 from pydantic_settings import BaseSettings
 
-from interviews.live_transcription import MODEL as LIVE_TRANSCRIPTION_MODEL
-
 AGENT_NAME = "careerdrafter-live-interviewer"
 
-# The realtime speech model, and the model that captions what the candidate says (the same one
-# the turn-based live captions use). Changing either needs Rails' bill and reservation updated too.
+# The realtime speech model, and the model that transcribes what the candidate says (for their
+# captions and saved answers). Changing either needs Rails' bill (and the realtime model's
+# reservation) updated too.
 REALTIME_MODEL = "gpt-realtime-2.1-mini"
-TRANSCRIPTION_MODEL = LIVE_TRANSCRIPTION_MODEL
+# The cheaper batch transcription model, not the streaming one the turn-based interview's live
+# captions use (interviews/live_transcription.py): it costs about a quarter as much, but sends
+# each committed chunk of speech as one finished transcript instead of word by word.
+TRANSCRIPTION_MODEL = "gpt-transcribe"
+TRANSCRIPTION_MICRODOLLARS_PER_MINUTE = 4_500  # US$0.0045 per minute of audio (75 per second)
 
 # One OpenAI realtime voice per interviewer persona.
 PERSONA_VOICES = {"maya": "marin", "daniel": "cedar", "priya": "shimmer"}

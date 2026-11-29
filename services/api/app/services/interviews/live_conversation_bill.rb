@@ -15,8 +15,14 @@ module Interviews
     STAGE = "live_conversation".freeze
     PROVIDER = "openai".freeze
     REALTIME_MODEL = "gpt-realtime-2.1-mini".freeze
-    TRANSCRIPTION_MODEL = TranscriptionCaptureService::MODEL
-    MODELS = [ REALTIME_MODEL, TRANSCRIPTION_MODEL ].freeze
+    # The live agent's input transcription. It is not the turn-based captions' model
+    # (TranscriptionCaptureService::MODEL): the live agent uses the cheaper batch model.
+    TRANSCRIPTION_MODEL = "gpt-transcribe".freeze
+    # The live agent's earlier transcription model. Still accepted (and priced by the agent that
+    # reports it) so a worker running the earlier code, or a connection it still holds open during
+    # a deploy, is not refused mid-interview.
+    PREVIOUS_TRANSCRIPTION_MODEL = "gpt-live-transcribe".freeze
+    MODELS = [ REALTIME_MODEL, TRANSCRIPTION_MODEL, PREVIOUS_TRANSCRIPTION_MODEL ].freeze
     COUNTS = %w[input_tokens cached_input_tokens output_tokens audio_milliseconds cost_microdollars].freeze
     MAX_COUNT = 1_000_000_000
 

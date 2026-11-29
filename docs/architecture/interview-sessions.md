@@ -340,10 +340,16 @@ For each dispatched job it:
    that ends the candidate's turn after the quiet their "Silence length" setting picks
    (`cd.silence_seconds` in the room contract; the half-second default and semantic detection
    both cut candidates off mid-sentence), far-field
-   noise reduction, and input transcription with `gpt-live-transcribe`, with LiveKit recording off (`record=False`). Spoken
-   text is never logged; logs name only events, error types and refusal codes. Both model names
-   are fixed constants (`live_interviews/settings.py`), not settings: Rails bills only these two
-   (`Interviews::LiveConversationBill::MODELS`) and refuses a heartbeat naming another model
+   noise reduction, and input transcription with `gpt-transcribe`, with LiveKit recording off (`record=False`). Spoken
+   text is never logged; logs name only events, error types and refusal codes. The live
+   interviewer uses the cheaper batch transcription model, not the streaming
+   `gpt-live-transcribe` the turn-based captions use: it costs about a quarter as much
+   (US$0.0045 instead of US$0.017 a minute), but transcribes each candidate turn only once it
+   has ended, so the candidate's caption arrives as one finished line per turn instead of word
+   by word (the interviewer's captions still stream). Both model names
+   are fixed constants (`live_interviews/settings.py`), not settings: Rails bills only these two,
+   plus the earlier `gpt-live-transcribe` so a worker still on older code during a deploy is not
+   refused (`Interviews::LiveConversationBill::MODELS`), and refuses a heartbeat naming another model
    with the code `unknown_usage_model`, which both sides log as an error. Tests on each side
    check the same names.
 
@@ -405,10 +411,13 @@ and without it took "try again" as another offer of the choices. With the realti
 provider may send the candidate's final transcript after the reply it prompted has started, and
 LiveKit runs tools while that reply is generating. So the adapter holds a tool call until every
 candidate turn that has ended (`user_state_changed` from `speaking`) has its final transcript, for
-at most 3 seconds; the decision (save, follow up, move on) then sees the answer the candidate
+at most 8 seconds (`TRANSCRIPT_WAIT_SECONDS`; the batch transcription model starts on a turn
+only once it has ended, so a long answer's transcript can take a few seconds); the decision (save, follow up, move on) then sees the answer the candidate
 gave (livekit-agents `voice/agent_activity.py`, `_on_input_audio_transcription_completed` and
 `_realtime_generation_task_impl`). A transcript that arrives later joins the open answer, or is dropped while the next prompt
-is being asked, never saved to it. The model may also speak a short preamble ("Sure, let's move
+is being asked, never saved to it. A failed transcription adds no text at all (the batch model
+sends no partial text that LiveKit could keep), so the tool call goes on after the full wait
+without that turn's words. The model may also speak a short preamble ("Sure, let's move
 on.") in the same response as a tool call; LiveKit adds that message only after it has played,
 after the tool ran, and speaks the reply to the tool's result on the same `SpeechHandle` one step
 later. The adapter marks a message recorded on a tool call's speech at the tool call's step as a
@@ -643,7 +652,8 @@ usual abandoned state.
 In the web app, an active live session (or a ready one after "Enter interview room") renders
 `LiveInterviewRoom`, whose `useLiveInterviewRoom` hook is the only module that imports
 `livekit-client`. The hook exposes captions from the `lk.transcription` text streams (both
-sides; a segment's interim text is replaced by its later text), the agent's progress attributes
+sides; a segment's interim text is replaced by its later text, which for the candidate's side
+is one finished line per turn), the agent's progress attributes
 (including `menuOffered`, `secondsLeft` and `timeWarning`), `mute(on)`, `choose(option)` and
 `end()`. The room shows hideable captions, "Question N of M", the time left as `m:ss left`, a
 mute toggle, End interview and the references panel for the current saved prompt. Once

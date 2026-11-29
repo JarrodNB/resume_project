@@ -766,7 +766,7 @@ def test_realtime_options_use_the_persona_voice_patient_turn_detection_and_trans
     detection = options["turn_detection"]
     assert (detection.type, detection.silence_duration_ms) == ("server_vad", 2_500)
     assert options["input_audio_noise_reduction"].type == "far_field"
-    assert options["input_audio_transcription"].model == "gpt-live-transcribe"
+    assert options["input_audio_transcription"].model == "gpt-transcribe"
     assert PERSONA_VOICES == {"maya": "marin", "daniel": "cedar", "priya": "shimmer"}
     # Rails dispatches this exact name (services/api/spec/services/interviews/join_live_service_spec.rb).
     assert AGENT_NAME == "careerdrafter-live-interviewer"

@@ -152,11 +152,13 @@ attempts:
   the interview's in-flight operation slots.
 - **Usage.** Each heartbeat carries priced deltas, at most one per model:
   `gpt-realtime-2.1-mini` (`input_tokens`, `cached_input_tokens`, `output_tokens`,
-  `cost_microdollars`) and `gpt-live-transcribe` (`audio_milliseconds`, `cost_microdollars`, or
-  token counts with no cost). Rails adds them to the report's running entries (stage
+  `cost_microdollars`) and `gpt-transcribe` (`audio_milliseconds`, `cost_microdollars`, or
+  token counts with no cost). Rails also accepts the live agent's earlier transcription model,
+  `gpt-live-transcribe`, priced by the agent that reports it, so a worker still on older code
+  during a deploy is not refused. Rails adds them to the report's running entries (stage
   `live_conversation`, one entry per model), which moves the task's known totals, so cost
   reports include a running interview. Heartbeats apply once per sequence. A
-  delta without a price leaves that model's cost unknown for the rest of the connection. Both
+  delta without a price leaves that model's cost unknown for the rest of the connection. The
   model names are fixed in the AI service, not settings; a heartbeat naming any other model is
   refused with the code `unknown_usage_model` and logged as an error on both sides.
 - **Prices.** The AI service prices from LiveKit Agents 1.9's running `AgentSession.usage`
@@ -165,8 +167,10 @@ attempts:
   audio input US$10.00, cached audio input US$0.30, audio output US$20.00, text input US$0.60,
   cached text input US$0.06, text output US$2.40 (`llm/model_prices.py`). These are OpenAI's
   standard rates (checked 2026-11-28). The agent calls OpenAI directly with the AI service's key,
-  so LiveKit Inference's per-minute rates do not apply. Transcription uses the live
-  transcription rate above (US$0.017/minute); token-billed transcription stays unknown.
+  so LiveKit Inference's per-minute rates do not apply. Transcription uses the
+  `gpt-transcribe` rate (US$0.0045/minute, 75 microdollars per second rounded up per heartbeat
+  delta, `TRANSCRIPTION_MICRODOLLARS_PER_MINUTE` in `live_interviews/settings.py`); token-billed
+  transcription stays unknown.
 - **Closing.** `FinishLiveService` finalizes the report. It is known (and the reservation is
   reconciled with the total) only when the agent names its final heartbeat (`final_sequence`)
   and that was the last sequence applied, and every entry has a cost. Otherwise (the owner's

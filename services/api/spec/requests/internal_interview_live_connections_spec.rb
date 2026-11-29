@@ -507,17 +507,17 @@ RSpec.describe "Internal live interview connections", type: :request do
       heartbeat(1)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to eq(receipt)
-      heartbeat(2, billed_seconds_delta: 12, usage: [ realtime_usage, { model: "gpt-live-transcribe", audio_milliseconds: 12_000, cost_microdollars: 3_400 } ])
+      heartbeat(2, billed_seconds_delta: 12, usage: [ realtime_usage, { model: "gpt-transcribe", audio_milliseconds: 12_000, cost_microdollars: 900 } ])
       heartbeat(1)
       expect(response).to have_http_status(:conflict)
       expect(connection.reload).to have_attributes(billed_seconds: 42, heartbeat_sequence: 2)
       task = connection.ai_task.reload
-      expect(task).to have_attributes(input_tokens: 2_000, cached_input_tokens: 800, output_tokens: 600, cost_microdollars: 21_400)
+      expect(task).to have_attributes(input_tokens: 2_000, cached_input_tokens: 800, output_tokens: 600, cost_microdollars: 18_900)
       expect(AiUsage::AttemptEntries.as_hashes(task.ai_usage_attempts.sole)).to contain_exactly(
         { "stage" => "live_conversation", "provider" => "openai", "model" => "gpt-realtime-2.1-mini", "input_tokens" => 2_000,
           "cached_input_tokens" => 800, "output_tokens" => 600, "cost_microdollars" => 18_000 },
-        { "stage" => "live_conversation", "provider" => "openai", "model" => "gpt-live-transcribe", "audio_milliseconds" => 12_000,
-          "cost_microdollars" => 3_400 }
+        { "stage" => "live_conversation", "provider" => "openai", "model" => "gpt-transcribe", "audio_milliseconds" => 12_000,
+          "cost_microdollars" => 900 }
       )
       expect(AiUsage::DailySpend.known_microdollars(user)).to eq(user.ai_tasks.where.not(id: task.id).sum(:cost_microdollars))
     end
@@ -578,6 +578,14 @@ RSpec.describe "Internal live interview connections", type: :request do
       expect(entry).not_to have_key("cost_microdollars")
       heartbeat(2)
       expect(AiUsage::AttemptEntries.as_hashes(connection.ai_task.ai_usage_attempts.sole).sole).not_to have_key("cost_microdollars")
+    end
+
+    it "still accepts the earlier transcription model, so a worker on the earlier code is not refused during a deploy" do
+      claim
+      heartbeat(1, billed_seconds_delta: 12, usage: [ { model: "gpt-live-transcribe", audio_milliseconds: 12_000, cost_microdollars: 3_400 } ])
+      expect(response).to have_http_status(:ok)
+      expect(AiUsage::AttemptEntries.as_hashes(connection.reload.ai_task.ai_usage_attempts.sole).sole).to include(
+        "model" => "gpt-live-transcribe", "audio_milliseconds" => 12_000, "cost_microdollars" => 3_400)
     end
 
     it "refuses usage for a model it does not bill with a distinct code, without changes" do

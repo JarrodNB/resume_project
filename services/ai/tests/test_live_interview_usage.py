@@ -5,7 +5,7 @@ from livekit.agents.metrics import LLMModelUsage, STTModelUsage
 from live_interviews.usage import LiveUsageTotals, heartbeat_usage
 
 REALTIME = "gpt-realtime-2.1-mini"
-TRANSCRIBE = "gpt-live-transcribe"
+TRANSCRIBE = "gpt-transcribe"
 
 
 def totals(*model_usage):
@@ -34,8 +34,8 @@ def test_deltas_report_only_what_is_new_since_the_last_acknowledged_totals():
                     STTModelUsage(provider="api.openai.com", model=TRANSCRIBE, audio_duration=12.5))
     assert heartbeat_usage(second, first) == [
         {"model": REALTIME, "input_tokens": 500, "cached_input_tokens": 0, "output_tokens": 0, "cost_microdollars": 5_000},
-        # $0.017 a minute of audio, rounded up
-        {"model": TRANSCRIBE, "audio_milliseconds": 12_500, "cost_microdollars": 3_542},
+        # $0.0045 a minute of audio: 12.5 seconds x 75 microdollars = 937.5, rounded up
+        {"model": TRANSCRIBE, "audio_milliseconds": 12_500, "cost_microdollars": 938},
     ]
     assert heartbeat_usage(second, second) == []
 

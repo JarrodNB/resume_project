@@ -2,7 +2,7 @@
 
 LiveKit's `AgentSession.usage` keeps running totals per model: the realtime model's tokens
 (`LLMModelUsage`, with audio, text and cached-read splits) and its separately billed input
-transcription (`STTModelUsage`, audio seconds). The runner keeps the totals Rails last
+transcription (`STTModelUsage`, audio seconds, priced per minute). The runner keeps the totals Rails last
 acknowledged; a heartbeat reports only what is new since then. Each delta is priced here from
 the AI service's price table, so Rails stores a known cost. Anything without a known price (image
 tokens, an unexpected model, token-billed transcription) is reported without a cost, which keeps
@@ -15,7 +15,7 @@ from decimal import ROUND_CEILING, Decimal
 
 from livekit.agents.metrics import LLMModelUsage, STTModelUsage
 
-from interviews.live_transcription import MICRODOLLARS_PER_MINUTE
+from live_interviews.settings import TRANSCRIPTION_MICRODOLLARS_PER_MINUTE
 from llm.model_prices import RealtimeUsage, estimate_realtime_cost_microdollars
 
 
@@ -88,7 +88,7 @@ class LiveUsageTotals:
         if self.transcription_input_tokens or self.transcription_output_tokens:
             return None
         seconds = Decimal(str(self.transcription_seconds))
-        return int((seconds * MICRODOLLARS_PER_MINUTE / 60).to_integral_value(rounding=ROUND_CEILING))
+        return int((seconds * TRANSCRIPTION_MICRODOLLARS_PER_MINUTE / 60).to_integral_value(rounding=ROUND_CEILING))
 
     def cost_microdollars(self) -> int:
         """The known part of the cost, for the trace (unknown parts add nothing)."""

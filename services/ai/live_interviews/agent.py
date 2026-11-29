@@ -128,7 +128,11 @@ def realtime_model_options(persona: str) -> dict:
 
 
 MENU_OPTIONS = frozenset({"retry", "next", "feedback"})
-TRANSCRIPT_WAIT_SECONDS = 3.0  # how long a tool call waits for the candidate's late final transcript
+# How long a tool call waits for the candidate's late final transcript. The transcription model
+# transcribes each turn only once it has ended, as one piece, so a long answer's transcript can take
+# a few seconds; 8 seconds leaves room for that. It is only a limit: the call goes on as soon as the
+# transcript arrives, and waits the whole time only when a transcription fails (no text comes).
+TRANSCRIPT_WAIT_SECONDS = 8.0
 # How long leaving (and End interview's RPC answer) waits for reports still on their way to Rails.
 # The browser's End wait (LIVE_END_AGENT_TIMEOUT_MS in apps/web useLiveInterviewRoom.ts) must stay
 # above it: LiveKit cancels this RPC handler at the caller's response timeout.

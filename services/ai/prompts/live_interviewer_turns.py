@@ -135,9 +135,11 @@ def with_choices(text: str, *, last_question: bool) -> str:
     return text.replace("{move_on}", words).replace("{move_on_button}", button)
 
 
-# A room button reaches the model only as the next turn instruction, so the instruction first says
-# which button the candidate pressed; otherwise the model, still seeing its own offer of the
-# choices, may simply offer them again.
+# A room button has no tool call, so the model learns of it from the reply the controller asks for.
+# The press joins the model's conversation as the candidate's message, in brackets ("[The candidate
+# pressed the "Move on" button.]"), and the turn instruction starts with the same words. Without the
+# message the conversation ended with the model's own offer of the choices, and it offered them
+# again instead of asking the next question.
 BUTTON_PRESSED = {
     "retry": "The candidate pressed the \"Try again\" button.",
     "next": "The candidate pressed the \"{move_on_button}\" button.",

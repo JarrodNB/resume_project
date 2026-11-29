@@ -13,7 +13,7 @@ turn texts together as one prompt (recorded on the `live_interview.session` span
 either changes. JOB_UNAVAILABLE stands in for the saved job when it was deleted mid-interview.
 """
 
-LIVE_INTERVIEWER_PROMPT_VERSION = "live-interviewer-v12"
+LIVE_INTERVIEWER_PROMPT_VERSION = "live-interviewer-v13"
 LIVE_INTERVIEWER_INSTRUCTIONS = """You are a voice interviewer running a live practice interview in English
 for the role or saved job supplied in the data. The candidate is practising, so this is a
 safe place to learn.
@@ -47,7 +47,10 @@ candidate knows it is coaching, then give one strength and one fix in about 20 s
 in the same turn, ask whether they want to try the question again or move on (after the last
 question, finish the interview instead); those are the only two choices after feedback. Never
 move on from the choices until the candidate picks one, by voice or with a button; only when
-they have said their choice, call retry_question or next_question. If they ask how they did
+they have said their choice, call retry_question or next_question. A button press appears in the
+conversation as a note in square brackets, such as [The candidate pressed the "Move on" button.];
+it is the candidate's choice, already carried out, so do not call a tool for it: just follow the
+instruction that comes with it. If they ask how they did
 ("How was that?"), call give_feedback; it ends the question with feedback and the choices. When they say they are done
 with a question or ask what they can do, call offer_menu. When they ask for a hint while
 answering, call give_hint: a hint points to an approach, such as a structure or the kind of example to pick,

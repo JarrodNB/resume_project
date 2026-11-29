@@ -117,15 +117,21 @@ def realtime_model_options(persona: str) -> dict:
     second) and semantic detection (which ends a turn as soon as a phrase sounds complete, e.g.
     "I had to use FullStory") both cut candidates off mid-answer. Far-field noise reduction filters room noise and
     the interviewer's own voice from laptop speakers before turn detection and transcription, so
-    they don't count as the candidate talking."""
+    they don't count as the candidate talking.
+
+    Interviews are in English only (the interviewer's instructions say so), so transcription is
+    told the language: without it, noise or the interviewer's echo right after a turn could come
+    back as words in another language (a lone "谢谢。")."""
     return {
         "model": REALTIME_MODEL,
         "voice": PERSONA_VOICES[persona],
         "turn_detection": turn_detection(DEFAULT_SILENCE_MS),
         "input_audio_noise_reduction": NoiseReduction(type="far_field"),
-        "input_audio_transcription": AudioTranscription(model=TRANSCRIPTION_MODEL),
+        "input_audio_transcription": AudioTranscription(model=TRANSCRIPTION_MODEL, language=INTERVIEW_LANGUAGE),
     }
 
+
+INTERVIEW_LANGUAGE = "en"  # ISO-639-1: the only language live interviews are held in
 
 MENU_OPTIONS = frozenset({"retry", "next", "feedback"})
 # How long a tool call waits for the candidate's late final transcript. The transcription model
@@ -178,6 +184,7 @@ class LiveInterviewRunner:
         self._tool_speeches: list[tuple] = []  # (speech handle, its step) of each tool call still speaking
         self._cut_off_speeches: list = []  # speech handles a room choice interrupted, still finishing
         self._instructed_speeches: list = []  # speech handles of the turn instructions we gave
+        self._button_notes: list[tuple] = []  # (speech handle, note) of each room button reply not yet heard
         self._controller = LiveInterviewController()
         self._lock = asyncio.Lock()
         self._tasks: set[asyncio.Task] = set()
@@ -290,9 +297,25 @@ class LiveInterviewRunner:
                                                 interrupted=bool(getattr(item, "interrupted", False)),
                                                 item_id=item.id))
         elif isinstance(item, llm.ChatMessage) and item.role == "user":
+            if self._is_button_note(item):
+                return  # our note of a room button press, not something the candidate said
             task = asyncio.create_task(self._candidate_turn_heard(item.text_content or ""))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
+
+    def _is_button_note(self, item: llm.ChatMessage) -> bool:
+        """Whether this user message is the note of a room button press we added (`GenerateReply.button_note`).
+
+        LiveKit adds it to the conversation and announces it like a transcript, but only inside the
+        reply's own speech (`AgentActivity._realtime_reply_task`, once the speech may start), so it
+        is matched to a reply that is still running, and each note is matched once. Room text
+        input is off (`text_input=False`), so the candidate can't type one either."""
+        for entry in self._button_notes:
+            speech, note = entry
+            if item.text_content == note and not speech.done():
+                self._button_notes.remove(entry)
+                return True
+        return False
 
     async def _candidate_turn_heard(self, text: str) -> None:
         """Hand the controller a final transcript, then let any tool call waiting for it go on."""
@@ -397,15 +420,30 @@ class LiveInterviewRunner:
         speeches = [*self._instructed_speeches, *(handle for handle, _step in self._tool_speeches)]
         return any(any(recorded is item for recorded in speech.chat_items) for speech in speeches)
 
-    def _generate_reply(self, instructions: str):
-        """Have the model speak; returns its SpeechHandle, or None once the session is closed."""
+    def _generate_reply(self, instructions: str, *, button_note: str | None = None):
+        """Have the model speak; returns its SpeechHandle, or None once the session is closed.
+
+        LiveKit's realtime plugin sends `instructions` as the response's instructions after the
+        session instructions (OpenAI would otherwise replace them for this response), so the
+        interviewer's framing still holds. A `button_note` joins the conversation as the
+        candidate's message just before the reply (LiveKit's `user_input`), and that reply may
+        call no tool: the button's choice is already carried out, and a next_question or
+        retry_question for the same press would move the interview twice. If the speech is cut
+        off before it starts, LiveKit adds neither the note nor the reply."""
         try:
-            speech = self._session.generate_reply(instructions=instructions)
+            if button_note is None:
+                speech = self._session.generate_reply(instructions=instructions)
+            else:
+                speech = self._session.generate_reply(instructions=instructions, user_input=button_note,
+                                                      tool_choice="none")
         except RuntimeError as error:
             logger.warning("Live reply skipped: %s", type(error).__name__)
             return None
         self._instructed_speeches = [handle for handle in self._instructed_speeches if not handle.done()]
         self._instructed_speeches.append(speech)
+        self._button_notes = [(handle, note) for handle, note in self._button_notes if not handle.done()]
+        if button_note is not None:  # LiveKit adds the note later, inside the speech's own task
+            self._button_notes.append((speech, button_note))
         return speech
 
     async def choose(self, data: rtc.RpcInvocationData) -> str:
@@ -553,7 +591,7 @@ class LiveInterviewRunner:
 
     async def _carry_out(self, action: LiveAction) -> None:
         if isinstance(action, GenerateReply):
-            self._generate_reply(action.instructions)
+            self._generate_reply(action.instructions, button_note=action.button_note)
         elif isinstance(action, SayClosing):
             speech = self._generate_reply(action.instructions)
             if speech is None:  # nothing can be said, so the closing is over
@@ -807,8 +845,11 @@ async def run_live_interview(ctx, *, rails, read_inputs, make_session, clock=tim
             ctx.room.on("participant_connected", runner.on_participant_connected)
             ctx.room.on("participant_disconnected", runner.on_participant_disconnected)
             ctx.room.on("participant_attributes_changed", runner.on_participant_attributes_changed)
+            # Voice only: room text input (LiveKit's `lk.chat` topic, on by default) would reach the
+            # model as the candidate's words without passing through a spoken turn.
+            room_options = room_io.RoomOptions(close_on_disconnect=False, text_input=False)
             await session.start(LiveInterviewerAgent(instructions=instructions, runner=runner), room=ctx.room,
-                                record=False, room_options=room_io.RoomOptions(close_on_disconnect=False))
+                                record=False, room_options=room_options)
             step("start_session")
 
             def first_words() -> None:

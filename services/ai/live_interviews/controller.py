@@ -299,9 +299,16 @@ ToolEvent = (AskFollowUp | FinishAnswer | RepeatQuestion | NextQuestion | GiveFe
 
 @dataclass(frozen=True)
 class GenerateReply:
-    """Have the realtime model speak now, following these turn instructions."""
+    """Have the realtime model speak now, following these turn instructions.
+
+    `button_note` is set for a room button: a short note of the press ("[The candidate pressed the
+    "Move on" button.]") that joins the model's conversation as the candidate's message just
+    before this reply, so the conversation shows the candidate chose, as a spoken choice would.
+    It is never one of the candidate's answers, and the reply calls no tool: the choice is already
+    carried out."""
 
     instructions: str
+    button_note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -523,8 +530,10 @@ class LiveInterviewController:
             if not self._choice_applies(event):
                 return [ChoiceIgnored()]
             *actions, result = self._tool(MENU_EVENTS[event.option](), pressed=True)
-            # No tool call to reply to, so ask the model to speak, saying which button was pressed.
-            return [*actions, GenerateReply(f"{self._named(BUTTON_PRESSED[event.option])} {result.text}")]
+            # No tool call to reply to, so ask the model to speak, saying which button was pressed,
+            # and put the press in its conversation, where a spoken choice would be.
+            pressed = self._named(BUTTON_PRESSED[event.option])
+            return [*actions, GenerateReply(f"{pressed} {result.text}", button_note=f"[{pressed}]")]
         if isinstance(event, PromptRecorded) and self._question_position is not None:
             # Also after the finish: an answer heard before it still waits for its prompt's receipt.
             return self._prompt_recorded(event)

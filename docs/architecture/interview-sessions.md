@@ -340,7 +340,11 @@ For each dispatched job it:
    that ends the candidate's turn after the quiet their "Silence length" setting picks
    (`cd.silence_seconds` in the room contract; the half-second default and semantic detection
    both cut candidates off mid-sentence), far-field
-   noise reduction, and input transcription with `gpt-transcribe`, with LiveKit recording off (`record=False`). Spoken
+   noise reduction, and input transcription with `gpt-transcribe` told the language is English
+   (`language="en"`; interviews are English only, and without it noise right after a turn came
+   back as a word in another language), with LiveKit recording off (`record=False`) and room text
+   input off (`text_input=False`: the interview is voice only, so typed `lk.chat` text never
+   reaches the model as the candidate's words). Spoken
    text is never logged; logs name only events, error types and refusal codes. The live
    interviewer uses the cheaper batch transcription model, not the streaming
    `gpt-live-transcribe` the turn-based captions use: it costs about a quarter as much
@@ -406,8 +410,21 @@ realtime model speak in reply to it, so the result says what to say next (ask th
 repeat the prompt, give quick feedback, offer the choices, ask question N, close) or why the
 call was refused. A room button has no tool call, so its choice ends with a `generate_reply`
 carrying the same words instead (after interrupting the interviewer), led by which button the
-candidate pressed ("The candidate pressed the "Try again" button."): the model never hears the press,
-and without it took "try again" as another offer of the choices. With the realtime model the
+candidate pressed ("The candidate pressed the "Move on" button."). The model never hears the press,
+so the same words, in square brackets, also join its conversation as the candidate's message just
+before that reply (LiveKit's `user_input`), as a spoken choice would. With only the reply's
+instructions, the conversation still ended with the model's own "try again, or move on?", and it
+asked that again instead of the next question. LiveKit's realtime plugin sends the reply's
+instructions after the session instructions (OpenAI replaces a response's instructions
+otherwise), so the interviewer's framing still applies (livekit-agents `llm/_realtime/openai.py`,
+`RealtimeSession.generate_reply`). LiveKit adds the note only once that reply's speech may start
+(`AgentActivity._realtime_reply_task`), so a reply cut off before it starts adds neither. The
+reply may call no tool (`tool_choice="none"`): the choice is already carried out, and a
+`next_question` for the same press would move on twice. LiveKit announces the note like a final
+transcript (`conversation_item_added`), so the adapter matches it to its still-running reply and
+never hands it to the controller: it is never an answer or a spoken choice. It is an ordinary
+conversation item, so the next opening forgets it with the rest of the question (Move on, Try
+again); "How was that?" keeps it with the current question. With the realtime model the
 provider may send the candidate's final transcript after the reply it prompted has started, and
 LiveKit runs tools while that reply is generating. So the adapter holds a tool call until every
 candidate turn that has ended (`user_state_changed` from `speaking`) has its final transcript, for

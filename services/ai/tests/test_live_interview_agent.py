@@ -184,6 +184,7 @@ class FakeSession:
     def __init__(self):
         self.handlers, self.replies, self.started, self.agent, self.interrupted = {}, [], None, None, 0
         self.handles, self.model_usage, self.closed = [], [], False
+        self.reply_options = []  # each generate_reply's user_input and tool_choice
         self.current_speech = None  # the SpeechHandle playing now, as LiveKit's AgentSession.current_speech
         self.llm = FakeRealtimeModel()
         self.input = FakeAgentInput()
@@ -200,19 +201,30 @@ class FakeSession:
     async def start(self, agent, *, room, record, room_options):
         self.agent = agent
         self.started = {"instructions": agent.instructions, "room": room, "record": record,
-                        "close_on_disconnect": room_options.close_on_disconnect}
+                        "close_on_disconnect": room_options.close_on_disconnect,
+                        "text_input": room_options.text_input}
 
     def interrupt(self):
         if self.closed:
             raise RuntimeError("AgentSession isn't running")
         self.interrupted += 1
 
-    def generate_reply(self, *, instructions):
+    def generate_reply(self, *, instructions, user_input=None, tool_choice=None):
+        """Like LiveKit, a `user_input` joins the conversation as a user message and is announced
+        later, from inside the reply's own speech task, never during this call."""
         if self.closed:
             raise RuntimeError("AgentSession isn't running")
         self.replies.append(instructions)
+        self.reply_options.append({"user_input": user_input, "tool_choice": tool_choice})
         self.handles.append(FakeSpeechHandle())
+        if user_input is not None:
+            asyncio.get_running_loop().call_soon(self._add_user_input, user_input)
         return self.handles[-1]
+
+    def _add_user_input(self, text):
+        item = llm.ChatMessage(role="user", content=[text])
+        self.current_agent.items.append(item)
+        self.handlers["conversation_item_added"](ConversationItemAddedEvent(item=item))
 
     def emit_item(self, role, text, speech=None, *, unprompted=False, interrupted=False):
         """Announce a final message. An interviewer message belongs to the last reply we asked for
@@ -365,6 +377,7 @@ def test_claims_loads_instructions_greets_and_reports_the_spoken_opening():
         assert persona == "priya"
         assert session.started["record"] is False and session.started["room"] is ctx.room
         assert session.started["close_on_disconnect"] is False  # a dropped candidate can come back
+        assert session.started["text_input"] is False  # voice only: typed room text never reaches the model
         # The session instructions hold no questions: each one comes with the turn that asks it.
         assert "Prepared question" not in session.started["instructions"]
         assert "question 1" in session.replies[0].lower() and "Prepared question 1?" in session.replies[0]
@@ -776,6 +789,8 @@ def test_realtime_options_use_the_persona_voice_patient_turn_detection_and_trans
     assert (detection.type, detection.silence_duration_ms) == ("server_vad", 2_500)
     assert options["input_audio_noise_reduction"].type == "far_field"
     assert options["input_audio_transcription"].model == "gpt-transcribe"
+    # Interviews are in English; without the language, noise right after a turn came back as "谢谢。".
+    assert options["input_audio_transcription"].language == "en"
     assert PERSONA_VOICES == {"maya": "marin", "daniel": "cedar", "priya": "shimmer"}
     # Rails dispatches this exact name (services/api/spec/services/interviews/join_live_service_spec.rb).
     assert AGENT_NAME == "careerdrafter-live-interviewer"
@@ -1571,6 +1586,107 @@ def test_a_retried_question_forgets_the_earlier_attempt_once_it_is_asked_again()
         assert session.current_agent.texts() == ["Let's try again: a project?"]
 
     asyncio.run(scenario())
+
+
+BUTTON_NOTE = '[The candidate pressed the "{}" button.]'
+
+
+def test_a_move_on_button_puts_the_press_in_the_conversation_before_the_next_question():
+    """The candidate clicked Move on after feedback. The model's conversation ended with its own
+    offer of the choices, so with only the reply's instructions it offered them again. Now the
+    press is in the conversation, as the candidate's message, like a spoken choice would be."""
+    rails, sessions = FakeRails(claim=CLAIM.model_copy(update={"question_total": 3})), []
+    ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        conversation = session.current_agent
+        choose = ctx.room.local_participant.rpc_methods["interview.choose"]
+        await spoken_reply(session, "Tell me about a project.")
+        session.emit_item("user", "I rebuilt the scheduler.")
+        await settle()
+        _result, speech = await spoken_reply_to_a_tool(session, "offer_menu",
+                                                       text="Quick feedback: clear story. Try again, or move on?")
+        speech.finish()
+        await settle()
+        assert await choose(rpc("next", shown_seq(ctx))) == "accepted"
+        note = BUTTON_NOTE.format("Move on")
+        assert session.replies[-1].startswith('The candidate pressed the "Move on" button.')
+        assert "question 2" in session.replies[-1].lower()
+        assert session.reply_options[-1] == {"user_input": note, "tool_choice": "none"}  # already moved on
+        await settle()
+        assert conversation.texts()[-1] == note  # the model sees the choice before its reply
+        await spoken_reply(session, "Next: how do you handle conflict?")
+        assert conversation.texts() == ["Next: how do you handle conflict?"]  # forgotten with question 1
+
+    asyncio.run(scenario())
+    assert [call[2] for call in rails.calls if call[0] == "answer_finished"] == [
+        {"prompt_message_id": "opening-0", "transcript": "I rebuilt the scheduler."}]
+    assert ("prompt_asked", "live", {"question_position": 1, "kind": "opening",
+                                     "text": "Next: how do you handle conflict?"}) in rails.calls
+
+
+def test_a_how_was_that_button_note_is_never_part_of_the_answer_or_a_spoken_choice():
+    rails, sessions = FakeRails(), []
+    ctx, go = run_interview(rails, sessions, transcript_wait_seconds=0.05)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        conversation = session.current_agent
+        choose = ctx.room.local_participant.rpc_methods["interview.choose"]
+        controller, heard = session.agent._runner._controller, []  # every candidate turn the controller is given
+        handle = controller.handle
+
+        def recording_handle(event):
+            if isinstance(event, live_controller.CandidateTurnFinished):
+                heard.append(event.text)
+            return handle(event)
+        controller.handle = recording_handle
+        await spoken_reply(session, "Tell me about a project.")
+        session.emit_item("user", "I rebuilt the scheduler.")
+        await settle()
+        assert await choose(rpc("feedback", shown_seq(ctx))) == "accepted"
+        note = BUTTON_NOTE.format("How was that?")
+        assert session.reply_options[-1] == {"user_input": note, "tool_choice": "none"}
+        assert "answer so far" in session.replies[-1]
+        await settle()
+        assert conversation.texts()[-1] == note  # kept: it belongs to the current question
+        await spoken_reply(session, "Quick feedback: good start. Carry on.")
+        assert note in conversation.texts()
+        session.emit_item("user", "And it cut failures in half.")
+        await settle()
+        await session.agent.next_question(tool_call())
+        session.emit_item("assistant", "Quick feedback: clear. Try again, or move on?")
+        await settle()
+        # The note was never the candidate speaking at the menu, so the model can't move on for them.
+        assert "not chosen yet" in await session.agent.next_question(tool_call())
+        assert heard == ["I rebuilt the scheduler.", "And it cut failures in half."]
+
+    asyncio.run(scenario())
+    transcripts = [call[2]["transcript"] for call in rails.calls if call[0] == "answer_finished"]
+    assert transcripts and all("pressed" not in transcript for transcript in transcripts)
+    assert transcripts[-1] == "I rebuilt the scheduler. And it cut failures in half."
+
+
+def test_a_try_again_button_note_is_forgotten_with_the_attempt_it_restarted():
+    rails, sessions = FakeRails(), []
+    ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        choose = ctx.room.local_participant.rpc_methods["interview.choose"]
+        await first_question_answered_with_feedback_and_menu(session, choice="Hmm.")
+        assert await choose(rpc("retry", shown_seq(ctx))) == "accepted"
+        assert session.reply_options[-1] == {"user_input": BUTTON_NOTE.format("Try again"), "tool_choice": "none"}
+        await settle()
+        await spoken_reply(session, "Sure, from the top: a project?")
+        assert session.current_agent.texts() == ["Sure, from the top: a project?"]
+
+    asyncio.run(scenario())
+    assert ("question_retried", "live", {"question_position": 0, "retry_number": 1}) in rails.calls
 
 
 def test_a_failed_forget_is_logged_and_the_interview_goes_on(caplog):

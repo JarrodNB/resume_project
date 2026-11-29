@@ -737,15 +737,17 @@ def test_hints_and_retries_wait_until_the_question_has_been_asked_or_feedback_is
 
 
 def test_menu_buttons_map_to_the_same_steps_as_voice_but_ask_the_model_to_speak():
-    # The model never hears a button press, so the reply says which button it was; without that
-    # it took "try again" for another offer of the choices and offered them again.
+    # The model never hears a button press, so the press joins its conversation as a note and the
+    # reply says which button it was; without them, the conversation ended with the model's own
+    # offer of the choices, and it offered them again instead of asking the next question.
     for option, voice, label in (("retry", RetryQuestion(), "Try again"), ("next", NextQuestion(), "Move on")):
         voiced = menu_controller()
         candidate_says(voiced, label)
         by_voice = voiced.handle(voice)
         by_button = click(menu_controller(), option)
         assert by_button[:-1] == by_voice[:-1]
-        assert by_button[-1] == GenerateReply(f'The candidate pressed the "{label}" button. {tool_text(by_voice)}')
+        pressed = f'The candidate pressed the "{label}" button.'
+        assert by_button[-1] == GenerateReply(f"{pressed} {tool_text(by_voice)}", button_note=f"[{pressed}]")
 
 
 def test_retry_starts_the_question_over_instead_of_offering_the_choices_again():

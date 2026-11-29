@@ -30,13 +30,13 @@ from prompts.live_interviewer_turns import (
     FEEDBACK_SO_FAR,
     HINT,
     IDLE_GOODBYE,
-    MENU,
     MENU_AGAIN,
     NO_FEEDBACK_AFTER_RECONNECT,
     NO_RETRIES_ANSWERING,
     NO_RETRIES_AT_MENU,
     NOT_ANSWERED,
     NOT_ASKED,
+    NOT_CHOSEN,
     NOT_STARTED,
     NOTHING_TO_COACH,
     NUDGE,
@@ -182,7 +182,9 @@ class NextQuestion:
 
 @dataclass(frozen=True)
 class GiveFeedback:
-    """Tool call or "How was that?": the candidate wants feedback on their answer."""
+    """Tool call: the interviewer gives feedback. While answering, the model uses it to wrap up the
+    question, so it is the question's end-of-question feedback, followed by the choices. The room's
+    "How was that?" button instead gives feedback on the answer so far (`MenuChoice`)."""
 
 
 @dataclass(frozen=True)
@@ -463,6 +465,9 @@ class LiveInterviewController:
         self._unrecorded_answers: dict[tuple[int, str | None], str] = {}  # answers waiting for their prompt's receipt
         self._answered_prompts = 0  # prompts of the current question with a saved answer
         self._after_feedback: Literal["answering", "menu"] = "menu"  # where the spoken feedback leads
+        # The candidate has spoken since the choices were last offered (in the feedback turn or at the
+        # menu). Only then may the model's next_question or retry_question act at the menu.
+        self._candidate_spoke_at_menu = False
         self._retries = 0  # retries the current question has used
         self._answering_since: float | None = None  # first clock tick while answering the current prompt
         self._nudged = False  # the current prompt's one nudge was given
@@ -517,7 +522,7 @@ class LiveInterviewController:
         if isinstance(event, MenuChoice):  # also before the start or after the end, which ignore it
             if not self._choice_applies(event):
                 return [ChoiceIgnored()]
-            *actions, result = self._tool(MENU_EVENTS[event.option]())
+            *actions, result = self._tool(MENU_EVENTS[event.option](), pressed=True)
             # No tool call to reply to, so ask the model to speak, saying which button was pressed.
             return [*actions, GenerateReply(f"{self._named(BUTTON_PRESSED[event.option])} {result.text}")]
         if isinstance(event, PromptRecorded) and self._question_position is not None:
@@ -553,6 +558,8 @@ class LiveInterviewController:
         if isinstance(event, InterviewerTurnFinished):
             return self._interviewer_turn_finished(event)
         if isinstance(event, CandidateTurnFinished):
+            if self._phase in ("feedback", "menu") and event.text.strip():
+                self._candidate_spoke_at_menu = True  # a choice may follow; never part of the answer
             if self._phase == "answering" and event.text.strip():  # also while a wrap-up waits for quiet
                 first = not self._has_answer()
                 self._answer_pieces.append(event.text.strip())
@@ -593,7 +600,7 @@ class LiveInterviewController:
         self._answered_prompts = event.answer_count
         self._unheard_answers = event.answer_count > 0 or event.current_prompt_answered
         if event.feedback_given or event.current_prompt_kind == "follow_up":
-            self._phase = "menu"
+            self._phase, self._candidate_spoke_at_menu = "menu", False
             return [self._room_state(), GenerateReply(self._named(RESUME_AT_MENU))]
         self._phase, self._prompt_message_id = "answering", event.current_prompt_message_id
         self._prompt = (event.question_position, None)
@@ -677,8 +684,14 @@ class LiveInterviewController:
         if self._menu_since is not None:
             self._menu_since += away
         # While the next turn is saved (asking, feedback), the welcome-back asks for that very
-        # turn (the question or the feedback), so it is saved as intended.
-        welcome = WELCOME_BACK_TO.get(self._phase)
+        # turn (the question or the feedback), so it is saved as intended. Feedback and the menu
+        # offer the choices again, so the candidate chooses afresh.
+        phase = self._phase
+        if phase in ("feedback", "menu"):
+            self._candidate_spoke_at_menu = False
+        if phase == "feedback" and self._after_feedback == "answering":
+            phase = "feedback_so_far"
+        welcome = WELCOME_BACK_TO.get(phase)
         return [GenerateReply(self._named(welcome))] if welcome else []
 
     def _count(self, now: float) -> list[LiveAction]:
@@ -777,14 +790,15 @@ class LiveInterviewController:
         return []
 
     def _feedback_spoken(self, text: str) -> list[LiveAction]:
-        """The words the interviewer actually spoke as feedback are what Rails saves."""
+        """The words the interviewer actually spoke as feedback are what Rails saves. End-of-question
+        feedback already ended by offering the choices in the same turn, so the menu needs no turn of
+        its own; a warning held back during the feedback is said at the next quiet moment."""
         report = ReportFeedbackGiven(self._question_position, text[:FEEDBACK_LIMIT].rstrip())
         self._phase, self._menu_since = self._after_feedback, None
-        if self._phase == "answering":
-            return [report, self._room_state(), *self._speak_when_quiet()]  # a warning held back during feedback
-        return [report, self._room_state(), GenerateReply(self._named(MENU))]  # a held warning follows once the menu is heard
+        return [report, self._room_state(), *self._speak_when_quiet()]
 
-    def _tool(self, event: ToolEvent) -> list[LiveAction]:
+    def _tool(self, event: ToolEvent, *, pressed: bool = False) -> list[LiveAction]:
+        """One tool call by the model, or (`pressed`) the room button that stands for it."""
         if self._question_position is None:
             return [ToolResult(NOT_STARTED)]
         if self._phase in ("closing", "ended"):
@@ -794,7 +808,7 @@ class LiveInterviewController:
         if self._phase == "feedback":
             return [ToolResult(FEEDBACK_FIRST)]
         if self._phase == "menu":
-            return self._menu_tool(event)
+            return self._menu_tool(event, pressed=pressed)
         if isinstance(event, GiveHint | RetryQuestion) and self._phase != "answering":
             return [ToolResult(NOT_ASKED)]
         if isinstance(event, GiveHint):
@@ -805,7 +819,10 @@ class LiveInterviewController:
             return [ToolResult(REPEAT)]
         if isinstance(event, NextQuestion):
             return self._feedback(FEEDBACK_AT_END, then="menu") if self._answer_count() else self._advance()
-        if isinstance(event, OfferMenu) and self._answer_count():
+        # The model offers feedback to wrap a question up, so its give_feedback ends the question
+        # like offer_menu. Only the "How was that?" button asks about the answer so far.
+        wraps_up = isinstance(event, OfferMenu) or (isinstance(event, GiveFeedback) and not pressed)
+        if wraps_up and self._answer_count():
             return self._feedback(FEEDBACK_AT_END, then="menu")
         if not self._has_answer():
             return [ToolResult(NOTHING_TO_COACH if isinstance(event, GiveFeedback) else NOT_ANSWERED)]
@@ -825,8 +842,13 @@ class LiveInterviewController:
         self._new_prompt("follow_up")
         return [*actions, self._room_state(), ToolResult(ASK_FOLLOW_UP)]
 
-    def _menu_tool(self, event: ToolEvent) -> list[LiveAction]:
-        """At the menu only the candidate's choice moves the interview; any choice restarts the idle wait."""
+    def _menu_tool(self, event: ToolEvent, *, pressed: bool) -> list[LiveAction]:
+        """At the menu only the candidate's choice moves the interview: a button, or the model's
+        next_question or retry_question once the candidate has spoken since the choices were offered
+        (the model has called them on its own before anyone chose). A choice restarts the idle wait;
+        a call refused for want of one does not."""
+        if isinstance(event, NextQuestion | RetryQuestion) and not (pressed or self._candidate_spoke_at_menu):
+            return [ToolResult(self._named(NOT_CHOSEN))]
         self._menu_since = None
         if isinstance(event, NextQuestion):
             return self._advance()
@@ -835,6 +857,7 @@ class LiveInterviewController:
         if isinstance(event, RetryQuestion):
             return self._retry(self._named(NO_RETRIES_AT_MENU))
         if isinstance(event, OfferMenu):
+            self._candidate_spoke_at_menu = False  # the choices are asked again, so their answer is the choice
             return [ToolResult(self._named(MENU_AGAIN))]
         return [ToolResult(self._named(CHOOSING))]  # also a hint or a repeat: after feedback only these two choices are left
 
@@ -854,12 +877,15 @@ class LiveInterviewController:
                                                                         self._question(self._question_position))))]
 
     def _feedback(self, instructions: str, *, then: Literal["answering", "menu"]) -> list[LiveAction]:
+        """Feedback leading to the menu also offers the choices in the same turn, so the candidate's
+        choice is awaited from here on."""
         actions = self._save_answer()
+        self._candidate_spoke_at_menu = False
         if self._unheard_answers:  # never invent (or save) feedback on answers this agent didn't hear
             self._phase, self._menu_since = "menu", None
             return [*actions, self._room_state(), ToolResult(self._named(NO_FEEDBACK_AFTER_RECONNECT))]
         self._phase, self._after_feedback = "feedback", then
-        return [*actions, self._room_state(), ToolResult(instructions)]
+        return [*actions, self._room_state(), ToolResult(self._named(instructions))]
 
     def _advance(self) -> list[LiveAction]:
         position = self._question_position

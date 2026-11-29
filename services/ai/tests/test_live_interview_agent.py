@@ -423,16 +423,21 @@ def test_tools_and_candidate_speech_drive_rails_through_a_whole_interview():
         await settle()
         session.emit_item("user", "Fewer failed runs.")
         await settle()
-        assert "Quick feedback:" in await agent.ask_follow_up(tool_call(), "Anything else?")  # the cap is reached
+        feedback = await agent.ask_follow_up(tool_call(), "Anything else?")  # the cap is reached
+        assert "Quick feedback:" in feedback and "move on" in feedback  # the feedback turn offers the choices
+        replies = len(session.replies)
         session.emit_item("assistant", "Quick feedback: clear story. Lead with the result.")
         await settle()
         assert ctx.room.local_participant.attributes[-1] == {
             "cd.question_position": "0", "cd.question_total": "2", "cd.phase": "menu", "cd.state_seq": "8",
             "cd.menu_offered": "true", "cd.seconds_left": "1500", "cd.time_warning": "false",
             "cd.answer_heard": "false"}
-        assert "move on" in session.replies[-1].lower()  # the menu is offered
+        assert len(session.replies) == replies  # no separate turn for the menu
         assert "only two choices" in (await agent.give_hint(tool_call())).lower()  # no hint after feedback
         assert "only two choices" in (await agent.repeat_question(tool_call())).lower()
+        assert "not chosen yet" in await agent.retry_question(tool_call())  # nobody has chosen
+        session.emit_item("user", "Let me try that again.")
+        await settle()
         assert "question 1" in (await agent.retry_question(tool_call())).lower()
         session.emit_item("assistant", "Let's try again: tell me about a project.")
         await settle()
@@ -440,6 +445,8 @@ def test_tools_and_candidate_speech_drive_rails_through_a_whole_interview():
         await settle()
         assert "Quick feedback:" in await agent.offer_menu(tool_call())
         session.emit_item("assistant", "Quick feedback: much sharper.")
+        await settle()
+        session.emit_item("user", "Move on.")
         await settle()
         assert "question 2" in (await agent.next_question(tool_call())).lower()
         session.emit_item("assistant", "Next question: how do you handle conflict?")
@@ -544,6 +551,8 @@ def test_a_stale_room_button_neither_moves_the_interview_nor_cuts_off_the_interv
         session.emit_item("assistant", "Quick feedback: clear.")
         await settle()
         menu = shown_seq(ctx)
+        session.emit_item("user", "Move on.")
+        await settle()
         asking = FakeToolSpeech()
         await session.agent.next_question(tool_call(asking))  # "move on", said out loud
         asking.num_steps += 1  # the tool's result is in: its reply asks question 2
@@ -1101,8 +1110,10 @@ def test_words_spoken_with_a_tool_call_are_a_preamble_and_the_reply_after_its_re
         await call_with_preamble("ask_follow_up", "What changed?", preamble="Sure.", reply="What changed for the team?")
         session.emit_item("user", "Fewer failed runs.")
         await settle()
-        await call_with_preamble("next_question", preamble="Okay.", reply="Quick feedback: clear story.")
-        assert "finish the interview" in session.replies[-1].lower()  # the menu follows the real feedback, at the last question
+        feedback = await call_with_preamble("next_question", preamble="Okay.", reply="Quick feedback: clear story.")
+        assert "finish the interview" in feedback  # the feedback offers the choices, at the last question
+        session.emit_item("user", "Let's finish.")
+        await settle()
         await call_with_preamble("next_question", preamble="Sure, let's wrap up.", reply="Thank you. Goodbye!")
 
     asyncio.run(scenario())
@@ -1491,7 +1502,7 @@ async def spoken_reply(session, text):
     await settle()
 
 
-async def first_question_answered_with_feedback_and_menu(session):
+async def first_question_answered_with_feedback_and_menu(session, choice="Move on."):
     await spoken_reply(session, "Tell me about a project.")
     session.emit_item("user", "I rebuilt the scheduler.")
     await settle()
@@ -1500,9 +1511,11 @@ async def first_question_answered_with_feedback_and_menu(session):
     speech.finish()
     session.emit_item("user", "Fewer failed runs.")
     await settle()
-    _result, speech = await spoken_reply_to_a_tool(session, "offer_menu", text="Quick feedback: clear story.")
+    _result, speech = await spoken_reply_to_a_tool(session, "offer_menu",
+                                                   text="Quick feedback: clear story. Try again, or move on?")
     speech.finish()
-    await spoken_reply(session, "Try again, or move on?")  # the menu, spoken after the feedback
+    session.emit_item("user", choice)  # the candidate's choice
+    await settle()
 
 
 def test_once_the_next_question_is_asked_the_model_forgets_the_earlier_ones_but_keeps_the_current_one():
@@ -1519,7 +1532,7 @@ def test_once_the_next_question_is_asked_the_model_forgets_the_earlier_ones_but_
         assert conversation.texts() == [
             "Tell me about a project.", "I rebuilt the scheduler.", "function_call", "function_call_output",
             "What changed for the team?", "Fewer failed runs.", "function_call", "function_call_output",
-            "Quick feedback: clear story.", "Try again, or move on?"]
+            "Quick feedback: clear story. Try again, or move on?", "Move on."]
 
         state(AgentStateChangedEvent(old_state="listening", new_state="speaking"))
         result, speech = await spoken_reply_to_a_tool(session, "next_question", text="Next: how do you handle conflict?")
@@ -1550,7 +1563,7 @@ def test_a_retried_question_forgets_the_earlier_attempt_once_it_is_asked_again()
     async def scenario():
         await go()
         session = sessions[0][1]
-        await first_question_answered_with_feedback_and_menu(session)
+        await first_question_answered_with_feedback_and_menu(session, choice="Let me try again.")
         result, speech = await spoken_reply_to_a_tool(session, "retry_question", text="Let's try again: a project?")
         assert "question 1" in result.lower()
         speech.finish()
@@ -1577,9 +1590,10 @@ def test_a_failed_forget_is_logged_and_the_interview_goes_on(caplog):
         assert len(conversation.items) == 13  # kept as it was
         session.emit_item("user", "I listen first.")
         await settle()
-        _result, speech = await spoken_reply_to_a_tool(session, "offer_menu", text="Quick feedback: good.")
+        _result, speech = await spoken_reply_to_a_tool(session, "offer_menu", text="Quick feedback: good. Again?")
         speech.finish()
-        await spoken_reply(session, "Try again, or move on?")
+        session.emit_item("user", "Move on.")
+        await settle()
         _result, speech = await spoken_reply_to_a_tool(session, "next_question", text="Question three: a failure?")
         speech.finish()
         await settle()
@@ -1599,7 +1613,7 @@ def test_an_interviewer_that_is_never_quiet_keeps_the_earlier_questions(caplog, 
     async def scenario():
         await go()
         session = sessions[0][1]
-        await first_question_answered_with_feedback_and_menu(session)
+        await first_question_answered_with_feedback_and_menu(session, choice="Let me try again.")
         await spoken_reply_to_a_tool(session, "retry_question", text="Let's try again: a project?")  # never finishes
         await asyncio.sleep(0.1)
         assert session.current_agent.updates == []

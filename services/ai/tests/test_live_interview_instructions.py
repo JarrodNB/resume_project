@@ -3,6 +3,7 @@
 from database.live_interview_inputs import LiveInterviewInputs
 from live_interviews.instructions import build_live_instructions, live_question_blocks
 from privacy.known_contact import KnownContact
+from prompts.live_interviewer_turns import opening_instructions
 from schemas.interview_setup import InterviewSetup
 
 ROLE = {"title": "Laboratory technician", "responsibilities": ["Maintain instruments", "Log results"],
@@ -104,3 +105,15 @@ def test_tells_the_interviewer_to_answer_the_candidates_own_questions():
     lower = " ".join(build_live_instructions(inputs()).split()).lower()
     assert "when the candidate asks you something" in lower
     assert "never ignore their question or turn it back on them" in lower
+
+
+def test_follow_ups_fit_the_kind_of_question():
+    """A follow-up about "your part" made no sense after a hypothetical design question."""
+    lower = " ".join(build_live_instructions(inputs()).split()).lower()
+    assert "for a hypothetical, technical or knowledge question, ask about their approach" in lower
+    assert "unless they described their own past work" in lower
+
+
+def test_the_first_greeting_never_thanks_the_candidate_for_something_they_did_not_say():
+    first = opening_instructions(0, "<question>\nHow would you design it?\n</question>")
+    assert "have not said anything yet" in first and "do not thank them" in first

@@ -503,25 +503,35 @@ and ask the current question. Each question then runs like this:
    can't talk over the opening. Later, an unprompted reply, and a question the candidate cut off
    (`interrupted`), is not saved. Once the room is quiet the interviewer acknowledges them and
    asks the question or follow-up again (at most `ASKS_AGAIN` times).
-3. When a question with at least one answer is done (`next_question` or `offer_menu`, or no
-   follow-up is left at the cap), the controller does not advance. It runs the coaching loop:
+3. When a question with at least one answer is done (`next_question`, `offer_menu` or the
+   model's own `give_feedback`, or no follow-up is left at the cap), the controller does not
+   advance. It runs the coaching loop:
    - **Quick feedback.** The tool result asks the interviewer to step out of role with "Quick
-     feedback:" and give one strength and one fix in about 20 seconds, and nothing else. The
-     next final interviewer turn is that feedback: its spoken words (cut to 1,500 characters, the
+     feedback:", give one strength and one fix in about 20 seconds and then, in the same turn,
+     ask in one short sentence whether the candidate wants to try the question again or move on.
+     The next final interviewer turn is that feedback: its spoken words (including that closing
+     question) (cut to 1,500 characters, the
      controller's `FEEDBACK_LIMIT`; a test on each side pins it to `InterviewSessionQuestion::LIVE_FEEDBACK_LIMIT`)
      are reported through `feedback_given` (`question_position`, `text`).
      `RecordLiveFeedbackService` saves them on the current question's nullable `live_feedback`
      (check constraint 1–1,500 characters); later feedback replaces it and a repeat of the same
      words changes nothing. Saving what was spoken, rather than a text the model passes to a
      tool, keeps the review true to what the candidate heard.
-   - **The menu.** The controller then has the model offer the two choices left, Try again or
-     Move on (after the last question, Try again or Finish interview: the menu texts name the
-     second choice through `with_choices`), and publishes `cd.menu_offered` `true`. Hearing the question again or getting a hint
-     is no use once the question's feedback is given, so neither is offered there. From the menu
-     it never moves on without a choice: by voice the model calls `retry_question` or
-     `next_question`; the room buttons send the RPC options `retry` and `next`, which map to the
-     same controller events. Other tools (follow-ups, `finish_answer`, `repeat_question`,
-     `give_hint`) are refused with "only two choices… wait for their choice".
+   - **The menu.** Once the feedback turn is heard the controller goes straight to the menu with
+     the two choices left, Try again or Move on (after the last question, Try again or Finish
+     interview: the texts name the second choice through `with_choices`), and publishes
+     `cd.menu_offered` `true`. The menu takes no turn of its own: the feedback already asked, so
+     there is no extra model reply, and no menu prompt to race with the candidate's answer.
+     Hearing the question again or getting a hint is no use once the question's feedback is
+     given, so neither is offered there. From the menu it never moves on without a choice: the
+     room buttons send the RPC options `retry` and `next`, which map to the same controller
+     events, and by voice the model calls `retry_question` or `next_question`. The model's calls
+     count only if the candidate has said something since the choices were offered (in the
+     feedback turn, or again after `offer_menu` or a welcome-back); otherwise the
+     result says the candidate has not chosen yet and to wait. (The model has called
+     `next_question` straight after its own feedback.) What the candidate says during feedback
+     or at the menu is never added to the answer. Other tools (follow-ups, `finish_answer`,
+     `repeat_question`, `give_hint`) are refused with "only two choices… wait for their choice".
    - **Hints** are offered only while answering: one points to an approach (a structure, the kind
      of example), never a finished answer or wording to recite. They save nothing.
    - **Try again** restarts the whole question: the controller drops unsaved words, reports
@@ -535,15 +545,17 @@ and ask the current question. Each question then runs like this:
      retried request never clears the new attempt; a third retry or a skipped number is
      refused, and the controller also refuses a third and has the interviewer say so and
      re-offer the other choices.
-   - **"How was that?"** (`give_feedback`, or the room's `feedback` option) while answering
-     saves the answer so far, gives quick feedback on it (saved the same way) and returns to the
-     answer; from the menu it gives feedback again and re-offers the menu.
+   - **"How was that?"** The room's `feedback` button while answering saves the answer so far,
+     gives quick feedback on it (saved the same way) and returns to the answer. The model's own
+     `give_feedback` while answering is the question's end-of-question feedback above, because
+     the model uses it to wrap a question up. From the menu either gives feedback again, ending
+     with the choices again.
    - **Clock.** The adapter sends `Tick(now)` (monotonic seconds) about once a second. Once per
      prompt, after about three minutes of answering, the interviewer politely cuts in to ask
      the candidate to wrap up. A menu that waits three minutes without any choice has the
      interviewer say a short goodbye through its own speech handle and then finishes with reason
      `idle` once that goodbye is heard as a turn or has played. Every choice at the menu
-     restarts that wait (the 45-minute connection cap below still bounds it). The model is told not to time the candidate itself.
+     restarts that wait, though a `next_question` or `retry_question` refused for want of a choice does not (the 45-minute connection cap below still bounds it). The model is told not to time the candidate itself.
    A question with no answer at all moves on directly, as before.
 4. Move on (`next`) from the menu reports `question_advanced` (`question_position`). `AdvanceLiveQuestionService`
    uses `Interviews::QuestionProgression`, shared with `AcceptTurnService` and
@@ -683,7 +695,8 @@ and `participant_connected` events (any non-agent participant) into `CandidateLe
 clock stops counting (so nothing is billed), the nudge and menu idle waits stand still, and
 heartbeats carry on so Rails knows the agent is alive. A wrap-up from a heartbeat finishes at once
 without a closing. Back within 2 minutes, the interviewer welcomes them back in a sentence and
-carries on from the same place: it repeats the current prompt (the answer so far is kept), or
+carries on from the same place: it repeats the current prompt (the answer so far is kept), gives
+the feedback that was due (ending with the choices unless it was "How was that?" feedback), or
 offers the menu choices again. After 2 minutes away the agent saves the pending answer, finishes
 with `disconnected` (completed with an answer, abandoned without) and leaves. A fresh agent
 that starts in an empty room waits the same way; a candidate whose join arrives while the agent
@@ -766,7 +779,8 @@ seconds. With 2 minutes left the controller sets `cd.time_warning` `true` and th
 says so once, at the next quiet moment. The user's live budget (below) is never shown or warned
 about. While a question or follow-up is still to be asked, or feedback is still to be given,
 the warning waits until that turn has been heard, because the next interviewer turn then is saved as the
-prompt or the feedback. The nudge is only said while answering and the menu prompt only at the
+prompt or the feedback. After feedback that ends with the choices, the warning is said at the
+next quiet moment at the menu. The nudge is only said while answering and a repeated menu prompt only at the
 menu, where nothing is saved; a welcome-back in those saved phases is itself the turn (it asks
 the question or gives the feedback), so it is saved as intended. When the session clock reaches
 zero, or a heartbeat answer says `wrap_up`, it wraps up:

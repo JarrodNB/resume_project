@@ -118,6 +118,11 @@ def asked_and_recorded(controller, position=0, message_id="opening-0"):
     assert controller.handle(PromptRecorded(question_position=position, message_id=message_id)) == []
 
 
+def candidate_says(controller, words="Move on."):
+    """The candidate says something (at the menu: their choice)."""
+    return controller.handle(CandidateTurnFinished(text=words))
+
+
 def tool_text(actions):
     results = [action for action in actions if isinstance(action, ToolResult)]
     assert len(results) == 1 and actions[-1] is results[0]
@@ -285,7 +290,8 @@ def test_choosing_next_from_the_menu_advances_and_asks_the_next_opening():
     asked_and_recorded(controller)
     controller.handle(CandidateTurnFinished(text="My answer."))
     assert controller.handle(NextQuestion())[0] == ReportAnswerFinished(prompt_message_id="opening-0", transcript="My answer.")
-    controller.handle(InterviewerTurnFinished(text="Quick feedback: good. Add a number."))
+    controller.handle(InterviewerTurnFinished(text="Quick feedback: good. Add a number. Try again or move on?"))
+    assert candidate_says(controller) == []  # the choice is never part of the answer
     actions = controller.handle(NextQuestion())
     assert actions[:2] == [
         ReportQuestionAdvanced(question_position=0),
@@ -309,6 +315,7 @@ def test_moving_on_without_an_answer_reports_only_the_advance():
 
 def test_the_last_question_closes_warmly_then_finishes_and_ends():
     controller = menu_controller(position=4)
+    candidate_says(controller, "Let's finish.")
     actions = controller.handle(NextQuestion())
     assert actions[:2] == [
         ReportQuestionAdvanced(question_position=4),
@@ -333,6 +340,7 @@ def finishes_with(actions, reason):
 def test_a_closing_that_is_never_heard_as_a_turn_still_finishes_after_twenty_seconds():
     """The closing may be spoken only as a preamble or cut off with no text, so the room must not stay open."""
     controller = menu_controller(position=4)
+    candidate_says(controller, "Let's finish.")
     controller.handle(Tick(now=0.0))
     controller.handle(NextQuestion())
     controller.handle(InterviewerTurnFinished(text="Sure.", preamble=True))
@@ -461,20 +469,18 @@ def test_moving_on_from_an_answered_question_gives_quick_feedback_before_advanci
     assert "Quick feedback:" in text and "strength" in text and "fix" in text
 
 
-def test_the_spoken_feedback_is_saved_then_the_menu_is_offered_and_published():
+def test_the_feedback_turn_offers_the_choices_and_is_saved_then_the_menu_is_published_without_another_turn():
     controller, _ = started_controller()
     asked_and_recorded(controller)
     controller.handle(CandidateTurnFinished(text="My answer."))
-    controller.handle(NextQuestion())
-    actions = controller.handle(InterviewerTurnFinished(text=" Quick feedback: clear example. Lead with the result. "))
-    assert actions[:2] == [
-        ReportFeedbackGiven(question_position=0, text="Quick feedback: clear example. Lead with the result."),
+    feedback = tool_text(controller.handle(NextQuestion())).lower()
+    assert "same turn" in feedback and "try the question again or move on" in feedback
+    assert "hint" not in feedback and "hear the question again" not in feedback  # no use once feedback is given
+    spoken_text = " Quick feedback: clear example. Lead with the result. Try again or move on? "
+    assert controller.handle(InterviewerTurnFinished(text=spoken_text)) == [
+        ReportFeedbackGiven(question_position=0, text=spoken_text.strip()),
         Shown(seconds_left=1_500, question_position=0, question_total=5, phase="menu", menu_offered=True),
     ]
-    assert isinstance(actions[2], GenerateReply) and len(actions) == 3
-    menu = actions[2].instructions.lower()
-    assert "try the question again or move on" in menu
-    assert "hint" not in menu and "hear the question again" not in menu  # no use once feedback is given
 
 
 def test_after_the_last_question_the_choices_are_try_again_or_finish_the_interview():
@@ -482,9 +488,9 @@ def test_after_the_last_question_the_choices_are_try_again_or_finish_the_intervi
     controller, _ = started_controller(position=4, total=5)
     asked_and_recorded(controller, position=4, message_id="opening-4")
     controller.handle(CandidateTurnFinished(text="My answer."))
-    controller.handle(NextQuestion())
-    menu = controller.handle(InterviewerTurnFinished(text="Quick feedback: clear example."))[-1].instructions.lower()
-    assert "try the question again or finish the interview" in menu and "move on" not in menu
+    feedback = tool_text(controller.handle(NextQuestion())).lower()
+    assert "try the question again or finish the interview" in feedback and "move on" not in feedback
+    controller.handle(InterviewerTurnFinished(text="Quick feedback: clear example. Try again or finish?"))
     assert "finish the interview" in tool_text(controller.handle(OfferMenu()))
     assert "finish the interview" in tool_text(controller.handle(GiveHint()))  # still only the two choices
     pressed = click(controller, "next")
@@ -520,16 +526,16 @@ def test_the_menu_never_moves_on_by_itself():
         assert len(actions) == 1 and "wait for their choice" in tool_text(actions).lower()
 
 
-def test_how_was_that_mid_answer_gives_feedback_then_returns_to_the_answer():
+def test_how_was_that_button_mid_answer_gives_feedback_then_returns_to_the_answer():
     controller, _ = started_controller()
     asked_and_recorded(controller)
     controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
-    actions = controller.handle(GiveFeedback())
+    actions = click(controller, "feedback")
     assert actions[:2] == [
         ReportAnswerFinished(prompt_message_id="opening-0", transcript="I rebuilt the scheduler."),
         Shown(seconds_left=1_500, question_position=0, question_total=5, phase="feedback"),
     ]
-    assert "answer so far" in tool_text(actions)
+    assert isinstance(actions[-1], GenerateReply) and "answer so far" in actions[-1].instructions
     assert controller.handle(InterviewerTurnFinished(text="Quick feedback: good start. Say what changed.")) == [
         ReportFeedbackGiven(question_position=0, text="Quick feedback: good start. Say what changed."),
         Shown(seconds_left=1_500, question_position=0, question_total=5, phase="answering"),
@@ -537,6 +543,67 @@ def test_how_was_that_mid_answer_gives_feedback_then_returns_to_the_answer():
     controller.handle(CandidateTurnFinished(text="Missed runs halved."))
     assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(
         prompt_message_id="opening-0", transcript="I rebuilt the scheduler. Missed runs halved.")
+
+
+def test_the_models_own_give_feedback_while_answering_ends_the_question_with_feedback_and_the_choices():
+    """A live interview's question 3: the model wrapped the answer up with give_feedback, its
+    feedback offered "try again or move on", and the candidate said "Move on." That choice must not
+    join the answer, and it is what lets next_question move on."""
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "I split the work between a planner and two workers.")
+    actions = controller.handle(GiveFeedback())
+    assert actions[:2] == [
+        ReportAnswerFinished(prompt_message_id="opening-0",
+                             transcript="I split the work between a planner and two workers."),
+        Shown(seconds_left=1_500, question_position=0, question_total=5, phase="feedback"),
+    ]
+    text = tool_text(actions)
+    assert "Quick feedback:" in text and "try the question again or move on" in text and "answer so far" not in text
+    feedback = "Quick feedback: clear plan. Name a trade-off. Want to try again or move on?"
+    assert spoken(controller.handle(InterviewerTurnFinished(text=feedback))) == [
+        ReportFeedbackGiven(question_position=0, text=feedback)]  # no second turn for the menu
+    assert candidate_says(controller) == []  # "Move on." is a choice, not more of the answer
+    actions = controller.handle(NextQuestion())
+    assert not any(isinstance(action, ReportAnswerFinished) for action in actions)
+    assert actions[0] == ReportQuestionAdvanced(question_position=0)
+    assert "question 2" in tool_text(actions).lower()
+
+
+def test_the_menu_does_not_move_on_until_the_candidate_has_spoken_or_pressed_a_button():
+    """A live interview's question 1: right after the feedback offered the choices, the model called
+    next_question itself and question 2 was asked, though the candidate never chose."""
+    controller = menu_controller()
+    controller.handle(Tick(now=0.0))
+    for tool in (NextQuestion(), RetryQuestion()):
+        actions = controller.handle(tool)
+        assert len(actions) == 1
+        text = tool_text(actions)
+        assert "not chosen yet" in text and "try the question again or move on" in text
+    controller.handle(Tick(now=100.0))
+    # A refused call is not a choice, so the menu's idle wait goes on from where it was.
+    actions = controller.handle(Tick(now=180.0))
+    assert any(isinstance(action, SayClosing) for action in actions)
+
+
+def test_offering_the_choices_again_at_the_menu_waits_for_a_new_answer():
+    controller = menu_controller()
+    candidate_says(controller, "What can I do now?")
+    assert "ask the candidate again" in tool_text(controller.handle(OfferMenu())).lower()
+    assert "not chosen yet" in tool_text(controller.handle(NextQuestion()))
+    candidate_says(controller)
+    assert controller.handle(NextQuestion())[0] == ReportQuestionAdvanced(question_position=0)
+
+
+def test_a_choice_spoken_over_the_end_of_the_feedback_counts():
+    """The feedback turn offers the choices, so a "move on" heard before that turn is reported counts."""
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "My answer.")
+    controller.handle(NextQuestion())
+    candidate_says(controller)  # heard while the feedback is still being spoken
+    controller.handle(InterviewerTurnFinished(text="Quick feedback: clear. Again or move on?", interrupted=True))
+    assert controller.handle(NextQuestion())[0] == ReportQuestionAdvanced(question_position=0)
 
 
 def test_feedback_needs_an_answer_and_waits_while_it_is_being_spoken():
@@ -554,9 +621,10 @@ def test_feedback_from_the_menu_replaces_the_saved_feedback_and_offers_the_menu_
     actions = controller.handle(GiveFeedback())
     assert actions[0] == Shown(seconds_left=1_500, question_position=0, question_total=5, phase="feedback")
     assert "Quick feedback:" in tool_text(actions)
-    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: more detail on the result."))
-    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: more detail on the result.")
-    assert actions[1].menu_offered is True and isinstance(actions[2], GenerateReply)
+    assert "try the question again or move on" in tool_text(actions)
+    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: more detail on the result. Again?"))
+    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: more detail on the result. Again?")
+    assert actions[1].menu_offered is True and len(actions) == 2
 
 
 def test_long_feedback_is_saved_within_the_rails_limit():
@@ -581,6 +649,7 @@ def test_after_feedback_a_repeat_or_a_hint_is_refused_and_the_two_choices_stand(
 
 def test_try_again_restarts_the_whole_question_and_the_new_attempt_replaces_the_old():
     controller = menu_controller()
+    candidate_says(controller, "Let me try again.")
     actions = controller.handle(RetryQuestion())
     assert actions[:2] == [
         ReportQuestionRetried(question_position=0, retry_number=1),
@@ -600,12 +669,14 @@ def test_try_again_restarts_the_whole_question_and_the_new_attempt_replaces_the_
 def test_a_third_retry_is_refused_politely_and_the_other_choices_are_offered():
     controller = menu_controller()
     for number in (1, 2):
+        candidate_says(controller, "Try again.")
         assert controller.handle(RetryQuestion())[0] == ReportQuestionRetried(question_position=0, retry_number=number)
         controller.handle(InterviewerTurnFinished(text="Tell me about a project."))
         controller.handle(PromptRecorded(question_position=0, message_id="opening-0"))
         controller.handle(CandidateTurnFinished(text=f"Attempt {number + 1}."))
         controller.handle(NextQuestion())
         controller.handle(InterviewerTurnFinished(text="Quick feedback: better."))
+    candidate_says(controller, "Try again.")
     actions = controller.handle(RetryQuestion())
     assert len(actions) == 1
     text = tool_text(actions).lower()
@@ -619,13 +690,16 @@ def test_retries_already_used_before_a_restart_count_toward_the_limit():
     controller.handle(CandidateTurnFinished(text="My answer."))
     controller.handle(NextQuestion())
     controller.handle(InterviewerTurnFinished(text="Quick feedback: good."))
+    candidate_says(controller, "Try again.")
     assert "both retries" in tool_text(controller.handle(RetryQuestion())).lower()
+    candidate_says(controller)
     controller.handle(NextQuestion())
     controller.handle(InterviewerTurnFinished(text="Next question."))
     controller.handle(PromptRecorded(question_position=2, message_id="opening-2"))
     controller.handle(CandidateTurnFinished(text="Answer two."))
     controller.handle(NextQuestion())
     controller.handle(InterviewerTurnFinished(text="Quick feedback: fine."))
+    candidate_says(controller, "Try again.")
     assert controller.handle(RetryQuestion())[0] == ReportQuestionRetried(question_position=2, retry_number=1)
 
 
@@ -666,7 +740,9 @@ def test_menu_buttons_map_to_the_same_steps_as_voice_but_ask_the_model_to_speak(
     # The model never hears a button press, so the reply says which button it was; without that
     # it took "try again" for another offer of the choices and offered them again.
     for option, voice, label in (("retry", RetryQuestion(), "Try again"), ("next", NextQuestion(), "Move on")):
-        by_voice = menu_controller().handle(voice)
+        voiced = menu_controller()
+        candidate_says(voiced, label)
+        by_voice = voiced.handle(voice)
         by_button = click(menu_controller(), option)
         assert by_button[:-1] == by_voice[:-1]
         assert by_button[-1] == GenerateReply(f'The candidate pressed the "{label}" button. {tool_text(by_voice)}')
@@ -693,6 +769,7 @@ def test_a_room_button_that_no_longer_matches_the_interview_is_ignored():
     choice from an older room state changes nothing (no second advance, no feedback, no reply)."""
     controller = menu_controller()
     menu = controller.shown_seq
+    candidate_says(controller)
     assert controller.handle(NextQuestion())[0] == ReportQuestionAdvanced(0)  # "move on", said out loud
     assert controller.handle(MenuChoice("next", state_seq=menu)) == [ChoiceIgnored()]
     controller.handle(InterviewerTurnFinished(text="Tell me about a conflict."))
@@ -843,6 +920,7 @@ def test_counted_time_excludes_the_waiting_menu_and_is_billed_in_heartbeats():
     for now in (60.0, 120.0, 200.0):
         assert controller.handle(Tick(now=now)) == []  # the menu waits for free
     assert controller.handle(HeartbeatDue()) == [SendHeartbeat(sequence=2, billed_seconds_delta=0)]
+    candidate_says(controller)
     actions = controller.handle(NextQuestion())
     assert clock_states(actions) == [(1_460, False)]
     controller.handle(Tick(now=210.0))
@@ -952,16 +1030,31 @@ def test_a_warning_due_while_feedback_is_being_given_waits_until_the_feedback_ha
     assert controller.handle(InterviewerTurnFinished(text="About two minutes left.")) == []  # not feedback
 
 
-def test_a_warning_held_through_feedback_is_said_as_soon_as_the_feedback_ends_in_quiet():
+def test_a_warning_held_through_feedback_is_said_as_soon_as_the_feedback_and_choices_end_in_quiet():
     controller, _ = started_controller()
     controller.handle(Tick(now=0.0))
     asked_and_recorded(controller)
     controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
     controller.handle(GiveFeedback())
     controller.handle(Tick(now=1_390.0))
-    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: good start."))
-    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: good start.")
+    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: good start. Again or move on?"))
+    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: good start. Again or move on?")
+    assert actions[1].phase == "menu"
     assert len(said(actions)) == 1 and "two minutes" in said(actions)[0].instructions.lower()
+
+
+def test_a_warning_held_through_feedback_waits_until_the_interviewer_stops_talking_at_the_menu():
+    controller, _ = started_controller()
+    controller.handle(Tick(now=0.0))
+    asked_and_recorded(controller)
+    controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
+    controller.handle(NextQuestion())
+    controller.handle(SpeakingChanged("interviewer", True))
+    controller.handle(Tick(now=1_390.0))
+    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: good start. Again or move on?"))
+    assert actions[1].phase == "menu" and said(actions) == []  # still playing
+    warning = said(controller.handle(SpeakingChanged("interviewer", False)))
+    assert len(warning) == 1 and "two minutes" in warning[0].instructions.lower()
 
 
 def test_a_time_warning_while_the_opening_is_being_asked_is_said_once_it_has_been_heard():
@@ -1081,6 +1174,28 @@ def test_the_menu_is_offered_again_on_return_and_its_idle_wait_ignores_the_time_
     assert isinstance(controller.handle(Tick(now=290.0))[1], SayClosing)
 
 
+def test_a_candidate_back_during_feedback_hears_the_feedback_that_leads_where_it_was_going():
+    """End-of-question feedback ends with the choices; "How was that?" feedback goes back to the answer."""
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "My answer.")
+    controller.handle(NextQuestion())
+    controller.handle(CandidateLeft(now=0.0))
+    welcome = controller.handle(CandidateJoined(now=10.0))[0].instructions
+    assert "welcome" in welcome.lower() and "try the question again or move on" in welcome
+    controller.handle(InterviewerTurnFinished(text="Welcome back. Quick feedback: clear. Again or move on?"))
+    assert "not chosen yet" in tool_text(controller.handle(NextQuestion()))
+
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "My answer.")
+    click(controller, "feedback")
+    controller.handle(CandidateLeft(now=0.0))
+    welcome = controller.handle(CandidateJoined(now=10.0))[0].instructions
+    assert "answer so far" in welcome and "move on" not in welcome
+    assert controller.handle(InterviewerTurnFinished(text="Quick feedback: good start."))[1].phase == "answering"
+
+
 def test_nothing_new_is_said_while_the_candidate_is_away():
     controller, _ = started_controller()
     asked_and_recorded(controller)
@@ -1150,6 +1265,8 @@ def test_a_resumed_agent_offers_the_menu_after_feedback_or_when_a_follow_up_it_n
         assert actions[0] == Shown(seconds_left=900, question_position=1, question_total=5, phase="menu",
                                               menu_offered=True)
         assert "try the question again or move on" in actions[1].instructions.lower()
+        assert "not chosen yet" in tool_text(controller.handle(NextQuestion()))  # nobody chose yet
+        candidate_says(controller)
         assert controller.handle(NextQuestion())[0] == ReportQuestionAdvanced(question_position=1)
 
 
@@ -1165,6 +1282,7 @@ def test_a_resumed_agent_never_gives_or_saves_feedback_on_answers_it_did_not_hea
         assert "reconnect" in text and "move on" in text
         assert not any(isinstance(action, ReportFeedbackGiven) for action in actions)
         assert controller.handle(InterviewerTurnFinished(text="Sorry, I can't comment on that part.")) == []
+        candidate_says(controller, "Let me try again.")
         assert controller.handle(RetryQuestion())[0] == ReportQuestionRetried(question_position=1, retry_number=1)
         controller.handle(InterviewerTurnFinished(text="Tell me about a conflict."))
         controller.handle(PromptRecorded(question_position=1, message_id="opening-1"))
@@ -1218,6 +1336,7 @@ def preamble(text):
 
 def test_a_preamble_before_the_last_next_question_does_not_cut_the_closing():
     controller = menu_controller(position=4)
+    candidate_says(controller, "Finish, please.")
     controller.handle(NextQuestion())
     assert controller.handle(preamble("Sure, let's wrap up.")) == []
     assert controller.handle(InterviewerTurnFinished(text="Thank you so much. Goodbye!"))[1] == ReportFinish(
@@ -1240,9 +1359,9 @@ def test_a_preamble_before_give_feedback_is_not_saved_as_the_feedback():
     controller.handle(CandidateTurnFinished(text="My answer."))
     controller.handle(NextQuestion())
     assert controller.handle(preamble("Okay, let me think about that.")) == []
-    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: clear example."))
-    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: clear example.")
-    assert isinstance(actions[-1], GenerateReply) and "move on" in actions[-1].instructions  # the menu follows it
+    actions = controller.handle(InterviewerTurnFinished(text="Quick feedback: clear example. Again or move on?"))
+    assert actions[0] == ReportFeedbackGiven(question_position=0, text="Quick feedback: clear example. Again or move on?")
+    assert actions[-1].phase == "menu"  # the feedback offered the choices itself
 
 
 def test_answers_to_a_prompt_rails_has_not_recorded_yet_are_reported_once_it_is():
@@ -1324,6 +1443,7 @@ def test_a_refused_prompt_for_another_question_only_drops_its_waiting_answer():
     controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
     controller.handle(NextQuestion())  # the answer waits for the opening's receipt
     controller.handle(InterviewerTurnFinished(text="Quick feedback: clear."))
+    candidate_says(controller)
     controller.handle(NextQuestion())
     asked_and_recorded(controller, position=1, message_id="opening-1")
     assert controller.handle(PromptNotSaved(question_position=0)) == []  # question 1 is no longer current
@@ -1495,6 +1615,7 @@ def test_the_interviewer_is_given_only_the_question_it_is_asked_to_ask_now():
     controller.handle(FinishAnswer())
     feedback = controller.handle(InterviewerTurnFinished(text="Quick feedback: clear."))
     assert not any("Prepared question" in action.instructions for action in feedback if isinstance(action, GenerateReply))
+    candidate_says(controller)
     text = tool_text(controller.handle(NextQuestion()))
     assert "question 2" in text.lower() and "Prepared question 2?" in text and "Prepared question 3?" not in text
 
@@ -1513,8 +1634,9 @@ def test_each_asked_opening_lets_the_model_forget_what_came_before_but_a_follow_
     assert forgets(controller.handle(InterviewerTurnFinished(text="What changed?", item_id="item-f1"))) == []
     controller.handle(CandidateTurnFinished("Fewer failed runs."))
     controller.handle(FinishAnswer())  # the cap: feedback, then the menu
-    assert forgets(controller.handle(InterviewerTurnFinished(text="Quick feedback: clear.", item_id="item-fb"))) == []
-    assert forgets(controller.handle(InterviewerTurnFinished(text="Try again or move on?", item_id="item-menu"))) == []
+    assert forgets(controller.handle(InterviewerTurnFinished(text="Quick feedback: clear. Again?", item_id="item-fb"))) == []
+    assert forgets(controller.handle(InterviewerTurnFinished(text="Take your time.", item_id="item-menu"))) == []
+    candidate_says(controller, "Again, please.")
     assert "question 1" in tool_text(controller.handle(RetryQuestion())).lower()
     assert forgets(controller.handle(InterviewerTurnFinished(text="Again: a project?", item_id="item-retry"))) == [
         ForgetEarlierTurns("item-retry")]

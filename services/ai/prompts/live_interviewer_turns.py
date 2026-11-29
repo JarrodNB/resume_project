@@ -37,8 +37,9 @@ def ask_again_instructions(kind: str, question_position: int, question: str) -> 
 
 def opening_instructions(question_position: int, question: str) -> str:
     """The greeting and the current question at the start (a warmer greeting for question 1)."""
-    greeting = ("Greet the candidate warmly in one short sentence in your interviewer style, "
-                "then ask " if question_position == 0 else
+    greeting = ("Greet the candidate warmly in one short sentence in your interviewer style. They have not "
+                "said anything yet, so do not thank them or refer to anything they said. Then ask "
+                if question_position == 0 else
                 "Greet the candidate briefly and say you will continue the interview, then ask ")
     return greeting + ask_question_instructions(question_position, question)
 
@@ -48,19 +49,22 @@ ENDED = "The interview has ended. Do not ask anything else."
 NOT_ANSWERED = "The candidate has not answered yet. Let them answer before you continue."
 ANSWER_SAVED = ("The answer is saved. Ask one follow-up with ask_follow_up if it would help, "
                 "or call next_question to move on.")
-ASK_FOLLOW_UP = ("Ask that follow-up now in one short, natural spoken question. Then stop and let the "
-                 "candidate answer.")
+ASK_FOLLOW_UP = ("Ask that follow-up now in one short, natural spoken question that fits the question and what "
+                 "they said. Then stop and let the candidate answer.")
 REPEAT = ("Repeat the current question or follow-up now, clearly and with the same meaning. You may "
           "rephrase it slightly. Do not ask anything new.")
+# End-of-question feedback offers the choices in the same turn; the controller then waits at the
+# menu without another turn.
+CHOICE_AFTER_FEEDBACK = ("Then, in the same turn, ask in one short sentence whether they want to try the question "
+                         "again or {move_on}, and wait for their choice. Do not ask the next question.")
 FEEDBACK_AT_END = ("This question is done. Step out of the interviewer role now: start with \"Quick feedback:\" "
                    "and, in about 20 seconds, give one specific strength and one specific fix for the candidate's "
-                   "answers to this question. Give only the feedback in this turn: do not offer choices yet and do "
-                   "not ask the next question.")
+                   "answers to this question. " + CHOICE_AFTER_FEEDBACK)
 FEEDBACK_SO_FAR = ("Step out of the interviewer role now: start with \"Quick feedback:\" and, in about 20 seconds, "
                    "give one specific strength and one specific fix for the candidate's answer so far. Then invite "
                    "them to carry on with their answer. Do not ask anything new.")
 FEEDBACK_AGAIN = ("Start with \"Quick feedback:\" and, in about 20 seconds, give the candidate one specific strength "
-                  "and one specific fix for their answers to this question. Give only the feedback in this turn.")
+                  "and one specific fix for their answers to this question. " + CHOICE_AFTER_FEEDBACK)
 NOTHING_TO_COACH = "The candidate has not answered yet, so there is nothing to give feedback on. Let them answer."
 NO_FEEDBACK_AFTER_RECONNECT = (
     "You reconnected partway through this question and did not hear the candidate's earlier answers. Say briefly "
@@ -72,12 +76,12 @@ STILL_ANSWERING = ("The candidate's answer is still very short, so they have pro
                    "ask a follow-up or move on yet. If they stopped mid-sentence, say only a brief \"Mm-hm, go on.\" "
                    "Otherwise invite them, in one short sentence, to say a bit more about the same thing. Then let "
                    "them talk.")
-MENU = ("Now ask the candidate in one short, friendly sentence whether they want to try the question again or {move_on}. "
-        "Then stop and wait for their choice. Never go ahead until they choose.")
 CHOOSING = ("The candidate is choosing whether to try the question again or {move_on}; those are the only two choices "
             "now. Do not ask anything new; wait for their choice.")
 MENU_AGAIN = ("Ask the candidate again in one short sentence whether they want to try the question again or {move_on}. "
               "Then wait for their choice.")
+NOT_CHOSEN = ("The candidate has not chosen yet, so nothing changed. Do not move on, and do not ask the choices again. "
+              "Wait for them to say whether they want to try the question again or {move_on}.")
 NOT_ASKED = "The question has not been asked yet. Ask it first."
 RETRY = ("The candidate chose to try this question again, and it starts over now. Do not offer the choices again. "
          "Say a few words such as \"Sure, let's take it from the top.\", then ask {question}")
@@ -103,6 +107,7 @@ WELCOME_BACK_TO = {
     "answering": WELCOME_BACK + ("repeat the current question or follow-up clearly, with the same meaning, and let "
                                  "them answer."),
     "feedback": WELCOME_BACK + "give your quick feedback. " + FEEDBACK_AGAIN,
+    "feedback_so_far": WELCOME_BACK + "give your quick feedback on their answer so far. " + FEEDBACK_SO_FAR,
     "menu": WELCOME_BACK + MENU_AGAIN[0].lower() + MENU_AGAIN[1:],
 }
 TIME_WARNING = ("In one short sentence, tell the candidate there are about two minutes left, so they can start to "

@@ -697,7 +697,10 @@ class LiveInterviewerAgent(Agent):
     @function_tool
     async def ask_follow_up(self, context: RunContext, question_text: str) -> str:
         """Ask one follow-up about the candidate's answer to the current question. Call this before
-        you speak the follow-up; the result says whether to ask it or to move on instead.
+        you speak the follow-up; the result says whether to ask it or to move on instead. The
+        follow-up must fit the question: for a hypothetical, technical or knowledge question, ask
+        about their approach, a trade-off or a detail of what they said, not about their part or
+        role, unless they described their own past work.
 
         Args:
             question_text: The follow-up question you want to ask, in a few words.
@@ -716,14 +719,16 @@ class LiveInterviewerAgent(Agent):
 
     @function_tool
     async def next_question(self, context: RunContext) -> str:
-        """Move on from the current question when you have no more follow-ups for it. The result says
-        which question to ask next, or how to close the interview after the last one."""
+        """Move on from the current question when you have no more follow-ups for it, or when the
+        candidate has said they want to move on after feedback. The result says what to do next:
+        give feedback, ask the next question, close the interview, or wait for their choice."""
         return await self._runner.tool(NextQuestion(), context.speech_handle)
 
     @function_tool
     async def give_feedback(self, context: RunContext) -> str:
-        """Use when the candidate asks how they did ("How was that?"). The result says how to give the
-        quick feedback; the words you then speak are saved as the feedback."""
+        """Use when the candidate asks how they did ("How was that?"). This ends the current question:
+        the result says how to give the quick feedback and then offer the choices; the words you
+        then speak are saved as the feedback."""
         return await self._runner.tool(GiveFeedback(), context.speech_handle)
 
     @function_tool
@@ -739,8 +744,8 @@ class LiveInterviewerAgent(Agent):
 
     @function_tool
     async def retry_question(self, context: RunContext) -> str:
-        """Use when the candidate wants to try the whole question again. The result says whether a retry
-        is left and what to ask."""
+        """Use when the candidate has said they want to try the whole question again. The result says
+        whether a retry is left and what to ask."""
         return await self._runner.tool(RetryQuestion(), context.speech_handle)
 
 

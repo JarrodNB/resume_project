@@ -112,9 +112,29 @@ describe('streaming transcription', () => {
     vi.useFakeTimers()
     try {
       const final = capture.finish()
-      await vi.advanceTimersByTimeAsync(10_000)
+      await vi.advanceTimersByTimeAsync(24_900)
+      expect(setup.callbacks.fallback).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(100)
       expect(await final).toBeNull()
       expect(setup.callbacks.fallback).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('accepts the finished words when they arrive several seconds after pausing, with no partial text first', async () => {
+    const setup = fixture()
+    const capture = startStreamingTranscription({} as MediaStream, setup.callbacks, setup.authorize, setup.dependencies)
+    await vi.waitFor(() => expect(setup.socket.onopen).toBeTypeOf('function'))
+    setup.socket.onopen!({} as Event)
+    setup.message({ type: 'ready' })
+    vi.useFakeTimers()
+    try {
+      const final = capture.finish()
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(setup.callbacks.text).not.toHaveBeenCalled()
+      setup.message({ type: 'final', text: 'I led the migration.', captureId: 'capture' })
+      expect(await final).toBe('I led the migration.')
+      expect(setup.callbacks.text).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+      expect(setup.callbacks.fallback).not.toHaveBeenCalled()
     } finally { vi.useRealTimers() }
   })
 
@@ -124,7 +144,7 @@ describe('streaming transcription', () => {
     await vi.waitFor(() => expect(setup.socket.onopen).toBeTypeOf('function'))
     setup.socket.onopen!({} as Event)
     setup.message({ type: 'ready' })
-    setup.socket.bufferedAmount = 300_000
+    setup.socket.bufferedAmount = 500_000
     setup.process(new Float32Array([0.5, 0.5, 0.5, 0.5]))
     expect(await capture.finish()).toBeNull()
     expect(setup.callbacks.fallback).toHaveBeenCalledOnce()

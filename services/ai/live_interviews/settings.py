@@ -17,9 +17,9 @@ AGENT_NAME = "careerdrafter-live-interviewer"
 # captions and saved answers). Changing either needs Rails' bill (and the realtime model's
 # reservation) updated too.
 REALTIME_MODEL = "gpt-realtime-2.1-mini"
-# The cheaper batch transcription model, not the streaming one the turn-based interview's live
-# captions use (interviews/live_transcription.py): it costs about a quarter as much, but sends
-# each committed chunk of speech as one finished transcript instead of word by word.
+# The cheaper batch transcription model (the turn-based interview's captions use it too,
+# interviews/live_transcription.py): it costs about a quarter as much as the streaming model, but
+# sends each committed chunk of speech as one finished transcript instead of word by word.
 TRANSCRIPTION_MODEL = "gpt-transcribe"
 TRANSCRIPTION_MICRODOLLARS_PER_MINUTE = 4_500  # US$0.0045 per minute of audio (75 per second)
 

@@ -13,6 +13,8 @@ module Interviews
     # Terra covers its 120,000-character prompt cap at one token per character ($0.12)
     # plus 4,096 preparation output tokens ($0.02).
     RESERVATIONS = { %w[transcription openai gpt-transcribe] => 9_000,
+      # The earlier streaming caption model (120 seconds at $0.017/minute), still used by an AI
+      # process on older code during a deploy (TranscriptionCaptureService::PREVIOUS_MODEL).
       %w[transcription openai gpt-live-transcribe] => 34_000,
       %w[speech openai gpt-4o-mini-tts] => 250_000,
       %w[screening typesafe jev-1.13.0] => 10_000,

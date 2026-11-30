@@ -237,7 +237,7 @@ describe('InterviewPage', () => {
     expect(screen.queryByRole('radiogroup', { name: 'Microphone' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     await userEvent.click(screen.getByRole('radio', { name: 'Streaming' }))
-    expect(screen.getByText(/Fills in as you speak using OpenAI/)).toBeVisible()
+    expect(screen.getByText(/Fills in when you pause, using OpenAI/)).toBeVisible()
     expect(screen.queryByRole('radiogroup', { name: 'Thinking time' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: 'Automatic' }))
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Thinking time' })).getByRole('radio', { name: '10 sec' }))
@@ -1754,6 +1754,29 @@ describe('hands-free answers', () => {
     expect(recorder.resume).not.toHaveBeenCalled()
     for (const _second of [2, 1]) await advance(1000)
     expect(state.answerText).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+  })
+
+  it('in streaming mode, ends the answer on silence once the microphone has heard speech, before any words arrive', async () => {
+    rememberMicrophone({ handsFree: true }, 'streaming')
+    recorder.effectiveMode = 'streaming'
+    renderInterview()
+    await advance(1000)
+    expect(recorder.start).toHaveBeenCalledOnce()
+    recorder.status = 'recording'
+    act(() => recorder.refresh())
+    expect(screen.getByText(/Your words appear in Your answer a few seconds after you pause recording/)).toBeVisible()
+    await advance(5000)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    microphone.level = 0.2
+    await advance(1000)
+    microphone.level = 0
+    await advance(2300)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    await advance(300)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    finishTranscript('I led the migration.')
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.')
+    expect(screen.getByText('Sending in 3…')).toBeVisible()
   })
 
   it('starts no countdown and keeps listening when the final transcript is blank', async () => {

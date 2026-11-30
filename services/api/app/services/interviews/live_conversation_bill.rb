@@ -15,8 +15,8 @@ module Interviews
     STAGE = "live_conversation".freeze
     PROVIDER = "openai".freeze
     REALTIME_MODEL = "gpt-realtime-2.1-mini".freeze
-    # The live agent's input transcription. It is not the turn-based captions' model
-    # (TranscriptionCaptureService::MODEL): the live agent uses the cheaper batch model.
+    # The live agent's input transcription: the cheaper batch model, the same one the turn-based
+    # captions use (TranscriptionCaptureService::MODEL), listed here so this bill names its own models.
     TRANSCRIPTION_MODEL = "gpt-transcribe".freeze
     # The live agent's earlier transcription model. Still accepted (and priced by the agent that
     # reports it) so a worker running the earlier code, or a connection it still holds open during

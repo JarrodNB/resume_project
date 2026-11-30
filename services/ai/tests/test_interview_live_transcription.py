@@ -68,12 +68,13 @@ class Owner:
 
 
 class Provider:
-    def __init__(self, *, completion=None, hold=False):
+    def __init__(self, *, completion=None, hold=False, deltas=True):
         self.events = asyncio.Queue()
         self.events.put_nowait({"type": "session.updated", "session": {"type": "transcription"}})
         self.sent = []
         self.closed = False
         self.hold = hold
+        self.deltas = deltas
         self.completion = completion or {
             "type": "conversation.item.input_audio_transcription.completed", "item_id": "answer",
             "transcript": "My answer", "usage": {"type": "duration", "seconds": 0.1},
@@ -82,7 +83,7 @@ class Provider:
     async def send(self, data):
         message = json.loads(data)
         self.sent.append(message)
-        if message["type"] == "input_audio_buffer.append":
+        if message["type"] == "input_audio_buffer.append" and self.deltas:
             self.events.put_nowait({"type": "conversation.item.input_audio_transcription.delta", "item_id": "answer", "delta": "My"})
         elif message["type"] == "input_audio_buffer.commit" and not self.hold:
             self.events.put_nowait({"type": "input_audio_buffer.committed", "item_id": "answer"})
@@ -95,14 +96,14 @@ class Provider:
         self.closed = True
 
 
-def run_relay(frames, *, completion=None, deny=False, hold=False):
+def run_relay(frames, *, completion=None, deny=False, hold=False, deltas=True):
     browser, owner = Browser(frames), Owner(deny=deny)
     owner.browser = browser
     provider = None
 
     async def connect():
         nonlocal provider
-        provider = Provider(completion=completion, hold=hold)
+        provider = Provider(completion=completion, hold=hold, deltas=deltas)
         return provider
 
     async def run():
@@ -115,9 +116,27 @@ def run_relay(frames, *, completion=None, deny=False, hold=False):
 def test_live_answer_commits_once_and_saves_before_final():
     browser, owner, provider = run_relay([AUTH, {"bytes": AUDIO}, COMMIT])
     assert browser.events[-1] == {"type": "final", "text": "My answer", "captureId": "owned"}
-    assert owner.calls[-1] == ("finish", {"capture_id": "owned", "transcript": "My answer", "usage": {"audio_milliseconds": 100, "cost_microdollars": 29}})
+    # US$0.0045 a minute: 0.1 seconds x 75 microdollars = 7.5, rounded up
+    assert owner.calls[-1] == ("finish", {"capture_id": "owned", "transcript": "My answer", "usage": {"audio_milliseconds": 100, "cost_microdollars": 8}})
     assert sum(message["type"] == "input_audio_buffer.commit" for message in provider.sent) == 1
     assert provider.closed and browser.closed
+
+
+def test_session_uses_the_batch_model_in_english_and_tells_rails_which_model_it_uses():
+    _, owner, provider = run_relay([AUTH, {"bytes": AUDIO}, COMMIT])
+    transcription = provider.sent[0]["session"]["audio"]["input"]["transcription"]
+    assert transcription == {"model": "gpt-transcribe", "language": "en"}
+    # Rails records the usage under this model (services/api TranscriptionCaptureService::MODELS).
+    assert owner.calls[0] == ("redeem", {"token": "opaque", "model": "gpt-transcribe"})
+    assert live_transcription.MICRODOLLARS_PER_MINUTE == 4_500
+
+
+def test_finished_text_without_any_partial_text_still_saves_the_answer():
+    """The batch model may send only the completed transcript, after the commit."""
+    browser, owner, _ = run_relay([AUTH, {"bytes": AUDIO}, COMMIT], deltas=False)
+    assert [event["type"] for event in browser.events] == ["ready", "final"]
+    assert browser.events[-1] == {"type": "final", "text": "My answer", "captureId": "owned"}
+    assert [action for action, _ in owner.calls] == ["redeem", "finish"]
 
 
 def test_session_telemetry_records_safe_outcome_and_usage(session_trace):
@@ -127,7 +146,7 @@ def test_session_telemetry_records_safe_outcome_and_usage(session_trace):
     assert session_trace["transcript_persisted"]
     assert session_trace["audio_milliseconds"] == 100
     assert session_trace["provider_audio_milliseconds"] == 100
-    assert session_trace["provider_cost_microdollars"] == 29
+    assert session_trace["provider_cost_microdollars"] == 8
     assert session_trace["provider_ready_seconds"] >= 0
     assert session_trace["commit_to_transcript_seconds"] >= 0
     assert "My answer" not in str(session_trace)
@@ -186,7 +205,7 @@ def test_wrong_committed_item_rejects_text_but_preserves_actual_receipt():
         "transcript": "Other answer", "usage": {"type": "duration", "seconds": 1},
     })
     assert [action for action, _ in owner.calls] == ["redeem", "fail"]
-    assert owner.calls[-1][1]["usage"]["cost_microdollars"] == 284
+    assert owner.calls[-1][1]["usage"]["cost_microdollars"] == 75
     assert browser.events[-1]["type"] == "error"
 
 

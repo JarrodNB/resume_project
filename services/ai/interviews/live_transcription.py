@@ -2,6 +2,11 @@
 
 Only PCM16 audio and commit/cancel controls cross the browser socket. The provider
 key stays here; final text is persisted by Rails before it becomes usable input.
+
+The provider session uses the cheaper batch transcription model, told the answer is in English
+(interviews are English-only, and on noise the model can otherwise guess another language). It
+transcribes the audio only after the browser commits it, so the finished text arrives once, a
+few seconds after the candidate pauses, rather than word by word while they speak.
 """
 import asyncio
 import base64
@@ -14,8 +19,14 @@ from decimal import ROUND_CEILING, Decimal
 
 import logfire
 
-MODEL = "gpt-live-transcribe"
-MICRODOLLARS_PER_MINUTE = 17_000  # US$0.017 per minute of audio
+# Rails records usage under the model the redeem request names (Interviews::TranscriptionCaptureService),
+# so this name and price must match its MODELS and cost limits.
+MODEL = "gpt-transcribe"
+MICRODOLLARS_PER_MINUTE = 4_500  # US$0.0045 per minute of audio (75 per second)
+# How long to wait for the finished transcript after the commit. The model starts on the answer only
+# once it is committed, and an answer can be up to two minutes long, so this leaves room for that.
+# The browser's own wait (streamingTranscription.ts in apps/web) must stay above it.
+TRANSCRIPT_WAIT_SECONDS = 20
 MAX_AUDIO_BYTES = 24_000 * 2 * 120
 MAX_FRAME_BYTES = 32_768
 MAX_TEXT = 4_000
@@ -23,7 +34,7 @@ SESSION_UPDATE = {
     "type": "session.update",
     "session": {"type": "transcription", "audio": {"input": {
         "format": {"type": "audio/pcm", "rate": 24_000},
-        "transcription": {"model": MODEL}, "turn_detection": None,
+        "transcription": {"model": MODEL, "language": "en"}, "turn_detection": None,
     }}},
 }
 
@@ -85,7 +96,7 @@ async def relay_transcription(browser, owner, connect, on_authorized=None):
             auth = message_json(first.get("text"))
             if auth.get("type") != "authorize" or not isinstance(auth.get("token"), str):
                 raise ValueError("invalid_authorization")
-            grant = await owner.request("redeem", {"token": auth["token"]})
+            grant = await owner.request("redeem", {"token": auth["token"], "model": MODEL})
             if on_authorized:
                 on_authorized()
             capture_id = grant["capture_id"]
@@ -157,6 +168,8 @@ async def relay_transcription(browser, owner, connect, on_authorized=None):
                             if not isinstance(item_id, str) or not item_id:
                                 raise ValueError("invalid_commit")
                         elif kind == "conversation.item.input_audio_transcription.delta":
+                            # The batch model sends partial text, if any, only after the commit; the
+                            # completed event below is what saves the answer either way.
                             identity, delta = event.get("item_id"), event.get("delta")
                             if not isinstance(identity, str) or not isinstance(delta, str):
                                 raise ValueError("invalid_transcript")
@@ -185,7 +198,7 @@ async def relay_transcription(browser, owner, connect, on_authorized=None):
                 async def finalization_deadline():
                     async with asyncio.timeout(120):
                         await committed.wait()
-                    async with asyncio.timeout(10):
+                    async with asyncio.timeout(TRANSCRIPT_WAIT_SECONDS):
                         await completed.wait()
 
                 tasks = [asyncio.create_task(work()) for work in

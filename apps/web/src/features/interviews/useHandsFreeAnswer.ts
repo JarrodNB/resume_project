@@ -1,8 +1,9 @@
 /** Hands-free answers: end the answer when the candidate stops talking, then offer an auto-send countdown.
  * Listening for silence starts only after live transcription has recognised a word in this capture,
- * so a slow start never ends the answer. Silence pauses capture through the normal pause path; once
- * the final transcript arrives, a countdown is offered only if it has words and live transcription
- * finished. A blank transcript means nothing was said, so recording simply continues. Speaking
+ * so a slow start never ends the answer. Streaming transcription returns words only once recording
+ * pauses, so in that mode the microphone hearing the candidate speak stands in for the first word.
+ * Silence pauses capture through the normal pause path; once the final transcript arrives, a
+ * countdown is offered only if it has words and live transcription finished. A blank transcript means nothing was said, so recording simply continues. Speaking
  * during the countdown cancels it and continues recording through the normal continue path, so new
  * words are added to the same answer. The countdown itself and the send live in the answer editor.
  */
@@ -53,8 +54,23 @@ export function useHandsFreeAnswer({ enabled, silenceSeconds, recorder, stop, re
   useEffect(() => { stopRef.current = stop; resumeRef.current = resume }, [stop, resume])
   // Continue the same capture; the phase returns to listening once recording restarts.
   useEffect(() => { if (phase === 'resuming') resumeRef.current() }, [phase])
-  const heardWords = /\S/u.test(recorder.transcript)
-  const watching = enabled && phase === 'listening' && status === 'recording' && effectiveMode !== 'recorded' && heardWords
+  // Whether the microphone has heard speech in this capture (used in streaming mode). Reset whenever
+  // recording pauses, so a continued answer waits for new speech too.
+  const [heardSpeech, setHeardSpeech] = useState(false)
+  if (heardSpeech && status !== 'recording') setHeardSpeech(false)
+  const wordsArriveLater = effectiveMode === 'streaming'
+  const heardWords = wordsArriveLater ? heardSpeech : /\S/u.test(recorder.transcript)
+  const live = enabled && phase === 'listening' && status === 'recording' && effectiveMode !== 'recorded'
+  const waitingForSpeech = live && wordsArriveLater && !heardSpeech
+  useEffect(() => {
+    if (!waitingForSpeech) return
+    const stream = microphoneStream()
+    const microphone = stream && openMicrophoneLevel(stream)
+    if (!microphone) return
+    const stopWatching = watchForSpeech({ readLevel: microphone.readLevel, onSpeech() { setHeardSpeech(true) } })
+    return () => { stopWatching(); microphone.close() }
+  }, [waitingForSpeech, microphoneStream])
+  const watching = live && heardWords
   useEffect(() => {
     if (!watching) return
     const stream = microphoneStream()

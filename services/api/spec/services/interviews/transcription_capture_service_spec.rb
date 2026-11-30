@@ -10,13 +10,42 @@ RSpec.describe "Live interview transcription captures" do
     expect(result).to be_success
     grant = result.value
     expect(grant[:token]).to be_present
-    admitted = Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token])
+    admitted = Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token], model: "gpt-transcribe")
     expect(admitted).to be_success
     capture = InterviewTranscriptionCapture.find(grant[:capture_id])
     expect(capture.status).to eq("streaming")
+    expect(capture.ai_task.input).to include("model" => "gpt-transcribe")
     expect(capture.ai_task.ai_usage_attempts.find_by!(attempt_id: capture.observation_id)).to be_incomplete
-    expect(InterviewVerificationReservation.find_by!(observation_id: capture.observation_id).actual_microdollars).to be_nil
-    expect(Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token])).not_to be_success
+    reservation = InterviewVerificationReservation.find_by!(observation_id: capture.observation_id)
+    expect(reservation).to have_attributes(reserved_microdollars: 9_000, actual_microdollars: nil)
+    expect(Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token], model: "gpt-transcribe")).not_to be_success
+  end
+
+  it "transcribes with the batch model, the same one the AI service names" do
+    # services/ai/tests/test_interview_live_transcription.py checks the AI service's side.
+    expect(Interviews::TranscriptionCaptureService::MODEL).to eq("gpt-transcribe")
+    expect(Interviews::TranscriptionCaptureService::MODELS).to eq([ "gpt-transcribe", "gpt-live-transcribe" ])
+  end
+
+  it "refuses a model it does not bill, before admitting anything" do
+    grant = Interviews::AuthorizeTranscriptionService.call(**input).value
+    result = Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token], model: "whisper-9")
+    expect(result).not_to be_success
+    expect(InterviewTranscriptionCapture.find(grant[:capture_id]).status).to eq("authorized")
+    expect(InterviewVerificationReservation.count).to eq(0)
+    expect(interview.user.ai_tasks.interview_transcription).to be_empty
+  end
+
+  it "records an AI process on the earlier code, which names no model, under the earlier model at its reported price" do
+    grant = Interviews::AuthorizeTranscriptionService.call(**input).value
+    expect(Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token])).to be_success
+    capture = InterviewTranscriptionCapture.find(grant[:capture_id])
+    expect(InterviewVerificationReservation.find_by!(observation_id: capture.observation_id).reserved_microdollars).to eq(34_000)
+    usage = { "audio_milliseconds" => 120_000, "cost_microdollars" => 34_000 }
+    expect(Interviews::TranscriptionCaptureService.call(action: "finish", capture_id: capture.id, transcript: "My answer", usage: usage)).to be_success
+    expect(AiUsage::AttemptEntries.as_hashes(capture.ai_task.ai_usage_attempts.sole).sole).to include(
+      "model" => "gpt-live-transcribe", "audio_milliseconds" => 120_000, "cost_microdollars" => 34_000)
+    expect(capture.ai_task.reload.cost_microdollars).to eq(34_000)
   end
 end
 
@@ -26,28 +55,41 @@ RSpec.describe "Live capture recovery and accounting" do
   def capture
     @capture ||= begin
       grant = Interviews::AuthorizeTranscriptionService.call(**input).value
-      Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token])
+      Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token], model: "gpt-transcribe")
       InterviewTranscriptionCapture.find(grant[:capture_id])
     end
   end
 
   it "persists final text once and reconciles the actual receipt without charging twice" do
-    usage = { "audio_milliseconds" => 1000, "cost_microdollars" => 284 }
+    # One second at US$0.0045 a minute.
+    usage = { "audio_milliseconds" => 1000, "cost_microdollars" => 75 }
     args = { action: "finish", capture_id: capture.id, transcript: "My answer", usage: usage }
     expect(Interviews::TranscriptionCaptureService.call(**args)).to be_success
     expect(Interviews::TranscriptionCaptureService.call(**args)).to be_success
     expect(capture.reload.transcript).to eq("My answer")
     expect(capture.ai_task.ai_task_outcomes.pluck(:status)).to eq([ "completed" ])
-    expect(capture.ai_task.reload.cost_microdollars).to eq(284)
+    expect(capture.ai_task.reload.cost_microdollars).to eq(75)
+    expect(AiUsage::AttemptEntries.as_hashes(capture.ai_task.ai_usage_attempts.sole).sole).to eq(
+      "stage" => "transcription", "provider" => "openai", "model" => "gpt-transcribe", "audio_milliseconds" => 1000, "cost_microdollars" => 75)
+    expect(InterviewVerificationReservation.find_by!(observation_id: capture.observation_id).actual_microdollars).to eq(75)
     expect(Interviews::TranscriptionCaptureService.call(**args.merge(transcript: "Changed"))).not_to be_success
+  end
+
+  it "refuses a batch-model cost above two minutes of audio at its price" do
+    usage = { "audio_milliseconds" => 120_000, "cost_microdollars" => 9_001 }
+    result = Interviews::TranscriptionCaptureService.call(action: "finish", capture_id: capture.id, transcript: "My answer", usage: usage)
+    expect(result).not_to be_success
+    expect(capture.reload.status).to eq("streaming")
+    expect(Interviews::TranscriptionCaptureService.call(action: "finish", capture_id: capture.id, transcript: "My answer",
+      usage: usage.merge("cost_microdollars" => 9_000))).to be_success
   end
 
   it "preserves unknown cost after disconnect and can reconcile a late receipt" do
     args = { action: "fail", capture_id: capture.id }
     expect(Interviews::TranscriptionCaptureService.call(**args)).to be_success
     expect(capture.ai_task.ai_usage_attempts.find_by!(attempt_id: capture.observation_id)).to be_incomplete
-    expect(Interviews::TranscriptionCaptureService.call(**args.merge(usage: { "audio_milliseconds" => 1000, "cost_microdollars" => 284 }))).to be_success
-    expect(capture.ai_task.reload.cost_microdollars).to eq(284)
+    expect(Interviews::TranscriptionCaptureService.call(**args.merge(usage: { "audio_milliseconds" => 1000, "cost_microdollars" => 75 }))).to be_success
+    expect(capture.ai_task.reload.cost_microdollars).to eq(75)
     expect(capture.ai_task.ai_task_outcomes.pluck(:status)).to eq([ "failed" ])
   end
 
@@ -55,10 +97,10 @@ RSpec.describe "Live capture recovery and accounting" do
     capture
     interview.update!(revision: 1, status: "abandoned")
     result = Interviews::TranscriptionCaptureService.call(action: "finish", capture_id: capture.id, transcript: "Late answer",
-      usage: { "audio_milliseconds" => 1000, "cost_microdollars" => 284 })
+      usage: { "audio_milliseconds" => 1000, "cost_microdollars" => 75 })
     expect(result).not_to be_success
     expect(capture.reload.transcript).to be_nil
-    expect(capture.ai_task.reload.cost_microdollars).to eq(284)
+    expect(capture.ai_task.reload.cost_microdollars).to eq(75)
   end
 
   it "rejects another active capture, stale input and a foreign question" do

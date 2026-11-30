@@ -346,8 +346,8 @@ For each dispatched job it:
    input off (`text_input=False`: the interview is voice only, so typed `lk.chat` text never
    reaches the model as the candidate's words). Spoken
    text is never logged; logs name only events, error types and refusal codes. The live
-   interviewer uses the cheaper batch transcription model, not the streaming
-   `gpt-live-transcribe` the turn-based captions use: it costs about a quarter as much
+   interviewer uses the cheaper batch transcription model (as the turn-based captions do), not
+   the streaming `gpt-live-transcribe`: it costs about a quarter as much
    (US$0.0045 instead of US$0.017 a minute), but transcribes each candidate turn only once it
    has ended, so the candidate's caption arrives as one finished line per turn instead of word
    by word (the interviewer's captions still stream). Both model names
@@ -1335,7 +1335,8 @@ Provider playback obtains a fresh grant for the same saved message; it never ret
 speech generation. Expired grants can be renewed while the artifact itself remains retained.
 
 Optional hands-free mode is browser-only: it ends a live-transcribed answer after the chosen
-silence, then submits the reviewed text after a short auto-send countdown that the candidate
+silence (in Streaming mode, once the microphone has heard speech, since the words arrive only
+after the pause), then submits the reviewed text after a short auto-send countdown that the candidate
 can stop, skip or cancel by speaking. It uses the same typed-answer submission, so no server
 contract changes. The microphone stays off while the interviewer speaks. See
 [interview transcription](../interview-transcription.md#hands-free-mode).

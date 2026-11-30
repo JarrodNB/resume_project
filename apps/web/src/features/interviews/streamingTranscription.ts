@@ -1,5 +1,7 @@
 /** Stream one answer through the AI runtime while a separate recorder preserves fallback audio.
  * The caller authorizes through the signed-in GraphQL client; provider credentials stay server-side.
+ * The audio streams while the candidate speaks, but the AI service's transcription model returns the
+ * words only after recording pauses, as one finished text (any partial text comes just before it).
  */
 import { PlanEndedError } from '@/lib/planEnded'
 import { TranscriptionRefusedError } from './transcriptionCapture'
@@ -9,6 +11,11 @@ type Dependencies = { audio(): AudioContext; socket(): WebSocket }
 // About ten seconds of PCM24 audio. Startup audio waits in the queue until the relay is ready, then
 // sits in the socket buffer, so both use the same bound or flushing a full queue would fail.
 const MAX_UNSENT_BYTES = 480_000
+// How long to wait for the finished words after pausing. The AI service's transcription model starts
+// on the answer only once it is committed, so a long answer can take several seconds. This stays above
+// the AI service's own wait (TRANSCRIPT_WAIT_SECONDS in services/ai interviews/live_transcription.py),
+// so its error, or a late transcript it saved, arrives first.
+const FINAL_TRANSCRIPT_WAIT_MS = 25_000
 
 export class Pcm24Encoder {
   private offset = 0
@@ -89,7 +96,7 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
     if (!ready || committed || ended) return
     committed = true
     clearTimeout(deadline)
-    deadline = setTimeout(() => fail('Live transcription didn\'t finish in time.'), 10_000)
+    deadline = setTimeout(() => fail('Live transcription didn\'t finish in time.'), FINAL_TRANSCRIPT_WAIT_MS)
     send(JSON.stringify({ type: 'commit' }))
   }
   try {

@@ -8,8 +8,9 @@ messages remain beside the answer controls.
 
 Voice modes keep a complete WebM or MP4 recording for preview and fallback. Transcribe recording
 appears only in recorded mode or after live recognition failed at any point in the current
-recording; a live answer that succeeded already has its words in the box. Browser and
-streaming dictation appear live in the same answer box used for typing. Interim words
+recording; a live answer that succeeded already has its words in the box. Browser
+dictation appears live in the same answer box used for typing; streaming dictation appears
+there a few seconds after Pause recording (see Streaming transcription). Interim words
 update in place after any existing authored text, and the final transcript replaces
 that provisional portion. The answer box stays editable during recording and finalization. Manual edits protect
 the text already shown; new dictated words continue after it. Submission and another
@@ -64,7 +65,9 @@ signed-in account, so Rails, GraphQL and the AI service do not change.
 
 - The browser reads loudness from the microphone the recorder already opened (a Web Audio
   analyser, no second permission prompt). It starts listening for silence only after live
-  transcription has recognised a word in this recording.
+  transcription has recognised a word in this recording. Streaming transcription returns the
+  words only after the pause, so in Streaming mode it starts once the microphone has heard
+  speech (sound for at least 0.3 s) instead.
 - After the chosen silence length (Quick 1.5 s, Normal 2.5 s by default, or Patient 4 s),
   capture pauses through the normal Pause path and waits for the final transcript.
 - If the final transcript has words, a 3-second auto-send countdown appears ("Sending in 3…",
@@ -108,7 +111,19 @@ speech. The runtime uses explicit commit for the answer boundary and persists th
 provider transcript in Rails before returning final text. Disconnect, cancellation and
 finalization timeouts close this attempt; they do not automatically reopen a paid stream.
 
-The fixed provider model is `gpt-live-transcribe`. The [official live transcription guide](https://developers.openai.com/api/docs/guides/realtime-transcription)
+The fixed provider model is `gpt-transcribe`, told the answer is in English (`language="en"`;
+interviews are English only, and on noise the model can otherwise guess another language).
+It costs about a quarter of the streaming `gpt-live-transcribe` it replaced (US$0.0045 instead
+of US$0.017 a minute), but transcribes the answer only once the browser commits it on Pause
+recording. So the words are not shown while the candidate speaks: the finished text (and any
+partial text just before it) arrives a few seconds after the pause. The AI runtime waits up to
+20 seconds after the commit for it (`TRANSCRIPT_WAIT_SECONDS` in
+`services/ai/interviews/live_transcription.py`) and the browser up to 25 seconds
+(`FINAL_TRANSCRIPT_WAIT_MS` in `apps/web/src/features/interviews/streamingTranscription.ts`),
+after which the attempt falls back to the retained recording. The AI runtime names the model
+when it redeems the capture, so Rails records the usage under it; an AI runtime on the earlier
+code names none and is recorded under `gpt-live-transcribe`.
+The [official live transcription guide](https://developers.openai.com/api/docs/guides/realtime-transcription)
 specifies a transcription session, manual commit, and PCM input. Live transcription has
 its own conservative accounting reservation and reported-usage reconciliation. Missing
 provider receipts remain unknown, including cancelled attempts. Browser elapsed time and
@@ -131,9 +146,10 @@ adding new spending gates. Historical audio-turn API callers remain compatible.
 ## Human device checks
 
 Settings explains each mode and suggests streaming or recorded transcription when browser
-recognition is unreliable. The answer box fills while live words arrive. Before any words
-arrive, a Listening for words status explains how to recover; silence alone is not treated
-as a failure. Known recognition/connection errors show Live transcription stopped and automatically
+recognition is unreliable. With browser recognition the answer box fills while live words
+arrive; before any words arrive, a Listening for words status explains how to recover. With
+streaming transcription a Listening status says the words appear a few seconds after Pause
+recording. Silence alone is not treated as a failure. Known recognition/connection errors show Live transcription stopped and automatically
 pause microphone recording, retaining the complete audio and words already shown.
 Successful live recognition finalizes on Pause recording and needs no separate
 transcription pass. After a failure, live words may be incomplete: review or edit

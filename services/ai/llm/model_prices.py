@@ -10,6 +10,7 @@ Index:
       separately billed audio and text tokens
     - build_model_usage: the ModelUsage entry a result message reports for one agent run
     - reported_model_name: the priced name to bill (the response's model, or the setting)
+    - priced_cache_settings: request settings that keep a model's cache writes at the priced lifetime
 """
 
 import math
@@ -78,6 +79,19 @@ MODEL_PRICES: dict[str, ModelPrice] = {
 # Their cache_write price is the 30-minute rate, so requests must fix that lifetime.
 SHORT_CONTEXT_MODELS = {"openai:gpt-6-luna", "openai:gpt-6.1-terra"}
 MAX_SHORT_CONTEXT_INPUT_TOKENS = 272_000
+
+
+def priced_cache_settings(model: str) -> dict:
+    """OpenAI request settings that make every cache write the 30-minute kind priced above.
+
+    The pinned Pydantic AI usage mapper keeps total cache writes but drops their 30-minute
+    and 12-hour split, so the lifetime is fixed on the request instead. `model` is the
+    priced name (e.g. "openai:gpt-6-luna"); other models get no extra settings.
+    """
+    if model not in SHORT_CONTEXT_MODELS:
+        return {}
+    return {"openai_service_tier": "default",
+            "openai_prompt_cache_options": {"mode": "implicit", "ttl": "30m"}}
 
 
 def reported_model_name(response_model_name: str, configured_model: str) -> str:

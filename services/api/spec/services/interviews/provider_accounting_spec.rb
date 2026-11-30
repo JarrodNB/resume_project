@@ -38,6 +38,18 @@ RSpec.describe "Interview provider accounting" do
     expect(operation.ai_task.ai_usage_attempts.find_by(attempt_id: id)).to have_attributes(finalized: true, incomplete: false)
   end
 
+  it "records cache read and write counts alongside the cost that already prices them" do
+    id = SecureRandom.uuid
+    expect(start(id)).to be_success
+    usage = [ { "input_tokens" => 10_000, "cached_input_tokens" => 2_000, "cache_write_tokens" => 1_000,
+                "output_tokens" => 1_000, "cost_microdollars" => 2_045 } ]
+    expect(Interviews::RecordUsageService.call(operation: operation, attempt_id: operation.attempt_id,
+      observation_id: id, usage: usage)).to be_success
+    expect(operation.ai_task.ai_usage_attempts.find_by(attempt_id: id).usage_entries.sole)
+      .to have_attributes(cached_input_tokens: 2_000, cache_write_tokens: 1_000, cost_microdollars: 2_045)
+    expect(operation.ai_task.reload.cost_microdollars).to eq(2_045)
+  end
+
   it "rejects new provider calls from an expired execution and foreign observation identities" do
     id = SecureRandom.uuid
     expect(start(id)).to be_success

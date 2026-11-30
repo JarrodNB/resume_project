@@ -213,13 +213,17 @@ its actual bills and unknown markers remain intact in the same durable accountin
 for ownership checks, finite submission limits and task-month attribution.
 
 The interview wrapper explicitly requests Standard (`service_tier: "default"`) pricing.
-Luna and Terra use `prompt_cache_options: {"mode": "explicit"}` without breakpoint markers:
-[official caching guidance](https://developers.openai.com/api/docs/guides/prompt-caching)
-confirms this creates no cache writes. The pinned Pydantic mapper preserves total write
-tokens but drops the 30-minute/12-hour split, so silently pricing writes as ordinary input
-would undercount. Unexpected Luna or Terra write tokens leave usage unknown on the ledger without
-blocking later calls. Nano retains its older implicit caching behavior; unrelated worker pricing is
-unchanged.
+Luna and Terra use implicit [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+pinned to the 30-minute lifetime (`prompt_cache_options: {"mode": "implicit", "ttl": "30m"}`),
+the same policy as queued tasks, chat and every other Luna/Terra request
+(`priced_cache_settings` in `llm/model_prices.py`). The pinned Pydantic mapper preserves total
+write tokens but drops the 30-minute/12-hour split, so the request fixes the lifetime and every
+write is priced at the 30-minute `cache_write` rate. OpenAI's `input_tokens` already includes
+cached reads and writes: the price helper bills `input - reads - writes` at the input rate, reads
+at the cached rate and writes at the write rate, and rejects counts where reads plus writes exceed
+input (usage then stays unknown). The receipt sent to Rails carries `cached_input_tokens`,
+`cache_write_tokens` and the total `cost_microdollars`, which already includes the writes.
+Nano keeps its default caching behavior.
 
 The feature supports Luna's and Terra's Standard short-context rates only. If reported input exceeds
 272,000 tokens, its observation remains unknown instead of applying an unsupported rate.

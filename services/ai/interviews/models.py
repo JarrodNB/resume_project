@@ -3,9 +3,9 @@
 Accounting wraps the provider, below agent validation retries, for both whole and
 streamed requests. Missing or unexpected
 usage remains unknown, and transport retries are disabled in both provider clients.
-Luna and Terra caching is explicitly disabled because the pinned usage mapper loses
-write-lifetime details. Unsupported long-context or unexpected write usage cannot become a
-known bill.
+Luna and Terra use implicit prompt caching fixed to the 30-minute lifetime, so cache reads
+and writes are priced exactly. Unsupported long-context or inconsistent token counts cannot
+become a known bill.
 """
 
 from contextlib import AsyncExitStack, asynccontextmanager
@@ -24,9 +24,7 @@ from conversation_logging import observe_request
 from interviews.audio_providers import ProviderError
 from interviews.provider_calls import ProviderCalls
 from interviews.provider_transport import provider_transport
-from llm.model_prices import MAX_SHORT_CONTEXT_INPUT_TOKENS, build_model_usage
-
-CACHE_DISABLED_MODELS = {"gpt-6-luna", "gpt-6.1-terra"}
+from llm.model_prices import build_model_usage, priced_cache_settings
 
 
 class InterviewModel(WrapperModel):
@@ -42,24 +40,20 @@ class InterviewModel(WrapperModel):
         model_settings = {**(settings or {}), **({"max_tokens": output_cap} if self.provider_name == "openai" else {})}
         if self.provider_name == "openai":
             model_settings["openai_service_tier"] = "default"
-        if self.configured in CACHE_DISABLED_MODELS:
-            # Explicit mode without breakpoints makes no cache reads/writes. The pinned
-            # Responses adapter forwards this option; Nano uses its older cache policy.
-            model_settings["openai_prompt_cache_options"] = {"mode": "explicit"}
+        # Luna and Terra cache writes are pinned to the priced lifetime; Nano keeps its default.
+        model_settings.update(priced_cache_settings(f"{self.provider_name}:{self.configured}"))
         return model_settings
 
     def _known_usage(self, response):
         usage = response.usage
-        # Never price an unknown model as the configured one or fabricate zero.
+        # Never price an unknown model as the configured one or fabricate zero. The price
+        # check rejects inconsistent counts and long-context input, leaving usage unknown.
         if response.model_name in {self.configured, f"{self.provider_name}:{self.configured}"} and (
             usage.input_tokens > 0 or usage.output_tokens > 0
-        ) and (self.configured not in CACHE_DISABLED_MODELS or (
-            0 <= usage.cache_read_tokens <= usage.input_tokens <= MAX_SHORT_CONTEXT_INPUT_TOKENS and
-            usage.output_tokens >= 0 and usage.cache_write_tokens == 0
-        )):
+        ):
             priced = build_model_usage(f"{self.provider_name}:{self.configured}", usage)
             if priced.cost_microdollars is not None:
-                return [priced.model_dump(exclude={"model", "cache_write_tokens"}, exclude_none=True)]
+                return [priced.model_dump(exclude={"model"}, exclude_none=True)]
         return []
 
     async def request(self, messages, settings, model_request_parameters):

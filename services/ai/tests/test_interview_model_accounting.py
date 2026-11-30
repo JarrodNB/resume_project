@@ -31,7 +31,7 @@ class AccountingClient(Client):
         await super().usage(request, entries, **kwargs)
 
 
-def run_model(*, model="gpt-6-luna", input_tokens=100, writes=0):
+def run_model(*, model="gpt-6-luna", input_tokens=100, reads=0, writes=0):
     client, requests = AccountingClient(), []
 
     def respond(request):
@@ -43,7 +43,7 @@ def run_model(*, model="gpt-6-luna", input_tokens=100, writes=0):
             "output": [{"type": "message", "id": "msg_synthetic", "role": "assistant",
                         "status": "completed", "content": [{"type": "output_text", "text": "A response", "annotations": []}]}],
             "usage": {"input_tokens": input_tokens,
-                      "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": writes,
+                      "input_tokens_details": {"cached_tokens": reads, "cache_write_tokens": writes,
                           "cache_write_tokens_details": {"ttl_30m_tokens": writes, "ttl_12h_tokens": 0}},
                       "output_tokens": 20, "output_tokens_details": {"reasoning_tokens": 0},
                       "total_tokens": input_tokens + 20}})
@@ -58,24 +58,38 @@ def run_model(*, model="gpt-6-luna", input_tokens=100, writes=0):
     return client, requests, execute
 
 
-def test_luna_wire_request_disables_implicit_writes_without_changing_nano():
+def test_luna_and_terra_requests_pin_30_minute_implicit_caching_without_changing_nano():
     for model in ("gpt-6-luna", "gpt-6.1-terra", "gpt-5-nano"):
         client, requests, execute = run_model(model=model)
         assert asyncio.run(execute()).output == "A response"
         assert len(requests) == 1
         assert requests[0]["service_tier"] == "default"
         if model != "gpt-5-nano":
-            assert requests[0]["prompt_cache_options"] == {"mode": "explicit"}
+            assert requests[0]["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}
             assert "prompt_cache_breakpoint" not in json.dumps(requests[0])
         else:
             assert "prompt_cache_options" not in requests[0]
         assert client.reports[-1][1]["incomplete"] is False
 
 
+# 7,000 uncached + 2,000 cached-read + 1,000 30-minute write input tokens, 20 output tokens.
+# Luna: 7,000 x 0.10 + 2,000 x 0.01 + 1,000 x 0.125 + 20 x 0.50 = 700 + 20 + 125 + 10.
+# Terra: 7,000 x 1.00 + 2,000 x 0.05 + 1,000 x 1.25 + 20 x 5.00 = 7,000 + 100 + 1,250 + 100.
+@pytest.mark.parametrize("model,cost", [("gpt-6-luna", 855), ("gpt-6.1-terra", 8_450)])
+def test_cache_reads_and_writes_are_priced_exactly_and_reported(model, cost):
+    client, requests, execute = run_model(model=model, input_tokens=10_000, reads=2_000, writes=1_000)
+    assert asyncio.run(execute()).output == "A response"
+    assert len(requests) == 1
+    entries, receipt = client.reports[-1]
+    assert receipt["incomplete"] is False
+    assert entries == [{"input_tokens": 10_000, "cached_input_tokens": 2_000, "cache_write_tokens": 1_000,
+                        "output_tokens": 20, "cost_microdollars": cost}]
+
+
 @pytest.mark.parametrize("model", ["gpt-6-luna", "gpt-6.1-terra"])
-@pytest.mark.parametrize("input_tokens,writes", [(12_000, 7_000), (272_001, 0)])
-def test_unpriceable_usage_remains_unknown_after_one_wire_dispatch(model, input_tokens, writes):
-    client, requests, execute = run_model(model=model, input_tokens=input_tokens, writes=writes)
+@pytest.mark.parametrize("input_tokens,reads,writes", [(272_001, 0, 0), (12_000, 6_000, 7_000)])
+def test_unpriceable_usage_remains_unknown_after_one_wire_dispatch(model, input_tokens, reads, writes):
+    client, requests, execute = run_model(model=model, input_tokens=input_tokens, reads=reads, writes=writes)
     with pytest.raises(ValueError, match="unknown_provider_usage"):
         asyncio.run(execute())
     assert len(requests) == 1
@@ -232,7 +246,7 @@ def test_streamed_wire_request_keeps_pinned_settings_and_a_priced_receipt(model)
     assert asyncio.run(execute()) == "A response"
     assert len(requests) == 1 and requests[0]["stream"] is True
     assert requests[0]["service_tier"] == "default"
-    assert requests[0]["prompt_cache_options"] == {"mode": "explicit"}
+    assert requests[0]["prompt_cache_options"] == {"mode": "implicit", "ttl": "30m"}
     assert requests[0]["max_output_tokens"] == 1024
     entries, receipt = only_receipt(client)
     assert receipt["incomplete"] is False and entries[0]["cost_microdollars"] > 0

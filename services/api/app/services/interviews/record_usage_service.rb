@@ -3,7 +3,8 @@
 module Interviews
   class RecordUsageService < ApplicationService
     include ExecutionPolicy
-    COLUMNS = (AiTasks::RecordAttemptUsageService::COLUMNS + %w[audio_milliseconds characters]).freeze
+    # cache_write_tokens is a breakdown already priced into cost_microdollars.
+    COLUMNS = (AiTasks::RecordAttemptUsageService::COLUMNS + %w[cache_write_tokens audio_milliseconds characters]).freeze
 
     def initialize(operation:, attempt_id:, usage:, incomplete: false, observation_id: nil)
       @operation, @attempt_id, @usage, @incomplete, @observation_id = operation, attempt_id, usage, incomplete, observation_id

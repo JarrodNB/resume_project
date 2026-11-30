@@ -158,6 +158,10 @@ join the same trace. Server spans record metadata only, never library text. Scre
 in the client is billed like any other chat screen. Execution and per-provider
 identities retain durable usage markers, so late receipts can record costs without authorizing stale result acceptance. Missing usage stays
 unknown rather than becoming zero. See [AI safety and usage](ai-safety-and-usage.md).
+Luna and Terra requests use implicit prompt caching pinned to the 30-minute lifetime
+(`priced_cache_settings` in `llm/model_prices.py`), so cache reads and writes are priced
+exactly; each receipt reports `cached_input_tokens`, `cache_write_tokens` and a cost that
+already includes the writes.
 
 ## Feedback
 

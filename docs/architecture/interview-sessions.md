@@ -1181,7 +1181,7 @@ execution. Before **each** potentially charged provider call, the executor must:
    creates an unfinished shared ledger marker before the provider can run.
 2. `POST /usage` with `attempt_id`, `observation_id`, `usage` containing one numeric
    entry, and boolean `incomplete` (default false). Supported units are `input_tokens`,
-   `cached_input_tokens`, `output_tokens`, `audio_milliseconds`, `characters`, and
+   `cached_input_tokens`, `cache_write_tokens`, `output_tokens`, `audio_milliseconds`, `characters`, and
    `cost_microdollars`. Values are nonnegative integers up to one trillion. The server
    adds the immutable labels. Complete reports require explicit cost, including fake zero.
 3. When the whole execution finishes, post `/usage` with its `attempt_id`, `usage: []`,

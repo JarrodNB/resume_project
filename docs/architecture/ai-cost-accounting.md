@@ -32,6 +32,13 @@ price-related PRs, and on demand. A failed download or mismatch fails the check;
 it never rewrites prices or past receipts. Use the provider's official pricing
 documentation to review drift before changing either file.
 
+Logfire trace costs (`operation.cost` on model-call spans, summed onto each trace root) come
+from Pydantic AI's genai-prices integration, not from the Python price table. The AI service
+refreshes that catalogue hourly when exporting traces. `telemetry/trace_prices.py` adds the
+reviewed Python rates for any model the bundled or downloaded catalogue cannot find (the pinned
+bundle has no Terra), so those calls are not left without a cost before the first download or
+after a failed one. Models the catalogue already prices keep its entry, so nothing is counted twice.
+
 Each Rails embedding batch commits its own request marker on a separate database
 connection before contacting OpenAI. It sends the marker UUID as
 `X-Client-Request-Id`, disables SDK transport retries, and commits received usage

@@ -1,7 +1,7 @@
 """Configure shared Logfire instrumentation and private per-call context.
 
 HTTP execution, workers and evaluations use the same model instrumentation,
-prompt labels, contact-safe processors and bounded flushing. Queue task spans
+prompt labels, model-call prices, contact-safe processors and bounded flushing. Queue task spans
 and their message identities belong to worker.task_tracing.
 """
 
@@ -14,11 +14,12 @@ from threading import Lock
 import logfire
 from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor
-from pydantic_ai import Agent, Embedder, InstrumentationSettings, prices
+from pydantic_ai import Agent, Embedder, InstrumentationSettings
 
 from privacy.contact_mask import install_contact_hooks
 from telemetry.flush import BoundedTelemetryFlush
 from telemetry.privacy import ContactLogProcessor, ContactSpanProcessor, telemetry_scope
+from telemetry.trace_prices import ReviewedPriceUpdater, install_reviewed_trace_prices
 
 _flush = BoundedTelemetryFlush(lambda: logfire.force_flush(timeout_millis=5000))
 _price_updater = None
@@ -94,8 +95,11 @@ def configure_tracing(additional_span_processors=(), *, distributed_tracing=None
     """
     global _price_updater
     export_enabled = bool(os.getenv("LOGFIRE_TOKEN", "").strip())
+    # Span costs come from genai-prices; our reviewed rates fill models it has not priced yet.
+    install_reviewed_trace_prices()
     if export_enabled and _price_updater is None:
-        _price_updater = prices.update_in_background()
+        _price_updater = ReviewedPriceUpdater()
+        _price_updater.start()
         atexit.register(_price_updater.stop)
     logfire.configure(
         send_to_logfire=export_enabled,

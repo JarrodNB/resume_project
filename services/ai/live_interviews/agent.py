@@ -83,6 +83,7 @@ from live_interviews.settings import PERSONA_VOICES, REALTIME_MODEL, TRANSCRIPTI
 from live_interviews.usage import LiveUsageTotals
 from prompts.live_interviewer_instructions import LIVE_INTERVIEWER_PROMPT_VERSION
 from prompts.live_interviewer_turns import CHOSEN_IN_ROOM, ENDED
+from telemetry.provider_costs import record_provider_cost
 from telemetry.tracing import record_prompt_version
 
 logger = logging.getLogger(__name__)
@@ -891,7 +892,7 @@ async def run_live_interview(ctx, *, rails, read_inputs, make_session, clock=tim
         for task in background:
             task.cancel()
         cost = runner.usage_totals().cost_microdollars()
-        span.set_attributes({"provider_cost_microdollars": cost, "operation.cost": cost / 1_000_000})
+        record_provider_cost(span, cost, provider="openai", model=REALTIME_MODEL)
         span.end()  # before any wait, so the tracing flush callback that runs beside this one sees it
         await runner.delivered()  # a shutdown we did not ask for still delivers what was queued (bounded)
         runner.stop_delivering()

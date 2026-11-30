@@ -19,6 +19,8 @@ from decimal import ROUND_CEILING, Decimal
 
 import logfire
 
+from telemetry.provider_costs import record_provider_cost
+
 # Rails records usage under the model the redeem request names (Interviews::TranscriptionCaptureService),
 # so this name and price must match its MODELS and cost limits.
 MODEL = "gpt-transcribe"
@@ -248,7 +250,8 @@ async def relay_transcription(browser, owner, connect, on_authorized=None):
         trace.set_attribute("audio_milliseconds", total_bytes * 1000 / 48_000)
         if usage is not None:
             trace.set_attribute("provider_audio_milliseconds", usage["audio_milliseconds"])
-            trace.set_attribute("provider_cost_microdollars", usage["cost_microdollars"])
+            # Before the span closes, so the cost also reaches the socket's root span.
+            record_provider_cost(trace, usage["cost_microdollars"], provider="openai", model=MODEL)
         traces.close()
         if provider is not None:
             with suppress(Exception):

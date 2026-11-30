@@ -1,9 +1,11 @@
 """Check production cost telemetry without provider or pricing download requests."""
 
+import asyncio
 import json
 from copy import copy
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
+import httpx
 import logfire
 import pytest
 from genai_prices import data_snapshot
@@ -13,8 +15,12 @@ from pydantic_ai import Agent
 from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.usage import RequestUsage, RunUsage
 
+from interviews.audio_providers import AudioProviders, ProviderError
+from interviews.provider_calls import ProviderCalls
 from llm.model_prices import estimate_cost_microdollars
 from telemetry import trace_prices, tracing
+from tests import test_interview_audio_providers as audio_tests
+from tests import test_interview_live_transcription as relay_tests
 from tests.test_eval_report_costs import ProviderModel, _model
 
 CACHED_USAGE = RequestUsage(input_tokens=10_000, cache_read_tokens=4_000, cache_write_tokens=2_000,
@@ -115,3 +121,83 @@ def test_downloaded_prices_keep_their_entries_and_gain_missing_ones(monkeypatch)
     _, luna = filled.find_provider_model("gpt-6-luna", None, "openai", None)
     assert luna is bundled.find_provider_model("gpt-6-luna", None, "openai", None)[1]
     assert trace_prices.with_reviewed_prices(filled) is filled
+
+
+def _traced_under_root(monkeypatch, root_name, work):
+    """Runs `work` inside a root span through production tracing; returns the finished spans."""
+    monkeypatch.delenv("LOGFIRE_TOKEN", raising=False)
+    monkeypatch.setattr(tracing, "ReviewedPriceUpdater", Mock())
+    spans = InMemorySpanExporter()
+    tracing.configure_tracing([SimpleSpanProcessor(spans)])
+    with logfire.span(root_name):
+        work()
+    logfire.force_flush()
+    return {span.name: span for span in spans.get_finished_spans()}
+
+
+def _assert_trace_cost(spans, child_name, root_name, dollars, microdollars):
+    """The priced span and the trace root both show the cost, in the attribute and the metric."""
+    child, root = spans[child_name], spans[root_name]
+    assert child.attributes["provider_cost_microdollars"] == microdollars
+    assert child.attributes["operation.cost"] == pytest.approx(dollars)
+    assert root.attributes["operation.cost"] == pytest.approx(dollars)
+    assert json.loads(root.attributes["logfire.metrics"])["operation.cost"]["total"] == pytest.approx(dollars)
+
+
+def test_streamed_transcription_cost_reaches_the_socket_trace(monkeypatch):
+    spans = _traced_under_root(monkeypatch, "WS /interview-transcription/stream", lambda: relay_tests.run_relay(
+        [relay_tests.AUTH, {"bytes": relay_tests.AUDIO}, relay_tests.COMMIT]))
+    # 0.1 seconds at US$0.0045 a minute, rounded up to 8 microdollars as Rails records it.
+    _assert_trace_cost(spans, "interview.transcription.stream", "WS /interview-transcription/stream",
+                       0.000008, 8)
+
+
+def _audio_call(call, response):
+    """Runs one audio provider call against an offline provider response."""
+    async def run():
+        async with AudioProviders(AsyncMock(), api_key="synthetic",
+                                  transport=httpx.MockTransport(lambda _: response)) as provider:
+            await call(provider)
+    return lambda: asyncio.run(run())
+
+
+def test_speech_cost_reaches_the_operation_trace(monkeypatch):
+    speak = _audio_call(lambda provider: provider.speak(audio_tests.claim(), "Saved reply"),
+                        httpx.Response(200, content=audio_tests.speech_stream(audio_tests.audio())))
+    spans = _traced_under_root(monkeypatch, "interview.operation", speak)
+    # 14 text tokens x $0.60 + 101 audio tokens x $12 per million, rounded up as Rails bills it.
+    _assert_trace_cost(spans, "interview.provider_call", "interview.operation", 0.001221, 1221)
+    assert spans["interview.provider_call"].attributes["model"] == "gpt-4o-mini-tts"
+
+
+def test_recorded_answer_transcription_cost_reaches_the_operation_trace(monkeypatch):
+    transcribe = _audio_call(lambda provider: provider.transcribe(audio_tests.claim(), audio_tests.audio()),
+                             httpx.Response(200, json={"text": "My answer", "languages": [{"code": "en"}],
+                                                       "usage": {"type": "duration", "seconds": 1}}))
+    spans = _traced_under_root(monkeypatch, "interview.operation", transcribe)
+    _assert_trace_cost(spans, "interview.provider_call", "interview.operation", 0.000075, 75)
+    assert spans["interview.provider_call"].attributes["stage"] == "transcription"
+
+
+def test_unknown_audio_usage_adds_no_trace_cost(monkeypatch):
+    transcribe = _audio_call(lambda provider: provider.transcribe(audio_tests.claim(), audio_tests.audio()),
+                             httpx.Response(200, content=b"{}"))
+    def failing_transcription():
+        with pytest.raises(ProviderError):
+            transcribe()
+
+    spans = _traced_under_root(monkeypatch, "interview.operation", failing_transcription)
+    assert "operation.cost" not in spans["interview.provider_call"].attributes
+    assert spans["interview.operation"].attributes["operation.cost"] == 0.0
+
+
+def test_model_calls_leave_their_cost_to_the_model_span(monkeypatch):
+    """Pydantic AI already prices model requests, so the accounting adds no second cost span."""
+    async def dispatch():
+        return "response", [{"input_tokens": 10, "output_tokens": 5, "cost_microdollars": 40}]
+
+    calls = ProviderCalls(AsyncMock(), model_spans_record_cost=True)
+    spans = _traced_under_root(monkeypatch, "interview.operation", lambda: asyncio.run(
+        calls.run(audio_tests.claim(), "interviewer", "openai", "gpt-6-luna", dispatch)))
+    assert set(spans) == {"interview.operation"}
+    assert spans["interview.operation"].attributes["operation.cost"] == 0.0

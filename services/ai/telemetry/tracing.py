@@ -19,6 +19,7 @@ from pydantic_ai import Agent, Embedder, InstrumentationSettings
 from privacy.contact_mask import install_contact_hooks
 from telemetry.flush import BoundedTelemetryFlush
 from telemetry.privacy import ContactLogProcessor, ContactSpanProcessor, telemetry_scope
+from telemetry.provider_costs import PROVIDER_COST_ATTRIBUTE
 from telemetry.trace_prices import ReviewedPriceUpdater, install_reviewed_trace_prices
 
 _flush = BoundedTelemetryFlush(lambda: logfire.force_flush(timeout_millis=5000))
@@ -46,8 +47,8 @@ class ChatFallbackSpanProcessor(SpanProcessor):
 
 
 class OperationCostSpanProcessor(SpanProcessor):
-    """Copies the sum of priced model-call spans onto each trace root, plus any cost the root
-    recorded itself."""
+    """Copies the sum of priced model-call and provider-call spans onto each trace root, plus
+    any cost the root recorded itself."""
 
     def __init__(self):
         self._cost_by_trace: dict[int, float] = {}
@@ -60,12 +61,14 @@ class OperationCostSpanProcessor(SpanProcessor):
                 self._cost_by_trace[span.context.trace_id] = 0.0
 
     def on_end(self, span):
-        """Accumulates model-call costs and writes the total before export."""
+        """Accumulates model-call and provider-call costs and writes the total before export."""
         attributes = dict(span.attributes or {})
         trace_id = span.context.trace_id
         if span.parent is not None:
             cost = attributes.get("operation.cost")
-            if attributes.get("gen_ai.operation.name") and isinstance(cost, (int, float)):
+            # Model calls priced by Pydantic AI, or provider calls we priced ourselves.
+            priced = attributes.get("gen_ai.operation.name") or PROVIDER_COST_ATTRIBUTE in attributes
+            if priced and isinstance(cost, (int, float)):
                 with self._lock:
                     self._cost_by_trace[trace_id] = self._cost_by_trace.get(trace_id, 0.0) + cost
             return

@@ -32,7 +32,8 @@ class InterviewModel(WrapperModel):
 
     def __init__(self, wrapped, rails, claim, stage, provider, model):
         super().__init__(wrapped)
-        self.calls, self.claim = ProviderCalls(rails), claim
+        # Pydantic AI's model span already carries this request's cost.
+        self.calls, self.claim = ProviderCalls(rails, model_spans_record_cost=True), claim
         self.stage, self.provider_name, self.configured = stage, provider, model
 
     def _request_settings(self, settings):

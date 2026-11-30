@@ -30,6 +30,9 @@ def session_trace(monkeypatch):
         def set_attribute(self, name, value):
             self.attributes[name] = value
 
+        def set_attributes(self, attributes):
+            self.attributes.update(attributes)
+
     trace = Trace()
     monkeypatch.setattr(live_transcription.logfire, "span", lambda *args, **kwargs: trace)
     return trace.attributes
@@ -147,6 +150,7 @@ def test_session_telemetry_records_safe_outcome_and_usage(session_trace):
     assert session_trace["audio_milliseconds"] == 100
     assert session_trace["provider_audio_milliseconds"] == 100
     assert session_trace["provider_cost_microdollars"] == 8
+    assert session_trace["operation.cost"] == 0.000008
     assert session_trace["provider_ready_seconds"] >= 0
     assert session_trace["commit_to_transcript_seconds"] >= 0
     assert "My answer" not in str(session_trace)
@@ -160,6 +164,7 @@ def test_session_telemetry_captures_failure_and_unknown_usage(session_trace):
     assert not session_trace["transcript_persisted"]
     assert session_trace["failure_callback"] == "completed"
     assert "provider_cost_microdollars" not in session_trace
+    assert "operation.cost" not in session_trace
 
 
 def test_session_telemetry_captures_redemption_failure(session_trace):

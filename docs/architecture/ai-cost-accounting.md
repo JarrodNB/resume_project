@@ -38,6 +38,13 @@ refreshes that catalogue hourly when exporting traces. `telemetry/trace_prices.p
 reviewed Python rates for any model the bundled or downloaded catalogue cannot find (the pinned
 bundle has no Terra), so those calls are not left without a cost before the first download or
 after a failed one. Models the catalogue already prices keep its entry, so nothing is counted twice.
+Interview audio calls that Pydantic AI does not make (speech, recorded and streamed transcription)
+and live interview sessions are priced by our own code for Rails. `telemetry/provider_costs.py`
+writes that same cost in dollars as `operation.cost` (next to `provider_cost_microdollars`) on
+their spans: `interview.provider_call` (from `interviews/provider_calls.py`),
+`interview.transcription.stream` and `live_interview.session`. Those spans count toward the root
+total too. Interview model requests also pass through `provider_calls.py`, but skip that span,
+because their Pydantic AI model span already has the cost.
 
 Each Rails embedding batch commits its own request marker on a separate database
 connection before contacting OpenAI. It sends the marker UUID as

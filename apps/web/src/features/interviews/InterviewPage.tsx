@@ -5,11 +5,13 @@
  * Saved text permits answering even when speech fails; actual playback and capture never overlap.
  * Saved server state controls progression; recording, review and submission remain explicit, except that
  * optional hands-free mode pauses on silence and sends after a countdown the candidate can stop.
+ * The History panel keeps its newest message in view unless the candidate scrolled up to reread.
  * Live sessions share preparation and review, but entering the room opens LiveInterviewRoom instead.
  */
 import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { SaveInterviewAnswer } from './SaveInterviewAnswer'
+import { useStickToBottom } from './useStickToBottom'
 import { CompletedInterviewReview } from './CompletedInterviewReview'
 import { InterviewSetup } from './InterviewSetup'
 import { InterviewRoleStep } from './InterviewRoleStep'
@@ -165,6 +167,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     const timer = setTimeout(() => setNextQuestionReady(false), 4000)
     return () => clearTimeout(timer)
   }, [nextQuestionReady])
+  const { attach: attachHistory, onScroll: onHistoryScroll } = useStickToBottom<HTMLOListElement>(interview?.messages)
   if (!interview || state.loadError) return <>
     {recordingWarning}
     <div className="grid gap-3">
@@ -311,7 +314,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     {interview.status === 'active' && interview.executionMode === 'real' && (reply?.kind === 'opening' || reply?.kind === 'follow_up') && <InterviewCareerReferences key={`references:${reply.id}`} ownerId={user?.id ?? ''} interviewId={id} visitId={referenceVisitId} message={reply} disabled={turnActive || state.busy} />}
     <aside className="interview-transcript" aria-label="History">
       <h2 className="mb-4 text-lg font-semibold">History</h2>
-      <ol className="interview-exchanges">
+      <ol ref={attachHistory} onScroll={onHistoryScroll} className="interview-exchanges">
         {historyMessages.map((message) => <li key={message.id} className="interview-exchange" data-speaker={message.kind === 'answer' ? 'you' : 'interviewer'}>
           <p className="text-sm font-medium">{message.kind === 'answer' ? 'Your transcript' : 'Interviewer'}</p>
           {message.acknowledgement && <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed">{message.acknowledgement}</p>}

@@ -19,7 +19,7 @@ from livekit.agents import AgentServer, AgentSession, JobContext, JobProcess
 from livekit.plugins import openai
 
 from database.live_interview_inputs import build_live_interview_input_reader
-from live_interviews.agent import realtime_model_options, run_live_interview
+from live_interviews.agent import agent_session_options, realtime_model_options, run_live_interview
 from live_interviews.client import RailsLiveInterviewClient
 from live_interviews.settings import AGENT_NAME, LiveInterviewSettings
 from live_interviews.telemetry import configure_live_tracing
@@ -39,7 +39,8 @@ async def entrypoint(ctx: JobContext) -> None:
     settings = LiveInterviewSettings()
 
     def make_session(persona: str) -> AgentSession:
-        return AgentSession(llm=openai.realtime.RealtimeModel(**realtime_model_options(persona)))
+        return AgentSession(llm=openai.realtime.RealtimeModel(**realtime_model_options(persona)),
+                            **agent_session_options())
 
     await run_live_interview(
         ctx,

@@ -72,6 +72,9 @@ NO_FEEDBACK_AFTER_RECONNECT = (
     "want to try the question again or {move_on}. Wait for their choice.")
 FEEDBACK_FIRST = ("You are already giving this question's quick feedback. Do not start it again and do not add "
                   "anything else now.")
+CANDIDATE_ASKED = ("The candidate ended by asking you a question, so nothing was done. Answer their question now, "
+                   "directly, in a sentence or two, then let them carry on with their answer. Do not ask a "
+                   "follow-up or move on yet.")
 STILL_ANSWERING = ("The candidate's answer is still very short, so they have probably only paused to think. Do not "
                    "ask a follow-up or move on yet. If they stopped mid-sentence, say only a brief \"Mm-hm, go on.\" "
                    "Otherwise invite them, in one short sentence, to say a bit more about the same thing. Then let "

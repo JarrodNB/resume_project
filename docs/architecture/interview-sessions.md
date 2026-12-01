@@ -424,9 +424,10 @@ reply may call no tool (`tool_choice="none"`): the choice is already carried out
 transcript (`conversation_item_added`), so the adapter matches it to its still-running reply and
 never hands it to the controller: it is never an answer or a spoken choice. It is an ordinary
 conversation item, so the next opening forgets it with the rest of the question (Move on, Try
-again); "How was that?" keeps it with the current question. With the realtime model the
-provider may send the candidate's final transcript after the reply it prompted has started, and
-LiveKit runs tools while that reply is generating. So the adapter holds a tool call until every
+again); "How was that?" keeps it with the current question. The reply to a candidate turn
+starts only after its final transcript, but a reply asked for at the same time for another reason
+(a time warning, a room button) can still call a tool first, and LiveKit runs tools while a reply
+is generating. So the adapter holds a tool call until every
 candidate turn that has ended (`user_state_changed` from `speaking`) has its final transcript, for
 at most 8 seconds (`TRANSCRIPT_WAIT_SECONDS`; the batch transcription model starts on a turn
 only once it has ended, so a long answer's transcript can take a few seconds); the decision (save, follow up, move on) then sees the answer the candidate
@@ -434,7 +435,13 @@ gave (livekit-agents `voice/agent_activity.py`, `_on_input_audio_transcription_c
 `_realtime_generation_task_impl`). A transcript that arrives later joins the open answer, or is dropped while the next prompt
 is being asked, never saved to it. A failed transcription adds no text at all (the batch model
 sends no partial text that LiveKit could keep), so the tool call goes on after the full wait
-without that turn's words. The model may also speak a short preamble ("Sure, let's move
+without that turn's words, and that turn gets no reply. The interviewer's instructions and the
+tool descriptions say to call a tool without speaking first, because the result says what to
+say: a spoken filler ("Thanks for laying that out; let me think through a quick follow-up.")
+before each follow-up or move-on doubled the spoken turns. Nothing in code can stop it: OpenAI
+streams a response's audio before a function call in the same response and LiveKit plays it as
+it arrives, and forcing a tool call (`tool_choice="required"`) would also stop the spoken "Mm-hm"
+and answers. So the model may still speak a short preamble ("Sure, let's move
 on.") in the same response as a tool call; LiveKit adds that message only after it has played,
 after the tool ran, and speaks the reply to the tool's result on the same `SpeechHandle` one step
 later. The adapter marks a message recorded on a tool call's speech at the tool call's step as a
@@ -510,10 +517,32 @@ and ask the current question. Each question then runs like this:
    opening prompt, 6 for a follow-up; `SHORT_ANSWER_WORDS`) is answered with "go on" instead,
    once per prompt. A pause can't spend a follow-up or end the question, and a short complete
    answer is held back only once.
+   If the candidate's latest words end with a question mark ("Can you provide an example?") and
+   the model calls `ask_follow_up`, `finish_answer` or `next_question` instead of answering, the
+   controller changes nothing and returns `CANDIDATE_ASKED`: answer their question in a sentence or
+   two, then let them carry on. It does so once per candidate message, so a question that wasn't
+   for the interviewer ("..., you know?") holds the interview up only once.
    Only an interviewer turn we asked for is saved as the prompt being asked: the reply to a turn
    instruction (`generate_reply`) or to an interview tool's result. OpenAI's server turn detection
-   also replies on its own whenever a candidate turn ends, without our instruction. Before the
-   first question it has no question to ask and makes one up, so the agent holds the candidate's
+   only ends the candidate's turn (`create_response=False`); the adapter asks for the reply to it
+   itself (`_reply_to_candidate`, a `generate_reply` with no instructions), once the turn's final
+   transcript has words. A turn transcribed as nothing, or only punctuation, gets no reply: room
+   noise that OpenAI's voice detection took for a turn once got a spoken, paid "Go on. Take your
+   time" before the candidate had said anything. The price is latency: the reply starts only once
+   the batch transcription is back, roughly half a second to a couple of seconds after the
+   silence setting ended the turn (a tool call already waited for that transcript, so moving on is
+   barely slower). No reply is asked for while the candidate is speaking again or a later turn's
+   transcript is still coming (that turn gets the reply), or while a reply, tool call or room
+   choice of ours is under way (it reads the turn too). With `create_response=False` LiveKit
+   treats the model as having no server turn detection and would run its default VAD and turn
+   detector and commit turns and reply itself, so the session has neither (`vad=None`,
+   `turn_detection=None`; livekit-agents `llm/_realtime/openai.py`, `_server_turn_taking_enabled`;
+   `voice/agent_activity.py`, `_resolve_rt_turn_detection_enabled` and `on_end_of_turn`). The
+   candidate's speech still cuts the interviewer off (`interrupt_response=True`, and LiveKit
+   interrupts on OpenAI's `input_speech_started` too); LiveKit logs a warning for that pair, meant
+   for apps with uninterruptible speeches, which this one has none of. A reply to the candidate
+   never saw our instruction, so it is never saved as the prompt. Before the
+   first question the model has no question to ask and makes one up, so the agent holds the candidate's
    microphone back from the model (`session.input.set_audio_enabled(False)`, set before the
    session starts) until the first room state past `asking`: the opening has been asked, or a
    resumed interview is already past it. What the candidate says until then is dropped, and they
@@ -621,7 +650,8 @@ question's opening (or a retried question's) has been asked, the controller retu
 before it: earlier questions' turns and tool calls, or the attempt a retry restarted. Within a
 question nothing is dropped, so follow-ups, hints, feedback and the menu still see its answers.
 Rails keeps every saved turn, and session feedback reads Rails' transcripts, not the model's
-memory.
+memory. A candidate turn transcribed as no words (room noise) is deleted the same way, at the
+next quiet moment, so its audio is not re-read on every later reply.
 
 The adapter waits until the interviewer is quiet (no reply being thought of or spoken, no
 speech or tool call still running, at most 60 seconds, `FORGET_WAIT_SECONDS`), because LiveKit
@@ -629,7 +659,7 @@ changes the conversation itself only inside a speech (adding a tool's output, re
 interruption cut off). It then hands `Agent.update_chat_ctx` the realtime session's own copy of
 OpenAI's conversation (`RealtimeSession.chat_ctx`) minus the earlier items. Since every item it
 keeps is the server's own, LiveKit's sync only sends `conversation.item.delete` for the dropped
-ones, and nothing at or after the opening, such as an answer still being heard, is touched. The
+ones, and nothing else at or after the opening, such as an answer still being heard, is touched. The
 agent's local copy is replaced too, so LiveKit's later sync after an interrupted reply can't bring
 the old items back (livekit-agents `voice/agent_activity.py`, `update_chat_ctx` and
 `_realtime_generation_task_impl`; `llm/_realtime/openai.py`, `_create_update_chat_ctx_events`).

@@ -21,6 +21,7 @@ from prompts.live_interviewer_turns import (
     ANSWER_SAVED,
     ASK_FOLLOW_UP,
     BUTTON_PRESSED,
+    CANDIDATE_ASKED,
     CHOOSING,
     CLOSING,
     ENDED,
@@ -67,6 +68,12 @@ SHORT_ANSWER_WORDS = {"opening": 20, "follow_up": 6}
 ASKS_AGAIN = 2  # times a cut-off or replaced question or follow-up is asked again
 
 
+def has_words(text: str) -> bool:
+    """Whether a transcript holds any words: empty, whitespace-only and punctuation-only text
+    (noise the transcription heard as nothing, or a lone ".") does not."""
+    return any(character.isalnum() for character in text)
+
+
 @dataclass(frozen=True)
 class Started:
     """The agent claimed its connection; Rails says which question is current, how many exist
@@ -99,8 +106,9 @@ class InterviewerTurnFinished:
     on."), before the tool's result was known. They are never the prompt, feedback or closing
     that result asked for, which comes in the reply after it.
 
-    `unprompted` marks a reply the model made on its own to the candidate's speech, not one this
-    controller asked for (a turn instruction or a tool result), and `interrupted` a turn the
+    `unprompted` marks a reply to the candidate's speech that carried no instruction of ours (the
+    adapter's plain reply to a candidate turn), not one this controller asked for (a turn
+    instruction or a tool result), and `interrupted` a turn the
     candidate cut off. Neither is saved as the question being asked; it is asked again instead.
 
     `item_id` is an opaque name for this turn in the model's conversation (LiveKit's item id)."""
@@ -479,6 +487,7 @@ class LiveInterviewController:
         self._answering_since: float | None = None  # first clock tick while answering the current prompt
         self._nudged = False  # the current prompt's one nudge was given
         self._short_answer_checked = False  # the current prompt's one "go on" for a short answer was given
+        self._candidate_asked = False  # the candidate's latest words to the current prompt ended with a question
         self._ask_again = False  # the prompt being asked was cut off or replaced; ask it at the next quiet moment
         self._asks_left = 0  # how many more times the current prompt may be asked again
         self._menu_since: float | None = None  # first clock tick of the menu's current wait
@@ -567,11 +576,14 @@ class LiveInterviewController:
         if isinstance(event, InterviewerTurnFinished):
             return self._interviewer_turn_finished(event)
         if isinstance(event, CandidateTurnFinished):
-            if self._phase in ("feedback", "menu") and event.text.strip():
+            if not has_words(event.text):
+                return []
+            if self._phase in ("feedback", "menu"):
                 self._candidate_spoke_at_menu = True  # a choice may follow; never part of the answer
-            if self._phase == "answering" and event.text.strip():  # also while a wrap-up waits for quiet
+            if self._phase == "answering":  # also while a wrap-up waits for quiet
                 first = not self._has_answer()
                 self._answer_pieces.append(event.text.strip())
+                self._candidate_asked = event.text.strip().endswith("?")
                 if first:
                     return [self._room_state()]  # "How was that?" can be offered now
             return []
@@ -826,6 +838,13 @@ class LiveInterviewController:
             return self._retry(NO_RETRIES_ANSWERING)
         if isinstance(event, RepeatQuestion):
             return [ToolResult(REPEAT)]
+        if isinstance(event, AskFollowUp | FinishAnswer | NextQuestion) and self._candidate_asked and not pressed:
+            # The candidate's latest words ended on a question to the interviewer ("Can you give an
+            # example?"), and the model went to follow up, finish or move on instead of answering it.
+            # Nothing changes. The next call goes through, so a question that wasn't really for the
+            # interviewer ("..., you know?") holds the interview up only once.
+            self._candidate_asked = False
+            return [ToolResult(CANDIDATE_ASKED)]
         if isinstance(event, NextQuestion):
             return self._feedback(FEEDBACK_AT_END, then="menu") if self._answer_count() else self._advance()
         # The model offers feedback to wrap a question up, so its give_feedback ends the question
@@ -958,6 +977,7 @@ class LiveInterviewController:
         self._unheard_is_current = False
         self._prompt, self._prompt_message_id, self._answer_pieces, self._saved_answer = None, None, [], None
         self._answering_since, self._nudged, self._short_answer_checked = None, False, False
+        self._candidate_asked = False
 
     def _shown_seconds(self) -> int:
         return max(math.ceil(self._seconds_left), 0)

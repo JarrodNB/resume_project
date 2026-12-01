@@ -25,7 +25,12 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 import live_interviews.agent as live_agent
 import live_interviews.controller as live_controller
 from database.live_interview_inputs import LiveInterviewInputs
-from live_interviews.agent import LiveDispatch, realtime_model_options, run_live_interview
+from live_interviews.agent import (
+    LiveDispatch,
+    agent_session_options,
+    realtime_model_options,
+    run_live_interview,
+)
 from live_interviews.client import (
     HeartbeatReply,
     LiveConnectionClaim,
@@ -185,6 +190,7 @@ class FakeSession:
         self.handlers, self.replies, self.started, self.agent, self.interrupted = {}, [], None, None, 0
         self.handles, self.model_usage, self.closed = [], [], False
         self.reply_options = []  # each generate_reply's user_input and tool_choice
+        self.candidate_replies = []  # the speech handles of replies asked for to the candidate's turns
         self.current_speech = None  # the SpeechHandle playing now, as LiveKit's AgentSession.current_speech
         self.llm = FakeRealtimeModel()
         self.input = FakeAgentInput()
@@ -209,11 +215,16 @@ class FakeSession:
             raise RuntimeError("AgentSession isn't running")
         self.interrupted += 1
 
-    def generate_reply(self, *, instructions, user_input=None, tool_choice=None):
+    def generate_reply(self, *, instructions=None, user_input=None, tool_choice=None, input_modality="text"):
         """Like LiveKit, a `user_input` joins the conversation as a user message and is announced
-        later, from inside the reply's own speech task, never during this call."""
+        later, from inside the reply's own speech task, never during this call. A reply with no
+        instructions answers the candidate's spoken turn and is kept apart in `candidate_replies`."""
         if self.closed:
             raise RuntimeError("AgentSession isn't running")
+        if instructions is None:
+            assert input_modality == "audio" and user_input is None and tool_choice is None
+            self.candidate_replies.append(FakeSpeechHandle())
+            return self.candidate_replies[-1]
         self.replies.append(instructions)
         self.reply_options.append({"user_input": user_input, "tool_choice": tool_choice})
         self.handles.append(FakeSpeechHandle())
@@ -787,6 +798,11 @@ def test_realtime_options_use_the_persona_voice_patient_turn_detection_and_trans
     # (2.5 seconds) applies until the candidate's own setting arrives.
     detection = options["turn_detection"]
     assert (detection.type, detection.silence_duration_ms) == ("server_vad", 2_500)
+    # OpenAI only ends turns; the agent asks for each reply once a turn's transcript has words. The
+    # candidate's speech still cuts the interviewer off.
+    assert (detection.create_response, detection.interrupt_response) == (False, True)
+    # ...and LiveKit runs no turn detection of its own, which would commit turns and reply itself.
+    assert agent_session_options() == {"vad": None, "turn_handling": {"turn_detection": None}}
     assert options["input_audio_noise_reduction"].type == "far_field"
     assert options["input_audio_transcription"].model == "gpt-transcribe"
     # Interviews are in English; without the language, noise right after a turn came back as "谢谢。".
@@ -1435,6 +1451,7 @@ def test_the_candidates_silence_length_setting_sets_how_long_a_pause_ends_their_
         ctx.room.emit("participant_connected", candidate(**{"cd.silence_seconds": "1.5"}))  # unchanged on rejoin
         assert [detection.silence_duration_ms for detection in model.turn_detections] == [4_000, 1_500]
         assert model.turn_detections[-1].type == "server_vad"
+        assert model.turn_detections[-1].create_response is False  # still no reply of OpenAI's own
 
     asyncio.run(scenario())
 
@@ -1734,5 +1751,98 @@ def test_an_interviewer_that_is_never_quiet_keeps_the_earlier_questions(caplog, 
         await asyncio.sleep(0.1)
         assert session.current_agent.updates == []
         assert "never quiet" in caplog.text
+
+    asyncio.run(scenario())
+
+
+def candidate_starts_speaking(session):
+    session.handlers["user_state_changed"](UserStateChangedEvent(old_state="listening", new_state="speaking"))
+
+
+async def candidate_turn(session, text):
+    """The candidate speaks one turn; its final transcript arrives once the turn has ended."""
+    candidate_starts_speaking(session)
+    session.candidate_stops_speaking()
+    session.emit_item("user", text)
+    await settle()
+
+
+def test_the_interviewer_replies_only_to_a_candidate_turn_with_words():
+    """Room noise ended a "turn" that was transcribed as nothing, and OpenAI's own reply ("Go on. Take
+    your time...") was spoken, and paid for, before the candidate had said anything."""
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        conversation = session.current_agent
+        await spoken_reply(session, "Tell me about a project.")
+        for noise in ("", "  ", "..."):
+            await candidate_turn(session, noise)
+        assert session.candidate_replies == []
+        assert conversation.texts() == ["Tell me about a project."]  # the wordless turns are forgotten too
+        await candidate_turn(session, "I rebuilt the scheduler, and")
+        assert len(session.candidate_replies) == 1  # "Mm-hm, go on" for a pause still gets said
+        session.emit_item("assistant", "Mm-hm, go on.", speech=session.candidate_replies[0])
+        session.candidate_replies[0].finish()
+        await settle()
+        assert conversation.texts() == ["Tell me about a project.", "I rebuilt the scheduler, and", "Mm-hm, go on."]
+
+    asyncio.run(scenario())
+    assert [call[0] for call in rails.calls] == ["claim", "prompt_asked"]  # the reply is never saved as a prompt
+
+
+def test_no_reply_is_asked_for_over_the_candidate_or_on_top_of_another_reply():
+    from live_interviews.controller import EndRequested
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        await candidate_turn(session, "Hello?")  # before the first question the model hears nothing
+        assert session.candidate_replies == []
+        await spoken_reply(session, "Tell me about a project.")
+
+        candidate_starts_speaking(session)
+        session.candidate_stops_speaking()
+        candidate_starts_speaking(session)  # they carry on before the first piece's transcript is back
+        session.emit_item("user", "I rebuilt")
+        await settle()
+        session.candidate_stops_speaking()
+        await settle()
+        assert session.candidate_replies == []  # no reply over them: the next turn's transcript gets it
+        session.emit_item("user", "the scheduler.")
+        await settle()
+        assert len(session.candidate_replies) == 1
+
+        await candidate_turn(session, "It cut failures.")  # the first reply is still under way
+        assert len(session.candidate_replies) == 1
+        session.candidate_replies[0].finish()
+
+        candidate_starts_speaking(session)
+        session.candidate_stops_speaking()
+        candidate_starts_speaking(session)
+        session.candidate_stops_speaking()
+        session.emit_item("user", "In half.")  # the later turn's transcript is still on its way
+        await settle()
+        assert len(session.candidate_replies) == 1
+        session.emit_item("user", "Every week.")
+        await settle()
+        assert len(session.candidate_replies) == 2
+        session.candidate_replies[1].finish()
+
+        session.current_speech = FakeSpeechHandle()  # a reply we asked for (a time warning) is playing
+        await candidate_turn(session, "Sorry, go ahead.")
+        assert len(session.candidate_replies) == 2
+        session.current_speech = None
+        await candidate_turn(session, "That's all.")
+        assert len(session.candidate_replies) == 3
+
+        await session.agent._runner.handle(EndRequested())  # the closing: nothing more is heard or answered
+        await settle()
+        await candidate_turn(session, "Thanks, bye.")
+        assert len(session.candidate_replies) == 3
 
     asyncio.run(scenario())

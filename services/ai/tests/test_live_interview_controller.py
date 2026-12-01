@@ -1542,6 +1542,42 @@ def test_a_full_answer_is_never_held_back_and_each_follow_up_gets_its_own_check(
         prompt_message_id="follow-1", transcript="Because CloudFront was pointing at the old origin.")
 
 
+@pytest.mark.parametrize("tool", [AskFollowUp(question_text="Which example?"), FinishAnswer(), NextQuestion()])
+def test_a_tool_call_after_the_candidate_asked_a_question_says_to_answer_it_first(tool):
+    """While answering a follow-up the candidate ended with "Can you provide an example?", and the
+    model called ask_follow_up, then asked them for an example instead of answering."""
+    controller, _ = started_controller(answer_cap=3)
+    asked_and_recorded(controller)
+    controller.handle(CandidateTurnFinished(text="I would cache the reads. Can you provide an example?"))
+    actions = controller.handle(tool)
+    assert len(actions) == 1 and "asking you a question" in tool_text(actions)  # nothing saved, nothing moved
+    assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(  # the next call goes through
+        prompt_message_id="opening-0", transcript="I would cache the reads. Can you provide an example?")
+
+
+def test_only_the_candidates_latest_words_ending_in_a_question_hold_a_tool_call_back():
+    controller, _ = started_controller(answer_cap=3)
+    asked_and_recorded(controller)
+    controller.handle(CandidateTurnFinished(text="What do you mean by scale?"))
+    controller.handle(CandidateTurnFinished(text="Anyway, I sharded the database."))  # they carried on
+    assert isinstance(controller.handle(AskFollowUp(question_text="Why?"))[0], ReportAnswerFinished)
+    controller.handle(InterviewerTurnFinished(text="Why shard it?"))
+    controller.handle(PromptRecorded(question_position=0, message_id="follow-1", prompt_key="q0-r0-f1"))
+    controller.handle(CandidateTurnFinished(text="Load. Does that answer it?"))
+    assert "asking you a question" in tool_text(controller.handle(FinishAnswer()))
+    controller.handle(CandidateTurnFinished(text="..."))  # noise heard as no words changes nothing
+    assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(
+        prompt_message_id="follow-1", transcript="Load. Does that answer it?")
+
+
+def test_a_transcript_with_no_words_is_never_an_answer():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    for noise in ("", "  ", "...", " ?! "):
+        assert controller.handle(CandidateTurnFinished(text=noise)) == []
+    assert "not answered" in tool_text(controller.handle(FinishAnswer())).lower()
+
+
 def test_a_second_tool_call_during_feedback_does_not_start_the_feedback_again():
     controller, _ = started_controller(answer_cap=1)
     asked_and_recorded(controller)

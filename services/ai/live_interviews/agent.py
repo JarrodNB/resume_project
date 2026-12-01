@@ -6,9 +6,14 @@ joins the room, turns LiveKit callbacks (transcripts, tool calls, the `interview
 speaking state, participants, the session closing) into controller events, and carries out the
 controller's actions. It never records audio and never logs spoken text.
 
+It asks for the interviewer's reply to each candidate turn itself, once the turn's final transcript
+has words: OpenAI's turn detection only ends turns, so noise heard as nothing gets no paid reply
+(`turn_detection`, `_reply_to_candidate`).
+
 It also keeps the realtime model's conversation short: once a new question (or a retried one) has
 been asked, every conversation item before that question's opening is deleted, so each reply reads
-only the current question's turns instead of the whole interview (`_forget_turns_before`).
+only the current question's turns instead of the whole interview (`_forget_turns_before`). A
+candidate turn transcribed as no words is deleted too (`_forget_empty_turn`).
 
 The LiveKit behaviour it relies on (late transcripts, preambles, rejoining participants, a
 session LiveKit closes on its own) is described with source references in
@@ -76,6 +81,7 @@ from live_interviews.controller import (
     Tick,
     ToolEvent,
     ToolResult,
+    has_words,
 )
 from live_interviews.instructions import build_live_instructions, live_question_blocks
 from live_interviews.reporter import SERVER_ERROR_DELAYS, InterviewReport, LiveReporter
@@ -105,8 +111,27 @@ DEFAULT_SILENCE_MS = 2_500  # Normal, until the browser says otherwise
 
 
 def turn_detection(silence_ms: int) -> ServerVad:
-    """End the candidate's turn after `silence_ms` of quiet; their speech interrupts the interviewer."""
-    return ServerVad(type="server_vad", silence_duration_ms=silence_ms, create_response=True, interrupt_response=True)
+    """End the candidate's turn after `silence_ms` of quiet; their speech interrupts the interviewer.
+
+    OpenAI does not reply to a turn by itself (`create_response=False`): its VAD also ends a "turn"
+    on room noise that transcribes as nothing, and its own reply to that ("Go on, take your time")
+    was paid for and spoken over a candidate who had said nothing. The adapter asks for the reply
+    once the turn's final transcript has words (`LiveInterviewRunner._reply_to_candidate`). The
+    candidate's speech still interrupts the interviewer (`interrupt_response=True`; LiveKit also
+    interrupts on OpenAI's speech-started event). LiveKit logs a warning for this pair, written for
+    apps with uninterruptible speeches; every speech here may be interrupted."""
+    return ServerVad(type="server_vad", silence_duration_ms=silence_ms, create_response=False, interrupt_response=True)
+
+
+def agent_session_options() -> dict:
+    """Keyword arguments for `AgentSession` beside the model: no client-side VAD or turn detector.
+
+    With `create_response=False` LiveKit treats the realtime model as having no server turn
+    detection, and would otherwise run its default VAD and turn detector on the candidate's audio
+    and commit turns and ask for replies itself (livekit-agents `voice/agent_activity.py`,
+    `_resolve_rt_turn_detection_enabled`, `on_end_of_turn`). Without them, OpenAI's server VAD alone
+    ends turns, and LiveKit still follows the candidate speaking from OpenAI's events."""
+    return {"vad": None, "turn_handling": {"turn_detection": None}}
 
 
 def realtime_model_options(persona: str) -> dict:
@@ -170,6 +195,7 @@ class LiveInterviewRunner:
         self._interviewer_state = "initializing"  # LiveKit's agent state: thinking and speaking are busy
         self._quiet_changed = asyncio.Event()  # set when the agent state changes or a speech finishes
         self._forget_from: str | None = None  # the newest opening whose earlier turns are still to be deleted
+        self._forget_items: set[str] = set()  # wordless candidate turns still to be deleted
         self._forget_task: asyncio.Task | None = None
         self._deliveries: asyncio.Queue = asyncio.Queue()  # Rails reports, heartbeats and the finish, in order
         self._delivery_task: asyncio.Task | None = None
@@ -181,6 +207,8 @@ class LiveInterviewRunner:
         self._room_state_wanted: dict[str, str] | None = None  # the newest room state not yet published
         self._room_state_task: asyncio.Task | None = None
         self._unheard_turns = 0  # candidate turns that ended but whose final transcript has not arrived
+        self._candidate_speaking = False
+        self._candidate_replies: list = []  # speech handles of the replies we asked for to candidate turns
         self._turn_heard = asyncio.Event()
         self._tool_speeches: list[tuple] = []  # (speech handle, its step) of each tool call still speaking
         self._cut_off_speeches: list = []  # speech handles a room choice interrupted, still finishing
@@ -217,6 +245,7 @@ class LiveInterviewRunner:
         its final transcript, which the provider may send after the reply it prompted has started."""
         if event.old_state == "speaking" and event.new_state != "speaking":
             self._unheard_turns += 1
+        self._candidate_speaking = event.new_state == "speaking"
         self._spawn(SpeakingChanged("candidate", event.new_state == "speaking"))
 
     def on_participant_connected(self, participant: rtc.RemoteParticipant) -> None:
@@ -243,9 +272,9 @@ class LiveInterviewRunner:
         """Pass the candidate's microphone to the model, from the first room state past `asking`
         (the first question has been asked, or a resumed interview is past it) until the closing.
 
-        Until then the model hears nothing. OpenAI answers each turn of the candidate's by itself,
-        and before the first question it has no question to ask: a "hello" as the room opened got
-        a made-up interview question, then the real opening on top of it. Audio before this point
+        Until then the model hears nothing. Each candidate turn with words gets a reply, and before
+        the first question the model has no question to ask: a "hello" as the room opened got a
+        made-up interview question, then the real opening on top of it. Audio before this point
         is dropped, so the candidate can't talk over the opening either."""
         self._session.input.set_audio_enabled(True)
         self._hearing = True
@@ -300,7 +329,7 @@ class LiveInterviewRunner:
         elif isinstance(item, llm.ChatMessage) and item.role == "user":
             if self._is_button_note(item):
                 return  # our note of a room button press, not something the candidate said
-            task = asyncio.create_task(self._candidate_turn_heard(item.text_content or ""))
+            task = asyncio.create_task(self._candidate_turn_heard(item.text_content or "", item.id))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
@@ -318,11 +347,47 @@ class LiveInterviewRunner:
                 return True
         return False
 
-    async def _candidate_turn_heard(self, text: str) -> None:
-        """Hand the controller a final transcript, then let any tool call waiting for it go on."""
+    async def _candidate_turn_heard(self, text: str, item_id: str) -> None:
+        """Hand the controller a final transcript, then let any tool call waiting for it go on. A
+        turn with words gets the interviewer's reply; a wordless one gets none and is deleted from
+        the model's conversation."""
         await self.handle(CandidateTurnFinished(text))
         self._unheard_turns = max(self._unheard_turns - 1, 0)
         self._turn_heard.set()
+        if has_words(text):
+            self._reply_to_candidate()
+        elif self._hearing:
+            self._forget_empty_turn(item_id)
+
+    def _reply_to_candidate(self) -> None:
+        """Have the model reply to the candidate's turn that was just transcribed.
+
+        OpenAI no longer replies to a turn by itself (`turn_detection`), so a turn heard as noise
+        with no words costs nothing. The price is latency: the reply starts only once the batch
+        transcription of the turn is back, which adds roughly half a second to a couple of
+        seconds (longer turns take longer) after the candidate's silence setting has ended the
+        turn. A tool call already waited for that transcript (`tool`), so a reply that moves the
+        interview on is barely slower.
+
+        No reply is asked for while one would only talk over the candidate or double up: they
+        are speaking again, or a later turn's transcript is still on its way (that turn gets the
+        reply, which reads both), or the interviewer already has a reply, tool call or room choice
+        under way (it reads this turn too). Like OpenAI's own replies, this one carries no
+        instruction of ours, so what it says is never saved as a prompt or feedback (`_asked_for`).
+        Nothing is asked for before the first question or once the closing has started."""
+        if not self._hearing or self._left or self._reporter.ended:
+            return
+        if self._candidate_speaking or self._unheard_turns:
+            return
+        self._candidate_replies = [handle for handle in self._candidate_replies if not handle.done()]
+        if self._candidate_replies or self._unfinished_speeches():
+            return
+        try:
+            speech = self._session.generate_reply(input_modality="audio")
+        except RuntimeError as error:
+            logger.warning("Live reply skipped: %s", type(error).__name__)
+            return
+        self._candidate_replies.append(speech)
 
     def _spoken_before_a_tool_result(self, item: llm.ChatMessage) -> bool:
         """Whether this interviewer message came from a model response that also called a tool.
@@ -416,8 +481,8 @@ class LiveInterviewRunner:
     def _asked_for(self, item: llm.ChatMessage) -> bool:
         """Whether this interviewer message answers something we asked for: a turn instruction, or a
         response that called one of the interview tools (its reply to the tool's result). Anything
-        else is a reply the model made on its own to the candidate's speech (OpenAI's server turn
-        detection replies whenever a candidate turn ends), which never saw our instruction."""
+        else is a reply to the candidate's speech (`_reply_to_candidate`, or any reply OpenAI made
+        on its own), which never saw our instruction."""
         speeches = [*self._instructed_speeches, *(handle for handle, _step in self._tool_speeches)]
         return any(any(recorded is item for recorded in speech.chat_items) for speech in speeches)
 
@@ -635,20 +700,31 @@ class LiveInterviewRunner:
 
         Only one deletion runs at a time; a newer opening replaces one still waiting to be done."""
         self._forget_from = item_id
+        self._start_forgetting()
+
+    def _forget_empty_turn(self, item_id: str) -> None:
+        """Have the model forget a candidate turn that was transcribed as no words (room noise), at
+        the same quiet moment as `_forget_turns_before`; never waits. Its audio would otherwise be
+        read again, and paid for, on every later reply of the question."""
+        self._forget_items.add(item_id)
+        self._start_forgetting()
+
+    def _start_forgetting(self) -> None:
         if self._forget_task is None or self._forget_task.done():
             self._forget_task = asyncio.create_task(self._forget_when_quiet())
 
     async def _forget_when_quiet(self) -> None:
-        while self._forget_from is not None and not self._left:
+        while (self._forget_from is not None or self._forget_items) and not self._left:
             quiet = await self._wait_until_quiet()
-            item_id, self._forget_from = self._forget_from, None
-            if item_id is None or self._left:
+            before, self._forget_from = self._forget_from, None
+            items, self._forget_items = self._forget_items, set()
+            if self._left:
                 return
             if not quiet:
-                logger.warning("Live interviewer was never quiet; earlier questions stay in its conversation")
+                logger.warning("Live interviewer was never quiet; earlier turns stay in its conversation")
                 continue
             try:
-                await self._delete_items_before(item_id)
+                await self._delete_items(before=before, items=items)
             except Exception as error:  # noqa: BLE001 - the interview goes on with the longer conversation
                 logger.warning("Live earlier questions not forgotten: %s", type(error).__name__)
 
@@ -685,30 +761,34 @@ class LiveInterviewRunner:
                 pass
         return True
 
-    async def _delete_items_before(self, item_id: str) -> None:
-        """Delete every item before `item_id` from the realtime conversation, keeping it and all after it.
+    async def _delete_items(self, *, before: str | None, items: set[str]) -> None:
+        """Delete every item before `before` (when given) and the `items` from the realtime
+        conversation, keeping everything else.
 
         The new conversation is built from the realtime session's own copy of OpenAI's conversation
-        (`RealtimeSession.chat_ctx`) minus the items before the opening, and handed to
-        `Agent.update_chat_ctx`, LiveKit's way to change a running agent's conversation. Because
-        every item it keeps is the server's own, LiveKit's sync (`compute_chat_ctx_diff`) sends only
-        `conversation.item.delete` events for the dropped items: nothing is re-created or changed,
-        and nothing after the opening, such as the candidate's answer still being heard, is touched.
+        (`RealtimeSession.chat_ctx`) minus the dropped items, and handed to `Agent.update_chat_ctx`,
+        LiveKit's way to change a running agent's conversation. Because every item it keeps is the
+        server's own, LiveKit's sync (`compute_chat_ctx_diff`) sends only `conversation.item.delete`
+        events for the dropped items: nothing is re-created or changed, and nothing else after the
+        opening, such as the candidate's answer still being heard, is touched.
         No await comes between reading that copy and LiveKit working out the deletions, so an item
         the server adds meanwhile is never mistaken for one to delete. The agent's own copy of the
         conversation is replaced too, so a later LiveKit sync from it can't bring the old items back.
         An item OpenAI refuses to delete is logged by LiveKit and the interview goes on."""
         agent = self._session.current_agent
         conversation = agent.realtime_llm_session.chat_ctx
-        position = conversation.index_by_id(item_id)
-        if position is None:
-            logger.warning("Live opening not found in the realtime conversation; nothing forgotten")
-            return
-        if position == 0:
-            return  # nothing came before it
-        kept = llm.ChatContext(conversation.items[position:])
-        await agent.update_chat_ctx(kept, exclude_invalid_function_calls=False)
-        logger.info("Live interviewer forgot %d conversation items from before the current question", position)
+        position = 0
+        if before is not None:
+            position = conversation.index_by_id(before)
+            if position is None:
+                logger.warning("Live opening not found in the realtime conversation; earlier turns kept")
+                position = 0
+        kept = [item for item in conversation.items[position:] if item.id not in items]
+        if len(kept) == len(conversation.items):
+            return  # nothing to forget
+        await agent.update_chat_ctx(llm.ChatContext(kept), exclude_invalid_function_calls=False)
+        logger.info("Live interviewer forgot %d earlier conversation items and %d wordless turns", position,
+                    len(conversation.items) - position - len(kept))
 
 
 async def _finish_failed_start(rails, connection_id: str) -> None:
@@ -735,8 +815,8 @@ class LiveInterviewerAgent(Agent):
 
     @function_tool
     async def ask_follow_up(self, context: RunContext, question_text: str) -> str:
-        """Ask one follow-up about the candidate's answer to the current question. Call this before
-        you speak the follow-up; the result says whether to ask it or to move on instead. The
+        """Ask one follow-up about the candidate's answer to the current question. Call this without
+        saying anything first; the result says whether to ask it or to move on instead. The
         follow-up must fit the question: for a hypothetical, technical or knowledge question, ask
         about their approach, a trade-off or a detail of what they said, not about their part or
         role, unless they described their own past work.
@@ -748,7 +828,8 @@ class LiveInterviewerAgent(Agent):
 
     @function_tool
     async def finish_answer(self, context: RunContext) -> str:
-        """Record that the candidate has finished answering the current question or follow-up."""
+        """Record that the candidate has finished answering the current question or follow-up. Call
+        this without saying anything first; the result says what to say."""
         return await self._runner.tool(FinishAnswer(), context.speech_handle)
 
     @function_tool
@@ -759,8 +840,9 @@ class LiveInterviewerAgent(Agent):
     @function_tool
     async def next_question(self, context: RunContext) -> str:
         """Move on from the current question when you have no more follow-ups for it, or when the
-        candidate has said they want to move on after feedback. The result says what to do next:
-        give feedback, ask the next question, close the interview, or wait for their choice."""
+        candidate has said they want to move on after feedback. Call this without saying anything
+        first. The result says what to do next: give feedback, ask the next question, close the
+        interview, or wait for their choice."""
         return await self._runner.tool(NextQuestion(), context.speech_handle)
 
     @function_tool

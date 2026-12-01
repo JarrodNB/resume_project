@@ -541,7 +541,10 @@ and ask the current question. Each question then runs like this:
    silence setting ended the turn (a tool call already waited for that transcript, so moving on is
    barely slower). No reply is asked for while the candidate is speaking again or a later turn's
    transcript is still coming (that turn gets the reply), or while a reply, tool call or room
-   choice of ours is under way (it reads the turn too). With `create_response=False` LiveKit
+   choice of ours is under way. Waiting words are reconsidered after the busy speech finishes;
+   a tool result or new instructed reply that already uses those words clears the wait, so there
+   is no duplicate reply. A later wordless transcript does not discard earlier waiting words.
+   With `create_response=False` LiveKit
    treats the model as having no server turn detection and would run its default VAD and turn
    detector and commit turns and reply itself, so the session has neither (`vad=None`,
    `turn_detection=None`; livekit-agents `llm/_realtime/openai.py`, `_server_turn_taking_enabled`;
@@ -675,6 +678,11 @@ If the interviewer is never quiet or the deletion fails, the warning is logged, 
 on, and the next question's opening deletes everything before it.
 
 #### Room contract
+
+If the browser blocks the interviewer's audio, the room shows **Enable audio**. The browser hook
+listens for LiveKit's `AudioPlaybackStatusChanged` and reads `canPlaybackAudio` on connect;
+the button calls `startAudio()` directly from the click, including after a muted rejoin. A failed
+attempt keeps the button available and shows an error so the candidate can retry.
 
 These names cross the agent (`live_interviews/agent.py`) and the browser hook
 (`useLiveInterviewRoom.ts`) and are matched by literal tests on both sides

@@ -1,7 +1,7 @@
 /** The one adapter between a live interview and LiveKit; no other module imports `livekit-client`.
  * It asks Rails to join (which starts a ready interview), connects to the room with the
  * short-lived token, turns on the microphone (unless the candidate muted it before a rejoin) and plays the interviewer's audio. It reports
- * whether the interviewer agent has joined (and `agentLeft` once it left again, clearing its
+ * blocked audio playback (with an explicit Enable audio action), whether the interviewer agent has joined (and `agentLeft` once it left again, clearing its
  * progress until an agent rejoins), live captions for both sides (from LiveKit's
  * `lk.transcription` text streams), the interview progress and counted time left (with the
  * two-minute warning flag) the agent publishes as participant attributes, and lets the candidate mute. Leaving the page disconnects the room.
@@ -47,6 +47,8 @@ interface LiveRoomState {
   captions: LiveCaption[]
   progress: LiveRoomProgress
   muted: boolean
+  audioBlocked: boolean
+  audioError: string | null
   ending: boolean
   endError: string | null
   choosing: boolean
@@ -54,6 +56,8 @@ interface LiveRoomState {
 }
 export interface LiveInterviewRoom extends LiveRoomState {
   mute: (on: boolean) => Promise<void>
+  /** Called directly from a click so the browser can authorize audio playback. */
+  enableAudio: () => Promise<void>
   /** Sends a menu choice to the interviewer; resolves true once the agent answered (accepted, or
    * ignored because the interview had already moved on). */
   choose: (option: LiveMenuOption) => Promise<boolean>
@@ -106,7 +110,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
   const [join] = useMutation(JOIN_LIVE_INTERVIEW)
   const [endLive] = useMutation(END_LIVE_INTERVIEW)
   const client = useApolloClient()
-  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, ending: false, endError: null, choosing: false, chooseError: null })
+  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, audioBlocked: false, audioError: null, ending: false, endError: null, choosing: false, chooseError: null })
   const livekitRef = useRef<Room | null>(null)
   const connectRef = useRef<(() => Promise<boolean>) | null>(null)
   /** The candidate's mute choice, kept across a rejoin so the microphone matches the button. */
@@ -153,6 +157,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     livekit.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
       if (track.kind === Track.Kind.Audio) { const element = track.attach(); audio.push(element); document.body.append(element) }
     })
+    livekit.on(RoomEvent.AudioPlaybackStatusChanged, (playing: boolean) => update(() => ({ audioBlocked: !playing, audioError: null })))
     livekit.on(RoomEvent.Reconnecting, () => update(() => ({ status: 'reconnecting' })))
     livekit.on(RoomEvent.Reconnected, () => update(() => ({ status: 'connected' })))
     livekit.on(RoomEvent.Disconnected, () => {
@@ -177,7 +182,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
         update(() => ({ status: 'connecting', roomOpened: true }))
         await livekit.connect(payload.url, payload.token)
         if (cancelled) return true
-        update(() => ({ status: 'connected' }))
+        update(() => ({ status: 'connected', audioBlocked: !livekit.canPlaybackAudio, audioError: null }))
         void livekit.localParticipant.setAttributes({ [LIVE_SILENCE_ATTRIBUTE]: String(silenceRef.current) }).catch(() => { /* The agent keeps Normal. */ })
         livekit.remoteParticipants.forEach(noticeAgent)
         await livekit.localParticipant.setMicrophoneEnabled(!mutedRef.current)
@@ -209,6 +214,16 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     await livekit.localParticipant.setMicrophoneEnabled(!on)
     mutedRef.current = on
     setRoom((previous) => ({ ...previous, muted: on }))
+  }, [])
+  const enableAudio = useCallback(async () => {
+    const livekit = livekitRef.current
+    if (!livekit) return
+    try {
+      await livekit.startAudio()
+      if (livekitRef.current === livekit) setRoom((previous) => ({ ...previous, audioBlocked: false, audioError: null }))
+    } catch {
+      if (livekitRef.current === livekit) setRoom((previous) => ({ ...previous, audioBlocked: true, audioError: 'Audio could not start. Select Enable audio to try again.' }))
+    }
   }, [])
   const choose = useCallback(async (option: LiveMenuOption) => {
     setRoom((previous) => ({ ...previous, choosing: true, chooseError: null }))
@@ -262,5 +277,5 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     void client.refetchQueries({ include: [INTERVIEW_QUERY] })
     setRoom((previous) => ({ ...previous, status: 'disconnected' }))
   }, [client])
-  return { ...room, mute, choose, end, rejoin }
+  return { ...room, mute, enableAudio, choose, end, rejoin }
 }

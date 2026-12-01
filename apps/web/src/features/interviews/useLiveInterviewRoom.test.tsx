@@ -8,7 +8,7 @@ import { END_LIVE_INTERVIEW, JOIN_LIVE_INTERVIEW } from './interviewOperations'
 import { useLiveInterviewRoom } from './useLiveInterviewRoom'
 
 type TextHandler = (reader: AsyncIterable<string> & { info: { id: string; attributes?: Record<string, string> } }, participant: { identity: string }) => void
-type FakeRoom = { handlers: Map<string, (...values: unknown[]) => void>; textHandlers: Map<string, TextHandler>; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; setMicrophoneEnabled: ReturnType<typeof vi.fn>; setAttributes: ReturnType<typeof vi.fn>; state: string; performRpc: ReturnType<typeof vi.fn>; remoteParticipants: Map<string, unknown> }
+type FakeRoom = { handlers: Map<string, (...values: unknown[]) => void>; textHandlers: Map<string, TextHandler>; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; setMicrophoneEnabled: ReturnType<typeof vi.fn>; setAttributes: ReturnType<typeof vi.fn>; state: string; startAudio: ReturnType<typeof vi.fn>; canPlaybackAudio: boolean; performRpc: ReturnType<typeof vi.fn>; remoteParticipants: Map<string, unknown> }
 const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }))
 vi.mock('livekit-client', () => {
   class Room {
@@ -19,6 +19,8 @@ vi.mock('livekit-client', () => {
     setMicrophoneEnabled = vi.fn().mockResolvedValue(undefined)
     performRpc = vi.fn().mockResolvedValue('ended')
     setAttributes = vi.fn().mockResolvedValue(undefined)
+    startAudio = vi.fn().mockResolvedValue(undefined)
+    canPlaybackAudio = true
     state = 'disconnected'
     remoteParticipants = new Map()
     localParticipant = { identity: 'user-owner', setMicrophoneEnabled: this.setMicrophoneEnabled, performRpc: this.performRpc, setAttributes: this.setAttributes }
@@ -26,7 +28,7 @@ vi.mock('livekit-client', () => {
     on(event: string, handler: (...values: unknown[]) => void) { this.handlers.set(event, handler); return this }
     registerTextStreamHandler(topic: string, handler: TextHandler) { this.textHandlers.set(topic, handler) }
   }
-  return { Room, ConnectionState: { Connected: 'connected' }, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', ParticipantAttributesChanged: 'participantAttributesChanged', TrackSubscribed: 'trackSubscribed', Disconnected: 'disconnected', Reconnecting: 'reconnecting', Reconnected: 'reconnected' }, Track: { Kind: { Audio: 'audio' } } }
+  return { Room, ConnectionState: { Connected: 'connected' }, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', ParticipantAttributesChanged: 'participantAttributesChanged', TrackSubscribed: 'trackSubscribed', AudioPlaybackStatusChanged: 'audioPlaybackChanged', Disconnected: 'disconnected', Reconnecting: 'reconnecting', Reconnected: 'reconnected' }, Track: { Kind: { Audio: 'audio' } } }
 })
 
 /** A text stream that yields its chunks, like a LiveKit transcription segment. */
@@ -315,4 +317,40 @@ it('the room tells the interviewer the silence length when it connects and when 
   expect(room.setAttributes).toHaveBeenLastCalledWith({ 'cd.silence_seconds': '4' })
   rerender({ silence: 4 })
   expect(room.setAttributes).toHaveBeenCalledTimes(2)
+})
+
+
+it('recovers blocked audio playback explicitly and keeps a failed attempt retryable', async () => {
+  const { view, room } = await connectedRoom()
+  expect(view.result.current.audioBlocked).toBe(false)
+  act(() => room.handlers.get('audioPlaybackChanged')!(false))
+  expect(view.result.current.audioBlocked).toBe(true)
+  room.startAudio.mockRejectedValueOnce(new Error('NotAllowedError'))
+  await act(() => view.result.current.enableAudio())
+  expect(view.result.current.audioBlocked).toBe(true)
+  expect(view.result.current.audioError).toContain('try again')
+  let enabling: Promise<void>
+  act(() => {
+    enabling = view.result.current.enableAudio()
+    // Playback starts in the gesture's call stack, before any await.
+    expect(room.startAudio).toHaveBeenCalledTimes(2)
+  })
+  await act(() => enabling!)
+  expect(view.result.current).toMatchObject({ audioBlocked: false, audioError: null })
+  act(() => room.handlers.get('audioPlaybackChanged')!(false))
+  act(() => room.handlers.get('audioPlaybackChanged')!(true))
+  expect(view.result.current.audioBlocked).toBe(false)
+})
+
+it('detects audio already blocked when reconnecting with the microphone muted', async () => {
+  const { view, room } = await connectedRoom(joinMock({ url: 'wss://live.test', token: 'fresh-token' }))
+  await act(() => view.result.current.mute(true))
+  act(() => room.handlers.get('disconnected')!())
+  room.canPlaybackAudio = false
+  await act(() => view.result.current.rejoin())
+  expect(room.setMicrophoneEnabled).toHaveBeenLastCalledWith(false)
+  expect(view.result.current.audioBlocked).toBe(true)
+  await act(() => view.result.current.enableAudio())
+  expect(room.startAudio).toHaveBeenCalledOnce()
+  expect(view.result.current.audioBlocked).toBe(false)
 })

@@ -114,6 +114,11 @@ function LiveRoomControls({ room }: { room: LiveRoom }) {
       </Button>
       {phase === 'answering' && answerHeard && <Button variant="outline" className="min-h-11" disabled={room.choosing} onClick={() => void room.choose('feedback')}>How was that?</Button>}
     </div>
+    {room.audioBlocked && <div className="grid justify-items-center gap-2">
+      <p role="status" className="text-sm">Enable audio to hear your interviewer.</p>
+      <Button type="button" className="min-h-11" onClick={() => void room.enableAudio()}>Enable audio</Button>
+    </div>}
+    {room.audioError && <p role="alert" className="text-sm text-destructive">{room.audioError}</p>}
     {timeWarning && <p role="alert" className="text-center text-sm font-semibold">About 2 minutes left. Start wrapping up.</p>}
     {menuOffered && <CoachingMenu room={room} />}
     {room.chooseError && <p role="alert" className="text-sm text-destructive">{room.chooseError}</p>}

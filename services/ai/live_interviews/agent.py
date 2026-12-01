@@ -208,6 +208,8 @@ class LiveInterviewRunner:
         self._room_state_task: asyncio.Task | None = None
         self._unheard_turns = 0  # candidate turns that ended but whose final transcript has not arrived
         self._candidate_speaking = False
+        self._candidate_reply_pending = False  # words awaiting a reply after the current speech finishes
+        self._reply_waiting_on: set[int] = set()  # speech handles already watched for that retry
         self._candidate_replies: list = []  # speech handles of the replies we asked for to candidate turns
         self._turn_heard = asyncio.Event()
         self._tool_speeches: list[tuple] = []  # (speech handle, its step) of each tool call still speaking
@@ -282,6 +284,7 @@ class LiveInterviewRunner:
     def stop_hearing_the_candidate(self) -> None:
         """From the closing on, the model hears nothing: the goodbye is the last thing said, and a
         "thanks, bye" from the candidate doesn't get (and cost) another reply."""
+        self._candidate_reply_pending = False
         if self._hearing:
             self._session.input.set_audio_enabled(False)
             self._hearing = False
@@ -354,10 +357,11 @@ class LiveInterviewRunner:
         await self.handle(CandidateTurnFinished(text))
         self._unheard_turns = max(self._unheard_turns - 1, 0)
         self._turn_heard.set()
-        if has_words(text):
-            self._reply_to_candidate()
+        if has_words(text) and self._hearing:
+            self._candidate_reply_pending = True
         elif self._hearing:
             self._forget_empty_turn(item_id)
+        self._reply_to_candidate()
 
     def _reply_to_candidate(self) -> None:
         """Have the model reply to the candidate's turn that was just transcribed.
@@ -372,22 +376,35 @@ class LiveInterviewRunner:
         No reply is asked for while one would only talk over the candidate or double up: they
         are speaking again, or a later turn's transcript is still on its way (that turn gets the
         reply, which reads both), or the interviewer already has a reply, tool call or room choice
-        under way (it reads this turn too). Like OpenAI's own replies, this one carries no
-        instruction of ours, so what it says is never saved as a prompt or feedback (`_asked_for`).
+        under way. Words waiting for that speech are reconsidered once it finishes; a tool result
+        or a new instructed reply that already uses them clears the wait. Like OpenAI's own replies,
+        this one carries no instruction of ours, so what it says is never saved as a prompt or
+        feedback (`_asked_for`).
         Nothing is asked for before the first question or once the closing has started."""
-        if not self._hearing or self._left or self._reporter.ended:
+        if not self._candidate_reply_pending or not self._hearing or self._left or self._reporter.ended:
             return
         if self._candidate_speaking or self._unheard_turns:
             return
         self._candidate_replies = [handle for handle in self._candidate_replies if not handle.done()]
-        if self._candidate_replies or self._unfinished_speeches():
+        busy = [*self._candidate_replies, *self._unfinished_speeches()]
+        if busy:
+            for speech in busy:
+                if id(speech) not in self._reply_waiting_on:
+                    self._reply_waiting_on.add(id(speech))
+                    speech.add_done_callback(self._reply_after_speech)
             return
         try:
             speech = self._session.generate_reply(input_modality="audio")
         except RuntimeError as error:
             logger.warning("Live reply skipped: %s", type(error).__name__)
             return
+        self._candidate_reply_pending = False
         self._candidate_replies.append(speech)
+
+    def _reply_after_speech(self, speech) -> None:
+        """Reconsider waiting words after LiveKit has finished cleaning up the previous speech."""
+        self._reply_waiting_on.discard(id(speech))
+        asyncio.get_running_loop().call_soon(self._reply_to_candidate)
 
     def _spoken_before_a_tool_result(self, item: llm.ChatMessage) -> bool:
         """Whether this interviewer message came from a model response that also called a tool.
@@ -428,6 +445,7 @@ class LiveInterviewRunner:
         async with self._lock:
             if any(speech is cut_off for cut_off in self._cut_off_speeches):
                 return CHOSEN_IN_ROOM  # a room choice already replaced what this response was doing
+            self._candidate_reply_pending = False  # the tool result replies to the words it waited for
             return await self._dispatch(event) or ""
 
     async def _wait_for_candidate_transcripts(self) -> None:
@@ -506,6 +524,7 @@ class LiveInterviewRunner:
             logger.warning("Live reply skipped: %s", type(error).__name__)
             return None
         self._instructed_speeches = [handle for handle in self._instructed_speeches if not handle.done()]
+        self._candidate_reply_pending = False  # this new reply sees the waiting words too
         self._instructed_speeches.append(speech)
         self._button_notes = [(handle, note) for handle, note in self._button_notes if not handle.done()]
         if button_note is not None:  # LiveKit adds the note later, inside the speech's own task

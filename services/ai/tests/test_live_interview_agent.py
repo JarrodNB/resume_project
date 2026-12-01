@@ -1859,3 +1859,76 @@ def test_no_reply_is_asked_for_over_the_candidate_or_on_top_of_another_reply():
         assert len(session.candidate_replies) == 3
 
     asyncio.run(scenario())
+
+
+def test_waiting_candidate_words_get_one_reply_after_every_busy_speech_finishes():
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        await spoken_reply(session, "Tell me about a project.")
+        # Cover both an earlier candidate reply and an instructed speech still cleaning up.
+        await candidate_turn(session, "I rebuilt the scheduler.")
+        first = session.candidate_replies[0]
+        warning = session.current_speech = FakeSpeechHandle()
+        await candidate_turn(session, "Could you repeat that?")
+        await candidate_turn(session, "I missed the end.")
+        assert len(session.candidate_replies) == 1
+        first.finish()
+        await settle()
+        assert len(session.candidate_replies) == 1  # the warning is still busy
+        warning.finish()
+        await settle()
+        assert len(session.candidate_replies) == 2
+        await settle()
+        assert len(session.candidate_replies) == 2  # callbacks never double the reply
+
+    asyncio.run(scenario())
+
+
+def test_waiting_reply_survives_a_later_wordless_turn_and_stops_at_the_closing():
+    from live_interviews.controller import EndRequested
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        await spoken_reply(session, "Tell me about a project.")
+        busy = session.current_speech = FakeSpeechHandle()
+        await candidate_turn(session, "Please repeat it.")
+        candidate_starts_speaking(session)
+        busy.finish()
+        await settle()
+        assert session.candidate_replies == []  # never talk over the candidate
+        session.candidate_stops_speaking()
+        session.emit_item("user", "...")
+        await settle()
+        assert len(session.candidate_replies) == 1  # the earlier words still deserve a reply
+        await candidate_turn(session, "Thanks.")
+        await session.agent._runner.handle(EndRequested())
+        session.candidate_replies[0].finish()
+        await settle()
+        assert len(session.candidate_replies) == 1  # no deferred reply after the end
+
+    asyncio.run(scenario())
+
+
+def test_a_tool_result_consumes_the_waiting_turn_without_an_extra_reply():
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        await spoken_reply(session, "Tell me about a project.")
+        busy = session.current_speech = FakeToolSpeech()
+        await candidate_turn(session, "I rebuilt the scheduler and cut failures in half.")
+        await session.agent.finish_answer(tool_call(busy))
+        busy.finish()
+        await settle()
+        assert session.candidate_replies == []  # LiveKit's tool reply already responds to the turn
+
+    asyncio.run(scenario())

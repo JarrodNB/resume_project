@@ -17,6 +17,7 @@ const { state, start, startFrom, live } = vi.hoisted(() => ({
 const NO_PROGRESS = { questionPosition: null, questionTotal: null, phase: null, stateSeq: null, menuOffered: false, secondsLeft: null, timeWarning: false, answerHeard: false }
 function liveRoom(change: Record<string, unknown> = {}) {
   return { status: 'joining', roomOpened: true, agentJoined: false, agentLeft: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, ending: false, endError: null,
+    audioBlocked: false, audioError: null, enableAudio: vi.fn().mockResolvedValue(undefined),
     choosing: false, chooseError: null, mute: vi.fn().mockResolvedValue(undefined), choose: vi.fn().mockResolvedValue(true), end: vi.fn().mockResolvedValue(true),
     rejoin: vi.fn().mockResolvedValue(undefined), ...change }
 }
@@ -355,4 +356,21 @@ it('shows and announces the two-minute warning', () => {
   renderInterview()
   expect(screen.getByText('1:05 left')).toBeVisible()
   expect(screen.getByRole('alert')).toHaveTextContent('About 2 minutes left. Start wrapping up.')
+})
+
+
+it('offers Enable audio only when playback is blocked and leaves it available after a failure', () => {
+  const enableAudio = vi.fn().mockResolvedValue(undefined)
+  live.value = liveRoom({ status: 'connected', agentJoined: true, audioBlocked: true, enableAudio,
+    audioError: 'Audio could not start. Select Enable audio to try again.' })
+  renderInterview()
+  fireEvent.click(screen.getByRole('button', { name: 'Enable audio' }))
+  expect(enableAudio).toHaveBeenCalledOnce()
+  expect(screen.getByRole('alert')).toHaveTextContent('Audio could not start')
+})
+
+it('does not offer Enable audio when playback is permitted', () => {
+  live.value = liveRoom({ status: 'connected', agentJoined: true })
+  renderInterview()
+  expect(screen.queryByRole('button', { name: 'Enable audio' })).not.toBeInTheDocument()
 })

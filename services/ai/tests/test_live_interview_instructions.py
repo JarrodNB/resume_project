@@ -117,3 +117,13 @@ def test_follow_ups_fit_the_kind_of_question():
 def test_the_first_greeting_never_thanks_the_candidate_for_something_they_did_not_say():
     first = opening_instructions(0, "<question>\nHow would you design it?\n</question>")
     assert "have not said anything yet" in first and "do not thank them" in first
+
+
+def test_the_interviewer_converses_itself_and_its_tools_only_record_or_fetch():
+    """Telling the model to call ask_follow_up first, and to say only what a result said, made it ask
+    a follow-up instead of answering "Can you provide an example?"."""
+    lower = " ".join(build_live_instructions(inputs()).split()).lower()
+    assert "answering needs no tool" in lower and "never let a tool call take the place of that answer" in lower
+    assert "your tools record what happens" in lower and "they do not decide what you say" in lower
+    assert "call ask_follow_up first" not in lower and "the tool result tells you what to say" not in lower
+    assert "each tool result tells you what to say" not in lower

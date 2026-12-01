@@ -21,7 +21,6 @@ from prompts.live_interviewer_turns import (
     ANSWER_SAVED,
     ASK_FOLLOW_UP,
     BUTTON_PRESSED,
-    CANDIDATE_ASKED,
     CHOOSING,
     CLOSING,
     ENDED,
@@ -31,6 +30,7 @@ from prompts.live_interviewer_turns import (
     FEEDBACK_SO_FAR,
     HINT,
     IDLE_GOODBYE,
+    LAST_FOLLOW_UP,
     MENU_AGAIN,
     NO_FEEDBACK_AFTER_RECONNECT,
     NO_RETRIES_ANSWERING,
@@ -41,7 +41,7 @@ from prompts.live_interviewer_turns import (
     NOT_STARTED,
     NOTHING_TO_COACH,
     NUDGE,
-    REPEAT,
+    REPEAT_FOLLOW_UP,
     RESUME_AT_MENU,
     RETRY,
     STILL_ANSWERING,
@@ -168,7 +168,9 @@ class ProgressNotSaved:
 
 @dataclass(frozen=True)
 class AskFollowUp:
-    """Tool call: the interviewer wants to ask this follow-up about the candidate's answer."""
+    """Tool call: the interviewer is about to ask this follow-up about the candidate's answer. Its
+    reply to the result is the follow-up Rails saves, in the words it spoke; `question_text` is
+    the model's own note of it and is not saved."""
 
     question_text: str
 
@@ -487,7 +489,6 @@ class LiveInterviewController:
         self._answering_since: float | None = None  # first clock tick while answering the current prompt
         self._nudged = False  # the current prompt's one nudge was given
         self._short_answer_checked = False  # the current prompt's one "go on" for a short answer was given
-        self._candidate_asked = False  # the candidate's latest words to the current prompt ended with a question
         self._ask_again = False  # the prompt being asked was cut off or replaced; ask it at the next quiet moment
         self._asks_left = 0  # how many more times the current prompt may be asked again
         self._menu_since: float | None = None  # first clock tick of the menu's current wait
@@ -583,7 +584,6 @@ class LiveInterviewController:
             if self._phase == "answering":  # also while a wrap-up waits for quiet
                 first = not self._has_answer()
                 self._answer_pieces.append(event.text.strip())
-                self._candidate_asked = event.text.strip().endswith("?")
                 if first:
                     return [self._room_state()]  # "How was that?" can be offered now
             return []
@@ -837,14 +837,7 @@ class LiveInterviewController:
         if isinstance(event, RetryQuestion):
             return self._retry(NO_RETRIES_ANSWERING)
         if isinstance(event, RepeatQuestion):
-            return [ToolResult(REPEAT)]
-        if isinstance(event, AskFollowUp | FinishAnswer | NextQuestion) and self._candidate_asked and not pressed:
-            # The candidate's latest words ended on a question to the interviewer ("Can you give an
-            # example?"), and the model went to follow up, finish or move on instead of answering it.
-            # Nothing changes. The next call goes through, so a question that wasn't really for the
-            # interviewer ("..., you know?") holds the interview up only once.
-            self._candidate_asked = False
-            return [ToolResult(CANDIDATE_ASKED)]
+            return [ToolResult(self._repeat())]
         if isinstance(event, NextQuestion):
             return self._feedback(FEEDBACK_AT_END, then="menu") if self._answer_count() else self._advance()
         # The model offers feedback to wrap a question up, so its give_feedback ends the question
@@ -866,9 +859,23 @@ class LiveInterviewController:
             if self._answered_prompts >= self._answer_cap:
                 return [*actions, *self._feedback(FEEDBACK_AT_END, then="menu")]
             return [*actions, ToolResult(ANSWER_SAVED)]
+        # The model calls ask_follow_up before it speaks the follow-up, so the reply to this result
+        # is the follow-up Rails saves (`_interviewer_turn_finished`). The result only acknowledges
+        # it: what the model says, including an answer to anything the candidate asked, is its own.
         actions = self._save_answer()
         self._new_prompt("follow_up")
-        return [*actions, self._room_state(), ToolResult(ASK_FOLLOW_UP)]
+        last = self._answered_prompts + 1 >= self._answer_cap
+        return [*actions, self._room_state(), ToolResult(ASK_FOLLOW_UP + (LAST_FOLLOW_UP if last else ""))]
+
+    def _repeat(self) -> str:
+        """The current prompt's wording for repeat_question: the prepared question while it is the
+        opening, otherwise a note that it is the model's own follow-up (already in its conversation).
+        Nothing changes either way."""
+        follow_up = self._reporting == "follow_up" if self._phase == "asking" else bool(self._prompt and self._prompt[1])
+        if follow_up:
+            return REPEAT_FOLLOW_UP
+        position = self._question_position or 0
+        return "Nothing changed; repeat " + ask_question_instructions(position, self._question(position))
 
     def _menu_tool(self, event: ToolEvent, *, pressed: bool) -> list[LiveAction]:
         """At the menu only the candidate's choice moves the interview: a button, or the model's
@@ -924,7 +931,7 @@ class LiveInterviewController:
         self._question_position = position + 1
         self._answered_prompts, self._retries, self._unheard_answers = 0, 0, False
         self._new_prompt("opening")
-        return [*actions, self._room_state(), ToolResult("Now ask " + ask_question_instructions(position + 1, self._question(position + 1)))]
+        return [*actions, self._room_state(), ToolResult("Recorded. Now ask " + ask_question_instructions(position + 1, self._question(position + 1)))]
 
     def _named(self, text: str) -> str:
         """A menu text with its second choice named: "move on", or "finish the interview" at the last question."""
@@ -977,7 +984,6 @@ class LiveInterviewController:
         self._unheard_is_current = False
         self._prompt, self._prompt_message_id, self._answer_pieces, self._saved_answer = None, None, [], None
         self._answering_since, self._nudged, self._short_answer_checked = None, False, False
-        self._candidate_asked = False
 
     def _shown_seconds(self) -> int:
         return max(math.ceil(self._seconds_left), 0)

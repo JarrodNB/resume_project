@@ -4,7 +4,9 @@ Input: the live interview controller (live_interviews/controller.py) picks one o
 step and fills in the zero-based question position where a builder takes one. Output: the words
 the realtime model is told to follow, either as a `generate_reply` turn instruction or as the
 result of one of its interview tools (ask_follow_up, finish_answer, repeat_question,
-next_question, give_feedback, offer_menu, give_hint, retry_question). Questions are numbered from
+next_question, give_feedback, offer_menu, give_hint, retry_question). Tool results state what was
+recorded or what changed, plus facts the model lacks (the next question, the coaching format, the
+choices left); they never script its conversation, so it still answers what the candidate asks. Questions are numbered from
 1 for the model. The session instructions hold no questions: a builder that asks one is given
 that question's escaped data section (`live_question_blocks` in live_interviews/instructions.py).
 
@@ -44,15 +46,17 @@ def opening_instructions(question_position: int, question: str) -> str:
     return greeting + ask_question_instructions(question_position, question)
 
 
-NOT_STARTED = "The interview has not started yet. Wait."
-ENDED = "The interview has ended. Do not ask anything else."
-NOT_ANSWERED = "The candidate has not answered yet. Let them answer before you continue."
-ANSWER_SAVED = ("The answer is saved. Ask one follow-up with ask_follow_up if it would help, "
-                "or call next_question to move on.")
-ASK_FOLLOW_UP = ("Ask that follow-up now in one short, natural spoken question that fits the question and what "
-                 "they said. Then stop and let the candidate answer.")
-REPEAT = ("Repeat the current question or follow-up now, clearly and with the same meaning. You may "
-          "rephrase it slightly. Do not ask anything new.")
+NOT_STARTED = "The interview has not started yet, so nothing was recorded."
+ENDED = "The interview has ended, so nothing was recorded. Do not ask anything else."
+NOT_ANSWERED = "Nothing was recorded: the candidate has not answered the current question yet."
+ANSWER_SAVED = ("The answer is saved; nothing else changed. A follow-up (ask_follow_up) is still possible, and "
+                "next_question moves on when you are done with this question.")
+# ask_follow_up is called before the follow-up is spoken: its reply is the follow-up Rails saves.
+ASK_FOLLOW_UP = ("Recorded as your next follow-up. Ask it in your reply, in your own words (if the candidate has "
+                 "just asked you something, answer that first).")
+LAST_FOLLOW_UP = " It is the last follow-up this question allows."
+REPEAT_FOLLOW_UP = ("Nothing changed. The current prompt is the follow-up you asked most recently; say it again with "
+                    "the same meaning.")
 # End-of-question feedback offers the choices in the same turn; the controller then waits at the
 # menu without another turn.
 CHOICE_AFTER_FEEDBACK = ("Then, in the same turn, ask in one short sentence whether they want to try the question "
@@ -72,26 +76,23 @@ NO_FEEDBACK_AFTER_RECONNECT = (
     "want to try the question again or {move_on}. Wait for their choice.")
 FEEDBACK_FIRST = ("You are already giving this question's quick feedback. Do not start it again and do not add "
                   "anything else now.")
-CANDIDATE_ASKED = ("The candidate ended by asking you a question, so nothing was done. Answer their question now, "
-                   "directly, in a sentence or two, then let them carry on with their answer. Do not ask a "
-                   "follow-up or move on yet.")
-STILL_ANSWERING = ("The candidate's answer is still very short, so they have probably only paused to think. Do not "
-                   "ask a follow-up or move on yet. If they stopped mid-sentence, say only a brief \"Mm-hm, go on.\" "
-                   "Otherwise invite them, in one short sentence, to say a bit more about the same thing. Then let "
-                   "them talk.")
-CHOOSING = ("The candidate is choosing whether to try the question again or {move_on}; those are the only two choices "
-            "now. Do not ask anything new; wait for their choice.")
+STILL_ANSWERING = ("Nothing was recorded: the answer so far is very short, so the candidate has probably only paused "
+                   "to think. A follow-up or moving on can come once they have said more. Let them carry on (a brief "
+                   "\"Mm-hm, go on.\" is enough), or answer them if they asked you something.")
+CHOOSING = ("Nothing changed: after feedback the only two choices are to try the question again or {move_on}, and "
+            "the candidate has not picked one. Answer anything they ask you, but do not ask anything new; wait for "
+            "their choice.")
 MENU_AGAIN = ("Ask the candidate again in one short sentence whether they want to try the question again or {move_on}. "
               "Then wait for their choice.")
-NOT_CHOSEN = ("The candidate has not chosen yet, so nothing changed. Do not move on, and do not ask the choices again. "
-              "Wait for them to say whether they want to try the question again or {move_on}.")
-NOT_ASKED = "The question has not been asked yet. Ask it first."
-RETRY = ("The candidate chose to try this question again, and it starts over now. Do not offer the choices again. "
-         "Say a few words such as \"Sure, let's take it from the top.\", then ask {question}")
-NO_RETRIES_AT_MENU = ("The candidate has already used both retries for this question. Say so politely and tell them "
-                      "the only choice left is to {move_on}. Wait until they choose it.")
-NO_RETRIES_ANSWERING = ("The candidate has already used both retries for this question. Say so politely and let them "
-                        "carry on with their answer; they can also ask for a hint or move on.")
+NOT_CHOSEN = ("Nothing changed: the candidate has not chosen yet whether to try the question again or {move_on}, and "
+              "only their choice moves the interview on. Do not offer the choices again; wait for their choice.")
+NOT_ASKED = "Nothing was recorded: the question has not been asked yet."
+RETRY = ("Recorded: the candidate chose to try this question again, and it starts over now. Do not offer the choices "
+         "again. Ask {question}")
+NO_RETRIES_AT_MENU = ("Nothing changed: the candidate has already used both retries for this question, so the only "
+                      "choice left is to {move_on}. Tell them politely and wait until they choose it.")
+NO_RETRIES_ANSWERING = ("Nothing changed: the candidate has already used both retries for this question. Tell them "
+                        "politely; they can carry on with their answer, ask for a hint or move on.")
 HINT_RULE = ("Give one short hint that points to an approach, such as a structure to follow or the kind of example "
              "to pick. Never give a finished answer or words for them to recite.")
 HINT = HINT_RULE + " Then let them answer."
@@ -99,7 +100,7 @@ NUDGE = ("The candidate has been answering this for about three minutes. Politel
          "sentence, and ask them to wrap that answer up in a sentence or two.")
 IDLE_GOODBYE = ("The candidate has not chosen anything for three minutes. Say in one or two short sentences that you "
                 "will stop here for now, thank them and say goodbye. Do not ask anything else.")
-CLOSING = ("That was the last question, and the interview is over. In one short sentence, thank the candidate "
+CLOSING = ("Recorded: that was the last question, and the interview is over. In one short sentence, thank the candidate "
            "and say goodbye. Say nothing else: no feedback, summary, advice or questions.")
 RESUME_AT_MENU = ("Greet the candidate briefly and say you will pick up where you left off. Then ask in one short "
                   "sentence whether they want to try the question again or {move_on}. Wait for their choice.")
@@ -115,9 +116,9 @@ WELCOME_BACK_TO = {
 }
 TIME_WARNING = ("In one short sentence, tell the candidate there are about two minutes left, so they can start to "
                 "wrap up. Then carry on where you were.")
-TIME_UP = "Time is up and the interview is closing. Do not ask anything new."
-CHOSEN_IN_ROOM = ("The candidate pressed a button in the room while this call was running, so it was not done. "
-                  "Their choice is followed instead; do not mention this call.")
+TIME_UP = "Nothing was recorded: time is up and the interview is closing. Do not ask anything new."
+CHOSEN_IN_ROOM = ("This call was not done: the candidate pressed a button in the room while it was running, and "
+                  "their choice is followed instead. Do not mention this call.")
 WRAP_UP = {
     "time_limit": ("We are out of time for this practice interview. In one or two short sentences, say that time is "
                    "up, thank the candidate warmly and say goodbye. Do not ask anything else."),

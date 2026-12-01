@@ -1542,32 +1542,48 @@ def test_a_full_answer_is_never_held_back_and_each_follow_up_gets_its_own_check(
         prompt_message_id="follow-1", transcript="Because CloudFront was pointing at the old origin.")
 
 
-@pytest.mark.parametrize("tool", [AskFollowUp(question_text="Which example?"), FinishAnswer(), NextQuestion()])
-def test_a_tool_call_after_the_candidate_asked_a_question_says_to_answer_it_first(tool):
-    """While answering a follow-up the candidate ended with "Can you provide an example?", and the
-    model called ask_follow_up, then asked them for an example instead of answering."""
+def test_a_candidates_question_never_holds_a_tool_call_back_and_no_result_overrides_it():
+    """The candidate ended with "Can you provide an example?"; the model called ask_follow_up, was told
+    "Ask that follow-up now" and ignored the question. The model answers in conversation, which
+    needs no tool; a call it makes anyway is recorded as usual, and its result leaves the answer to it."""
     controller, _ = started_controller(answer_cap=3)
     asked_and_recorded(controller)
     controller.handle(CandidateTurnFinished(text="I would cache the reads. Can you provide an example?"))
-    actions = controller.handle(tool)
-    assert len(actions) == 1 and "asking you a question" in tool_text(actions)  # nothing saved, nothing moved
-    assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(  # the next call goes through
+    actions = controller.handle(AskFollowUp(question_text="Which reads would you cache?"))
+    assert actions[0] == ReportAnswerFinished(
         prompt_message_id="opening-0", transcript="I would cache the reads. Can you provide an example?")
+    text = tool_text(actions)
+    assert text.startswith("Recorded") and "own words" in text and "answer that first" in text
+    assert "Then stop" not in text and "Ask that follow-up now" not in text
+    spoken = "Sure, say a product page read a thousand times a minute. Which reads would you cache first?"
+    assert controller.handle(InterviewerTurnFinished(text=spoken))[0] == ReportPromptAsked(
+        0, "follow_up", spoken, prompt_key="q0-r0-f1")  # the reply to the result is the saved follow-up
 
 
-def test_only_the_candidates_latest_words_ending_in_a_question_hold_a_tool_call_back():
+def test_the_follow_up_result_says_when_it_is_the_last_one_the_question_allows():
     controller, _ = started_controller(answer_cap=3)
     asked_and_recorded(controller)
-    controller.handle(CandidateTurnFinished(text="What do you mean by scale?"))
-    controller.handle(CandidateTurnFinished(text="Anyway, I sharded the database."))  # they carried on
-    assert isinstance(controller.handle(AskFollowUp(question_text="Why?"))[0], ReportAnswerFinished)
-    controller.handle(InterviewerTurnFinished(text="Why shard it?"))
+    controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
+    assert "last follow-up" not in tool_text(controller.handle(AskFollowUp(question_text="Why?")))
+    controller.handle(InterviewerTurnFinished(text="Why did you rebuild it?"))
     controller.handle(PromptRecorded(question_position=0, message_id="follow-1", prompt_key="q0-r0-f1"))
-    controller.handle(CandidateTurnFinished(text="Load. Does that answer it?"))
-    assert "asking you a question" in tool_text(controller.handle(FinishAnswer()))
-    controller.handle(CandidateTurnFinished(text="..."))  # noise heard as no words changes nothing
-    assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(
-        prompt_message_id="follow-1", transcript="Load. Does that answer it?")
+    controller.handle(CandidateTurnFinished(text="It kept missing jobs."))
+    assert "last follow-up" in tool_text(controller.handle(AskFollowUp(question_text="How?")))
+
+
+def test_repeat_question_gives_the_prepared_wording_or_points_to_the_follow_up():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    text = tool_text(controller.handle(RepeatQuestion()))
+    assert text.startswith("Nothing changed") and "Prepared question 1?" in text
+    controller.handle(CandidateTurnFinished(text="I rebuilt the scheduler."))
+    controller.handle(AskFollowUp(question_text="Why?"))
+    text = tool_text(controller.handle(RepeatQuestion()))  # the follow-up is still being asked
+    assert "follow-up" in text and "Prepared question" not in text
+    controller.handle(InterviewerTurnFinished(text="Why did you rebuild it?"))
+    controller.handle(PromptRecorded(question_position=0, message_id="follow-1", prompt_key="q0-r0-f1"))
+    text = tool_text(controller.handle(RepeatQuestion()))
+    assert "follow-up" in text and "Prepared question" not in text
 
 
 def test_a_transcript_with_no_words_is_never_an_answer():

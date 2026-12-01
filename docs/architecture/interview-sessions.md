@@ -405,10 +405,21 @@ final transcripts of both sides (`conversation_item_added`), the model's intervi
 (`ask_follow_up`, `finish_answer`, `repeat_question`, `next_question`, `give_feedback`,
 `offer_menu`, `give_hint`, `retry_question`, plain `@function_tool` methods on the agent), the
 room's `interview.choose` RPC, a clock tick about once a second, Rails' saved-prompt receipts
-and the candidate's End interview. Every tool call gets one tool result; LiveKit has the
-realtime model speak in reply to it, so the result says what to say next (ask the follow-up,
-repeat the prompt, give quick feedback, offer the choices, ask question N, close) or why the
-call was refused. A room button has no tool call, so its choice ends with a `generate_reply`
+and the candidate's End interview. The model converses in its own words: it reacts, answers the
+candidate's own questions ("Can you provide an example?") directly with no tool, and decides when
+to follow up or move on. The tools only record what happened (a finished answer, a follow-up, a
+move, a retry) or fetch what the model does not have (the next question's text, the current question's
+wording to repeat, the quick-feedback format, the choices left, the hint rules). Every tool call gets one tool result, and LiveKit has
+the realtime model speak in reply to it. A result states what was recorded or that nothing
+changed and why (no answer yet, an answer still too short, no choice made, no retry left), plus
+those facts; it never scripts the conversation, and the results that can follow a candidate's
+question (a follow-up, a short answer, the menu) say to answer it. The interviewer calls
+`ask_follow_up` with the follow-up it has decided on before it speaks it, and asks it in its reply
+to the result, which is saved as the follow-up. Speaking it first and recording it after would not
+work with LiveKit: a tool runs while the same response's audio is still playing, and that audio's
+message is added only once it has played (`_realtime_generation_task_impl`), so the controller
+learns the words too late to save them as the prompt, and the reply LiveKit asks for to the tool's
+result would talk over the candidate's answer. A room button has no tool call, so its choice ends with a `generate_reply`
 carrying the same words instead (after interrupting the interviewer), led by which button the
 candidate pressed ("The candidate pressed the "Move on" button."). The model never hears the press,
 so the same words, in square brackets, also join its conversation as the candidate's message just
@@ -435,9 +446,9 @@ gave (livekit-agents `voice/agent_activity.py`, `_on_input_audio_transcription_c
 `_realtime_generation_task_impl`). A transcript that arrives later joins the open answer, or is dropped while the next prompt
 is being asked, never saved to it. A failed transcription adds no text at all (the batch model
 sends no partial text that LiveKit could keep), so the tool call goes on after the full wait
-without that turn's words, and that turn gets no reply. The interviewer's instructions and the
-tool descriptions say to call a tool without speaking first, because the result says what to
-say: a spoken filler ("Thanks for laying that out; let me think through a quick follow-up.")
+without that turn's words, and that turn gets no reply. The interviewer's instructions say to
+call a tool as soon as it needs one, without a filler line first, and to speak in its reply to the
+result: a spoken filler ("Thanks for laying that out; let me think through a quick follow-up.")
 before each follow-up or move-on doubled the spoken turns. Nothing in code can stop it: OpenAI
 streams a response's audio before a function call in the same response and LiveKit plays it as
 it arrives, and forcing a tool call (`tool_choice="required"`) would also stop the spoken "Mm-hm"
@@ -517,11 +528,8 @@ and ask the current question. Each question then runs like this:
    opening prompt, 6 for a follow-up; `SHORT_ANSWER_WORDS`) is answered with "go on" instead,
    once per prompt. A pause can't spend a follow-up or end the question, and a short complete
    answer is held back only once.
-   If the candidate's latest words end with a question mark ("Can you provide an example?") and
-   the model calls `ask_follow_up`, `finish_answer` or `next_question` instead of answering, the
-   controller changes nothing and returns `CANDIDATE_ASKED`: answer their question in a sentence or
-   two, then let them carry on. It does so once per candidate message, so a question that wasn't
-   for the interviewer ("..., you know?") holds the interview up only once.
+   The candidate's own questions are not tracked: the model answers them in conversation, and
+   nothing in a tool result tells it to do something else instead.
    Only an interviewer turn we asked for is saved as the prompt being asked: the reply to a turn
    instruction (`generate_reply`) or to an interview tool's result. OpenAI's server turn detection
    only ends the candidate's turn (`create_response=False`); the adapter asks for the reply to it

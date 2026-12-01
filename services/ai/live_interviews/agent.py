@@ -807,7 +807,13 @@ async def _finish_failed_start(rails, connection_id: str) -> None:
 
 
 class LiveInterviewerAgent(Agent):
-    """The realtime interviewer. Its tools only forward to the controller and return its answer."""
+    """The realtime interviewer. Its tools only forward to the controller and return its answer.
+
+    The tools record what happened or fetch what the model lacks; they never script what it says.
+    ask_follow_up is called before the follow-up is spoken, not after: LiveKit runs a tool while the
+    same response's audio is still playing and adds that audio's message only once it has played, so
+    a follow-up spoken before the call reaches the controller too late to be the saved prompt, and
+    the reply LiveKit asks for to the tool's result would talk over the candidate's answer."""
 
     def __init__(self, *, instructions: str, runner: LiveInterviewRunner):
         super().__init__(instructions=instructions)
@@ -815,58 +821,60 @@ class LiveInterviewerAgent(Agent):
 
     @function_tool
     async def ask_follow_up(self, context: RunContext, question_text: str) -> str:
-        """Ask one follow-up about the candidate's answer to the current question. Call this without
-        saying anything first; the result says whether to ask it or to move on instead. The
-        follow-up must fit the question: for a hypothetical, technical or knowledge question, ask
+        """Record the follow-up you are about to ask about the candidate's finished answer, then ask it
+        in your own words in your reply to the result; that reply is saved as the follow-up. Call it
+        only when you have decided to follow up, never to answer something the candidate asked you.
+        The follow-up must fit the question: for a hypothetical, technical or knowledge question, ask
         about their approach, a trade-off or a detail of what they said, not about their part or
-        role, unless they described their own past work.
+        role, unless they described their own past work. If the result says nothing was recorded,
+        there is no follow-up to ask yet.
 
         Args:
-            question_text: The follow-up question you want to ask, in a few words.
+            question_text: The follow-up question you are about to ask, in a few words.
         """
         return await self._runner.tool(AskFollowUp(question_text), context.speech_handle)
 
     @function_tool
     async def finish_answer(self, context: RunContext) -> str:
-        """Record that the candidate has finished answering the current question or follow-up. Call
-        this without saying anything first; the result says what to say."""
+        """Record that the candidate has finished answering the current question or follow-up, when
+        you are not asking a follow-up or moving on yet. The result says what was recorded."""
         return await self._runner.tool(FinishAnswer(), context.speech_handle)
 
     @function_tool
     async def repeat_question(self, context: RunContext) -> str:
-        """Use when the candidate asks to hear the current question or follow-up again."""
+        """Get the wording of the current question or follow-up when the candidate asks to hear it again."""
         return await self._runner.tool(RepeatQuestion(), context.speech_handle)
 
     @function_tool
     async def next_question(self, context: RunContext) -> str:
-        """Move on from the current question when you have no more follow-ups for it, or when the
-        candidate has said they want to move on after feedback. Call this without saying anything
-        first. The result says what to do next: give feedback, ask the next question, close the
-        interview, or wait for their choice."""
+        """Record that you are done with the current question (no more follow-ups), or that the
+        candidate said they want to move on after feedback. The result gives what comes next: the
+        quick-feedback step, the next question, the closing after the last question, or that
+        nothing changed because the candidate has not chosen yet."""
         return await self._runner.tool(NextQuestion(), context.speech_handle)
 
     @function_tool
     async def give_feedback(self, context: RunContext) -> str:
         """Use when the candidate asks how they did ("How was that?"). This ends the current question:
-        the result says how to give the quick feedback and then offer the choices; the words you
+        the result gives the quick-feedback format and the choices to offer after it; the words you
         then speak are saved as the feedback."""
         return await self._runner.tool(GiveFeedback(), context.speech_handle)
 
     @function_tool
     async def offer_menu(self, context: RunContext) -> str:
         """Use when the candidate is done with the current question or asks what they can do next. The
-        result says whether to give feedback first or which choices to offer."""
+        result gives the quick-feedback step or the choices that are open."""
         return await self._runner.tool(OfferMenu(), context.speech_handle)
 
     @function_tool
     async def give_hint(self, context: RunContext) -> str:
-        """Use when the candidate asks for a hint. The result says how to hint without giving an answer."""
+        """Use when the candidate asks for a hint. The result gives the rules for a hint that is not an answer."""
         return await self._runner.tool(GiveHint(), context.speech_handle)
 
     @function_tool
     async def retry_question(self, context: RunContext) -> str:
-        """Use when the candidate has said they want to try the whole question again. The result says
-        whether a retry is left and what to ask."""
+        """Record that the candidate said they want to try the whole question again. The result says
+        whether a retry is left and, if so, gives the question to ask again."""
         return await self._runner.tool(RetryQuestion(), context.speech_handle)
 
 

@@ -503,6 +503,19 @@ def test_tools_and_candidate_speech_drive_rails_through_a_whole_interview():
     assert ctx.shutdown_reason
 
 
+def test_tool_descriptions_record_or_fetch_and_never_gate_what_the_interviewer_says():
+    """The descriptions told the model to call a tool without speaking and to say what the result
+    said, so a tool call replaced its answer to the candidate's own question."""
+    tools = ("ask_follow_up", "finish_answer", "repeat_question", "next_question", "give_feedback", "offer_menu",
+             "give_hint", "retry_question")
+    for name in tools:
+        description = " ".join(getattr(live_agent.LiveInterviewerAgent, name).info.description.split()).lower()
+        assert "without saying anything first" not in description and "says what to say" not in description
+    follow_up = " ".join(live_agent.LiveInterviewerAgent.ask_follow_up.info.description.split()).lower()
+    assert "record the follow-up you are about to ask" in follow_up and "in your own words" in follow_up
+    assert "never to answer something the candidate asked you" in follow_up
+
+
 def test_menu_buttons_interrupt_and_have_the_interviewer_speak_the_choice():
     rails, sessions = FakeRails(), []
     ctx, go = run_interview(rails, sessions)

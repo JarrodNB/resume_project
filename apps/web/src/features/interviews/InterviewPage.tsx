@@ -23,7 +23,7 @@ import { PageHeading } from '@/components/PageHeading'
 import { useFocusMode } from '@/components/useFocusMode'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Mic, Pause, AudioLines, Check, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
+import { Mic, Pause, Check, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
 import './interviewRoom.css'
 import { useAuth } from '@/features/auth/useAuth'
 import { PlanEndedErrorLink, PlanEndedFailureLink } from '@/features/billing/PlanBillingLink'
@@ -35,6 +35,7 @@ import { SkipInterviewQuestionButton } from './SkipInterviewQuestionButton'
 import { currentInterviewPrompt } from './currentInterviewPrompt'
 import { InterviewPreparation } from './InterviewPreparation'
 import { LiveInterviewRoom } from './LiveInterviewRoom'
+import { InterviewerFace } from './InterviewerFace'
 import { InterviewJobSource } from './InterviewJobSource'
 import { AbandonInterviewButton } from './AbandonInterviewButton'
 import { RecentInterviews } from './RecentInterviews'
@@ -254,7 +255,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     {(state.loadError || state.subscriptionError) && <div className="grid gap-2"><p role="alert">Live updates are unavailable. Check saved status to recover the current state.</p><Button variant="outline" className="justify-self-start" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button></div>}
     <div className="interview-room">
     <section aria-label="Current interview turn" className="interview-stage" data-recording={recorder.status === 'recording'} data-speaking={speechPlaying} data-waiting={state.busy || turnActive}>
-      <div className="interview-presence" aria-hidden="true"><AudioLines size={32} strokeWidth={1.5} /></div>
+      <InterviewerFace mood={speechPlaying ? 'speaking' : recorder.status === 'recording' ? 'listening' : state.busy || turnActive ? 'thinking' : 'idle'} />
       {question && <p className="text-sm text-muted-foreground">Question {interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1} of {interview.questions.length}{reply?.kind === 'follow_up' && ` · Follow-up ${interview.messages.filter((message) => message.questionId === question.id && message.kind === 'follow_up' && message.position <= reply.position).length}`}</p>}
       <p className="interview-identity">{interviewerOptions.find((option) => option.value === interview.setup?.interviewer)?.label ?? 'Your interviewer'}</p>
       <div role="status" aria-live="polite" aria-busy={savingRecording || reviewPending || state.busy || turnActive} className="grid gap-2">

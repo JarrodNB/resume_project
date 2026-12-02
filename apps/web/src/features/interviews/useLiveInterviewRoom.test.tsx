@@ -9,7 +9,7 @@ import { useLiveInterviewRoom } from './useLiveInterviewRoom'
 
 type TextHandler = (reader: AsyncIterable<string> & { info: { id: string; attributes?: Record<string, string> } }, participant: { identity: string }) => void
 type FakeRoom = { handlers: Map<string, (...values: unknown[]) => void>; textHandlers: Map<string, TextHandler>; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; setMicrophoneEnabled: ReturnType<typeof vi.fn>; setAttributes: ReturnType<typeof vi.fn>; state: string; startAudio: ReturnType<typeof vi.fn>; canPlaybackAudio: boolean; performRpc: ReturnType<typeof vi.fn>; remoteParticipants: Map<string, unknown> }
-const { rooms } = vi.hoisted(() => ({ rooms: [] as FakeRoom[] }))
+const { rooms, analysers } = vi.hoisted(() => ({ rooms: [] as FakeRoom[], analysers: [] as { track: unknown; calculateVolume: ReturnType<typeof vi.fn>; cleanup: ReturnType<typeof vi.fn> }[] }))
 vi.mock('livekit-client', () => {
   class Room {
     handlers = new Map<string, (...values: unknown[]) => void>()
@@ -28,7 +28,12 @@ vi.mock('livekit-client', () => {
     on(event: string, handler: (...values: unknown[]) => void) { this.handlers.set(event, handler); return this }
     registerTextStreamHandler(topic: string, handler: TextHandler) { this.textHandlers.set(topic, handler) }
   }
-  return { Room, ConnectionState: { Connected: 'connected' }, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', ParticipantAttributesChanged: 'participantAttributesChanged', TrackSubscribed: 'trackSubscribed', AudioPlaybackStatusChanged: 'audioPlaybackChanged', Disconnected: 'disconnected', Reconnecting: 'reconnecting', Reconnected: 'reconnected' }, Track: { Kind: { Audio: 'audio' } } }
+  function createAudioAnalyser(track: unknown) {
+    const analyser = { track, calculateVolume: vi.fn(() => 0.3), cleanup: vi.fn().mockResolvedValue(undefined), analyser: { context: { state: 'running' } } }
+    analysers.push(analyser)
+    return analyser
+  }
+  return { Room, createAudioAnalyser, ConnectionState: { Connected: 'connected' }, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', ParticipantAttributesChanged: 'participantAttributesChanged', ActiveSpeakersChanged: 'activeSpeakersChanged', TrackSubscribed: 'trackSubscribed', TrackUnsubscribed: 'trackUnsubscribed', AudioPlaybackStatusChanged: 'audioPlaybackChanged', Disconnected: 'disconnected', Reconnecting: 'reconnecting', Reconnected: 'reconnected' }, Track: { Kind: { Audio: 'audio' } } }
 })
 
 /** A text stream that yields its chunks, like a LiveKit transcription segment. */
@@ -46,7 +51,7 @@ function render(mock: MockLink.MockedResponse, ...more: MockLink.MockedResponse[
   return renderHook(({ silence }: { silence: number }) => useLiveInterviewRoom('session', silence), { wrapper, initialProps: { silence: 2.5 } })
 }
 
-beforeEach(() => { rooms.length = 0 })
+beforeEach(() => { rooms.length = 0; analysers.length = 0 })
 
 it('joins through Rails, connects with the token, enables the microphone and notices the agent', async () => {
   const view = render(joinMock({ url: 'wss://live.test', token: 'join-token', roomName: 'room', expiresAt: '2099-01-01T00:00:00Z' }))
@@ -353,4 +358,26 @@ it('detects audio already blocked when reconnecting with the microphone muted', 
   await act(() => view.result.current.enableAudio())
   expect(room.startAudio).toHaveBeenCalledOnce()
   expect(view.result.current.audioBlocked).toBe(false)
+})
+
+it('reports when the interviewer speaks and measures only the interviewer\'s voice for the drawn face', async () => {
+  const { view, room } = await connectedRoom()
+  expect(view.result.current.interviewerVoiceLevel()).toBe(0)
+  act(() => room.handlers.get('activeSpeakersChanged')!([{ isAgent: false }]))
+  expect(view.result.current.interviewerSpeaking).toBe(false)
+  act(() => room.handlers.get('activeSpeakersChanged')!([{ isAgent: true }]))
+  expect(view.result.current.interviewerSpeaking).toBe(true)
+  const attach = () => document.createElement('audio')
+  const candidateTrack = { kind: 'audio', attach }
+  act(() => room.handlers.get('trackSubscribed')!(candidateTrack, {}, { isAgent: false }))
+  expect(analysers).toHaveLength(0)
+  const interviewerTrack = { kind: 'audio', attach }
+  act(() => room.handlers.get('trackSubscribed')!(interviewerTrack, {}, { isAgent: true }))
+  expect(analysers.map((analyser) => analyser.track)).toEqual([interviewerTrack])
+  expect(view.result.current.interviewerVoiceLevel()).toBe(0.3)
+  act(() => room.handlers.get('trackUnsubscribed')!(interviewerTrack, {}, { isAgent: true }))
+  expect(analysers[0].cleanup).toHaveBeenCalled()
+  expect(view.result.current.interviewerVoiceLevel()).toBe(0)
+  act(() => room.handlers.get('participantDisconnected')!({ isAgent: true, attributes: {} }))
+  expect(view.result.current.interviewerSpeaking).toBe(false)
 })

@@ -5,6 +5,8 @@
  * progress until an agent rejoins), live captions for both sides (from LiveKit's
  * `lk.transcription` text streams), the interview progress and counted time left (with the
  * two-minute warning flag) the agent publishes as participant attributes, and lets the candidate mute. Leaving the page disconnects the room.
+ * For the drawn interviewer it reports whether the interviewer is speaking (LiveKit's active speakers) and
+ * `interviewerVoiceLevel()`, the interviewer's current volume measured from its audio track (0 when silent or unknown).
  * `choose(option)` sends a coaching-menu button (Try again, Move on) or "How was that?" to the agent over the same RPC (`interview.choose`), with the
  * room state counter (`cd.state_seq`) the room showed for it; the agent then speaks the choice. A click
  * that landed after the interview moved on by voice answers `ignored`, which is not an error. `end()` asks the agent to end the interview (`{"option":"end"}`), then calls
@@ -22,7 +24,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useApolloClient, useMutation } from '@apollo/client/react'
-import { ConnectionState, Room, RoomEvent, Track, type Participant, type RemoteTrack } from 'livekit-client'
+import { ConnectionState, createAudioAnalyser, Room, RoomEvent, Track, type Participant, type RemoteAudioTrack, type RemoteTrack } from 'livekit-client'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
 import { END_LIVE_INTERVIEW, INTERVIEW_QUERY, JOIN_LIVE_INTERVIEW } from './interviewOperations'
 
@@ -43,6 +45,8 @@ interface LiveRoomState {
   roomOpened: boolean
   agentJoined: boolean
   agentLeft: boolean
+  /** LiveKit currently hears the interviewer agent speaking. */
+  interviewerSpeaking: boolean
   error: string | null
   captions: LiveCaption[]
   progress: LiveRoomProgress
@@ -65,6 +69,8 @@ export interface LiveInterviewRoom extends LiveRoomState {
   end: () => Promise<boolean>
   /** After a dropped connection, joins the same room again. */
   rejoin: () => Promise<void>
+  /** The interviewer's voice volume right now, from 0 to 1; cheap enough to read every animation frame. */
+  interviewerVoiceLevel: () => number
 }
 
 /** Keep the screen and memory bounded in a long interview. */
@@ -110,9 +116,11 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
   const [join] = useMutation(JOIN_LIVE_INTERVIEW)
   const [endLive] = useMutation(END_LIVE_INTERVIEW)
   const client = useApolloClient()
-  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, audioBlocked: false, audioError: null, ending: false, endError: null, choosing: false, chooseError: null })
+  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, interviewerSpeaking: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, audioBlocked: false, audioError: null, ending: false, endError: null, choosing: false, chooseError: null })
   const livekitRef = useRef<Room | null>(null)
   const connectRef = useRef<(() => Promise<boolean>) | null>(null)
+  /** Measures the interviewer's audio track while it is subscribed. */
+  const voiceRef = useRef<ReturnType<typeof createAudioAnalyser> | null>(null)
   /** The candidate's mute choice, kept across a rejoin so the microphone matches the button. */
   const mutedRef = useRef(false)
   /** The candidate's silence length, published when the room connects and again whenever it changes. */
@@ -151,19 +159,37 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     })
     livekit.on(RoomEvent.ParticipantConnected, noticeAgent)
     livekit.on(RoomEvent.ParticipantDisconnected, (participant: Participant) => {
-      if (participant.isAgent) update(() => ({ agentJoined: false, agentLeft: true, progress: NO_PROGRESS }))
+      if (participant.isAgent) update(() => ({ agentJoined: false, agentLeft: true, interviewerSpeaking: false, progress: NO_PROGRESS }))
     })
+    livekit.on(RoomEvent.ActiveSpeakersChanged, (speakers: Participant[]) => {
+      const speaking = speakers.some((participant) => participant.isAgent)
+      update((previous) => previous.interviewerSpeaking === speaking ? {} : { interviewerSpeaking: speaking })
+    })
+    const stopMeasuringVoice = () => { void voiceRef.current?.cleanup().catch(() => { /* Already closed. */ }); voiceRef.current = null }
     livekit.on(RoomEvent.ParticipantAttributesChanged, (_changed: Record<string, string>, participant: Participant) => noticeAgent(participant))
-    livekit.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
-      if (track.kind === Track.Kind.Audio) { const element = track.attach(); audio.push(element); document.body.append(element) }
+    livekit.on(RoomEvent.TrackSubscribed, (track: RemoteTrack, _publication, participant: Participant) => {
+      if (track.kind !== Track.Kind.Audio) return
+      const element = track.attach(); audio.push(element); document.body.append(element)
+      if (!participant.isAgent) return
+      stopMeasuringVoice()
+      // Measuring is only for the drawn face; the interview works the same without it.
+      try {
+        voiceRef.current = createAudioAnalyser(track as RemoteAudioTrack, { smoothingTimeConstant: 0.5 })
+        const context = voiceRef.current.analyser.context as AudioContext
+        if (context.state === 'suspended') void context.resume().catch(() => { /* The mouth stays closed. */ })
+      } catch { voiceRef.current = null }
+    })
+    livekit.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack, _publication, participant: Participant) => {
+      if (track.kind === Track.Kind.Audio && participant.isAgent) stopMeasuringVoice()
     })
     livekit.on(RoomEvent.AudioPlaybackStatusChanged, (playing: boolean) => update(() => ({ audioBlocked: !playing, audioError: null })))
     livekit.on(RoomEvent.Reconnecting, () => update(() => ({ status: 'reconnecting' })))
     livekit.on(RoomEvent.Reconnected, () => update(() => ({ status: 'connected' })))
     livekit.on(RoomEvent.Disconnected, () => {
       audio.splice(0).forEach((element) => element.remove())
+      stopMeasuringVoice()
       update(({ status }) => status === 'connected' || status === 'reconnecting'
-        ? { status: 'disconnected', agentJoined: false, error: null }
+        ? { status: 'disconnected', agentJoined: false, interviewerSpeaking: false, error: null }
         : { status: 'failed', error: 'The live room disconnected.' })
     })
     /** Joins through Rails and connects; resolves false when either step failed. */
@@ -200,6 +226,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
       connectRef.current = null
       void livekit.disconnect()
       audio.forEach((element) => element.remove())
+      stopMeasuringVoice()
     }
   }, [interviewId, join])
   useEffect(() => {
@@ -208,6 +235,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     const livekit = livekitRef.current
     if (livekit?.state === ConnectionState.Connected) void livekit.localParticipant.setAttributes({ [LIVE_SILENCE_ATTRIBUTE]: String(silenceSeconds) }).catch(() => { /* Applied after the next connect. */ })
   }, [silenceSeconds])
+  const interviewerVoiceLevel = useCallback(() => voiceRef.current?.calculateVolume() ?? 0, [])
   const mute = useCallback(async (on: boolean) => {
     const livekit = livekitRef.current
     if (!livekit) return
@@ -277,5 +305,5 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     void client.refetchQueries({ include: [INTERVIEW_QUERY] })
     setRoom((previous) => ({ ...previous, status: 'disconnected' }))
   }, [client])
-  return { ...room, mute, enableAudio, choose, end, rejoin }
+  return { ...room, mute, enableAudio, choose, end, rejoin, interviewerVoiceLevel }
 }

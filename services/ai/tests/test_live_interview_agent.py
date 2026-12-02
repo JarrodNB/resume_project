@@ -1932,3 +1932,95 @@ def test_a_tool_result_consumes_the_waiting_turn_without_an_extra_reply():
         assert session.candidate_replies == []  # LiveKit's tool reply already responds to the turn
 
     asyncio.run(scenario())
+
+
+def test_a_short_phrase_heard_right_after_the_interviewer_stops_is_echo_and_gets_no_reply():
+    """A real session: the candidate's mic went active the instant the opening question ended, nothing
+    was said, and the interviewer replied to a made-up answer. A short turn that starts that soon is
+    the interviewer's echo or room noise; a short answer later, a long one at once, or a candidate
+    cutting in still gets a reply."""
+    from live_interviews.controller import EndRequested
+    rails, sessions, now = FakeRails(), [], [100.0]
+    _ctx, go = run_interview(rails, sessions, clock=lambda: now[0])
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        conversation, state = session.current_agent, session.handlers["agent_state_changed"]
+
+        async def interviewer_says(text, *, reply=None):
+            state(AgentStateChangedEvent(old_state="listening", new_state="speaking"))
+            if reply is None:
+                await spoken_reply(session, text)
+            else:
+                session.emit_item("assistant", text, speech=reply)
+                reply.finish()
+            state(AgentStateChangedEvent(old_state="speaking", new_state="listening"))
+            await settle()
+
+        await interviewer_says("Tell me about a project.")
+        now[0] += 0.4
+        await candidate_turn(session, "Thank you.")
+        assert session.candidate_replies == []
+        assert conversation.texts() == ["Tell me about a project."]  # forgotten like a wordless turn
+
+        now[0] += 3.0
+        await candidate_turn(session, "Yes.")  # a short answer that starts later
+        assert len(session.candidate_replies) == 1
+        await interviewer_says("Go on.", reply=session.candidate_replies[0])
+
+        now[0] += 0.2
+        await candidate_turn(session, "So I rebuilt the lab scheduler from scratch.")  # long, at once
+        assert len(session.candidate_replies) == 2
+
+        state(AgentStateChangedEvent(old_state="listening", new_state="speaking"))
+        candidate_starts_speaking(session)  # cuts in while the interviewer is still speaking
+        session.candidate_replies[1].finish()
+        state(AgentStateChangedEvent(old_state="speaking", new_state="listening"))
+        session.candidate_stops_speaking()
+        session.emit_item("user", "Sorry?")
+        await settle()
+        assert len(session.candidate_replies) == 3
+
+        await session.agent._runner.handle(EndRequested())
+        await settle()
+
+    asyncio.run(scenario())
+    answers = [call[2]["transcript"] for call in rails.calls if call[0] == "answer_finished"]
+    assert answers == ["Yes. So I rebuilt the lab scheduler from scratch. Sorry?"]  # never "Thank you."
+
+
+def test_feedback_the_model_gives_in_its_own_reply_counts_once_and_only_the_answer_is_saved():
+    """A local live interview: the candidate asked about the role, then answered. The model's own
+    reply gave the feedback without a tool call, the candidate said "Okay.", and the model then
+    called give_feedback and gave it again. Rails saved the question, the answer and "Okay." as
+    one answer."""
+    rails, sessions = FakeRails(), []
+    _ctx, go = run_interview(rails, sessions)
+    answer = "Yes, I'm excited about this because this is the exact same work that I did at FinSync."
+    feedback = "Quick feedback: your enthusiasm and fit came across clearly. Next time, add a specific example."
+
+    async def scenario():
+        await go()
+        session = sessions[0][1]
+        await spoken_reply(session, "What about this AI integrations role really excites you?")
+        await candidate_turn(session, "Can you tell me more about the role?")
+        reply = session.candidate_replies[-1]
+        session.emit_item("assistant", "Sure. The team builds AI integrations for clients.", speech=reply)
+        reply.finish()
+        await settle()
+        await candidate_turn(session, answer)
+        reply = session.candidate_replies[-1]
+        session.emit_item("assistant", "Nice, let me think about your response for a moment.", speech=reply)
+        session.emit_item("assistant", "That's great to hear. " + feedback, speech=reply)
+        reply.finish()
+        await settle()
+        assert "try the question again or move on" in session.replies[-1]  # the choices it left out
+        await spoken_reply(session, "Would you like to try the question again, or move on?")
+        await candidate_turn(session, "Okay.")
+        assert "already given" in await session.agent.give_feedback(tool_call())
+
+    asyncio.run(scenario())
+    assert [call[2]["transcript"] for call in rails.calls if call[0] == "answer_finished"] == [answer]
+    assert [call[2] for call in rails.calls if call[0] == "feedback_given"] == [
+        {"question_position": 0, "text": feedback}]

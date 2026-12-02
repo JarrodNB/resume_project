@@ -14,6 +14,7 @@ takeovers) is described in docs/architecture/interview-sessions.md, "Live conver
 
 import logging
 import math
+import re
 from dataclasses import dataclass
 from typing import Literal
 
@@ -25,6 +26,7 @@ from prompts.live_interviewer_turns import (
     CLOSING,
     ENDED,
     FEEDBACK_AGAIN,
+    FEEDBACK_ALREADY_GIVEN,
     FEEDBACK_AT_END,
     FEEDBACK_FIRST,
     FEEDBACK_SO_FAR,
@@ -41,6 +43,7 @@ from prompts.live_interviewer_turns import (
     NOT_STARTED,
     NOTHING_TO_COACH,
     NUDGE,
+    OWN_FEEDBACK_CHOICES,
     REPEAT_FOLLOW_UP,
     RESUME_AT_MENU,
     RETRY,
@@ -68,10 +71,66 @@ SHORT_ANSWER_WORDS = {"opening": 20, "follow_up": 6}
 ASKS_AGAIN = 2  # times a cut-off or replaced question or follow-up is asked again
 
 
-def has_words(text: str) -> bool:
-    """Whether a transcript holds any words: empty, whitespace-only and punctuation-only text
-    (noise the transcription heard as nothing, or a lone ".") does not."""
-    return any(character.isalnum() for character in text)
+# A candidate turn this short that began this soon after the interviewer stopped talking is taken
+# for echo or room noise, not speech (`is_candidate_speech`). The gap is measured by the adapter from
+# LiveKit's interviewer state leaving "speaking" to its candidate state becoming "speaking", which
+# follows OpenAI's speech-started event, so it runs a few hundred milliseconds later than the sound.
+ECHO_MAX_WORDS = 3
+ECHO_WINDOW_SECONDS = 1.5
+
+
+def spoken_word_count(text: str) -> int:
+    """How many words a transcript holds: whitespace-separated pieces with a letter or digit."""
+    return sum(1 for piece in text.split() if any(character.isalnum() for character in piece))
+
+
+def is_candidate_speech(text: str, seconds_after_interviewer: float | None = None) -> bool:
+    """Whether a candidate turn's final transcript is something they said, rather than noise.
+
+    Empty, whitespace-only and punctuation-only text (noise the transcription heard as nothing, or
+    a lone ".") is not. Neither is a very short turn (at most `ECHO_MAX_WORDS` words) that began
+    within `ECHO_WINDOW_SECONDS` of the interviewer finishing speaking: the transcription makes up
+    short phrases ("Thank you.", "Bye.") from the interviewer's own echo or room noise heard right
+    after it stops, and those must not get a reply or count as an answer.
+
+    `seconds_after_interviewer` is how long after the interviewer stopped speaking the turn began.
+    None means it is not known (the interviewer has not spoken yet, or was still speaking when the
+    turn began, as when the candidate cuts in), and then only the words count. A short answer that
+    starts later ("Yes", "I'm not sure") and a long one that starts at once both count."""
+    words = spoken_word_count(text)
+    if not words:
+        return False
+    started_right_after = seconds_after_interviewer is not None and 0 <= seconds_after_interviewer < ECHO_WINDOW_SECONDS
+    return not (started_right_after and words <= ECHO_MAX_WORDS)
+
+
+# The words our feedback instructions tell the interviewer to open its feedback with. An
+# unprompted interviewer turn that says them while the candidate is answering is the question's
+# feedback, given without the tool call (`own_feedback_start`).
+FEEDBACK_MARKER = re.compile(r"\bquick feedback\s*:", re.IGNORECASE)
+SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def own_feedback_start(text: str) -> int | None:
+    """Where the feedback starts in an interviewer turn, or None if the turn holds no feedback.
+
+    Every feedback instruction of ours (prompts/live_interviewer_turns.py) tells the model to open
+    with "Quick feedback:", so the phrase with its colon marks feedback deterministically. Plain
+    reactions ("Nice, thanks") never contain it, so they never end a question."""
+    match = FEEDBACK_MARKER.search(text)
+    return match.start() if match else None
+
+
+def asks_the_interviewer(text: str) -> bool:
+    """Whether a candidate turn only asks the interviewer something: every sentence in its
+    transcript ends with "?".
+
+    Only used for the first turn heard for a prompt, before any answer: "Can you tell me more
+    about the role?" asked before answering is not part of the answer. A turn with any statement
+    in it is kept whole, whether it asks first and then answers ("Do you mean at work? At FinSync
+    I...") or answers and then asks ("I would cache the reads. Can you give an example?")."""
+    sentences = SENTENCE_END.split(text.strip())
+    return spoken_word_count(text) > 0 and all(sentence.endswith("?") for sentence in sentences)
 
 
 @dataclass(frozen=True)
@@ -110,6 +169,8 @@ class InterviewerTurnFinished:
     adapter's plain reply to a candidate turn), not one this controller asked for (a turn
     instruction or a tool result), and `interrupted` a turn the
     candidate cut off. Neither is saved as the question being asked; it is asked again instead.
+    One unprompted turn does count: feedback the model gave on its own while the candidate was
+    answering (it says "Quick feedback:"), which ends the question as if the tool had asked for it.
 
     `item_id` is an opaque name for this turn in the model's conversation (LiveKit's item id)."""
 
@@ -122,9 +183,14 @@ class InterviewerTurnFinished:
 
 @dataclass(frozen=True)
 class CandidateTurnFinished:
-    """One final transcript of what the candidate said; an answer can arrive in several."""
+    """One final transcript of what the candidate said; an answer can arrive in several.
+
+    `seconds_after_interviewer` is how long after the interviewer stopped speaking the turn began,
+    or None when not known (`is_candidate_speech`). A first turn for a prompt that ends with "?"
+    is a question to the interviewer, not part of the answer (`asks_the_interviewer`)."""
 
     text: str
+    seconds_after_interviewer: float | None = None
 
 
 @dataclass(frozen=True)
@@ -482,6 +548,9 @@ class LiveInterviewController:
         self._unrecorded_answers: dict[tuple[int, str | None], str] = {}  # answers waiting for their prompt's receipt
         self._answered_prompts = 0  # prompts of the current question with a saved answer
         self._after_feedback: Literal["answering", "menu"] = "menu"  # where the spoken feedback leads
+        # This menu came from feedback the model gave in its own reply (`_own_feedback_spoken`). The
+        # model doesn't know it counted, so a give_feedback here would only repeat it.
+        self._own_feedback_at_menu = False
         # The candidate has spoken since the choices were last offered (in the feedback turn or at the
         # menu). Only then may the model's next_question or retry_question act at the menu.
         self._candidate_spoke_at_menu = False
@@ -577,12 +646,14 @@ class LiveInterviewController:
         if isinstance(event, InterviewerTurnFinished):
             return self._interviewer_turn_finished(event)
         if isinstance(event, CandidateTurnFinished):
-            if not has_words(event.text):
-                return []
+            if not is_candidate_speech(event.text, event.seconds_after_interviewer):
+                return []  # noise or echo: never an answer or a choice
             if self._phase in ("feedback", "menu"):
                 self._candidate_spoke_at_menu = True  # a choice may follow; never part of the answer
             if self._phase == "answering":  # also while a wrap-up waits for quiet
                 first = not self._has_answer()
+                if first and asks_the_interviewer(event.text):
+                    return []  # a question to the interviewer before answering, not part of the answer
                 self._answer_pieces.append(event.text.strip())
                 if first:
                     return [self._room_state()]  # "How was that?" can be offered now
@@ -642,6 +713,9 @@ class LiveInterviewController:
             # A reply the model made on its own isn't the feedback the tool result asked for, which
             # comes in its own reply.
             return [] if event.unprompted else self._feedback_spoken(text)
+        if (self._phase == "answering" and event.unprompted and self._has_answer()
+                and (start := own_feedback_start(text)) is not None):
+            return self._own_feedback_spoken(text[start:])
         if self._phase != "asking" or self._reporting is None:
             return []  # chatter, a repeat, a hint or a clarification: nothing new to save
         if self._phase == "asking" and (event.unprompted or event.interrupted):
@@ -818,6 +892,27 @@ class LiveInterviewController:
         self._phase, self._menu_since = self._after_feedback, None
         return [report, self._room_state(), *self._speak_when_quiet()]
 
+    def _own_feedback_spoken(self, text: str) -> list[LiveAction]:
+        """The model gave the question's feedback in its own reply, without the tool call that asks
+        for it. Count that turn as the end-of-question feedback, as if the tool had asked: save the
+        answer, report the feedback from "Quick feedback:" on, and go to the menu, so what the
+        candidate says next is a choice, not more of the answer. The reply was not told to offer
+        the choices, so a short turn asks for them. Without this the question stayed in
+        `answering`: the candidate's "Okay." joined the answer, and the model's later give_feedback
+        gave the same feedback again."""
+        actions = self._save_answer()
+        self._candidate_spoke_at_menu = False
+        self._phase, self._after_feedback, self._menu_since = "menu", "menu", None
+        self._own_feedback_at_menu = True
+        if not self._unheard_answers:  # never save feedback on answers this agent didn't hear
+            actions.append(ReportFeedbackGiven(self._question_position, text[:FEEDBACK_LIMIT].rstrip()))
+        actions.append(self._room_state())
+        if self._wrap_reason:
+            return [*actions, *self._speak_when_quiet()]
+        if self._candidate_speaking:  # they are already saying something; the room shows the choices
+            return actions
+        return [*actions, GenerateReply(self._named(OWN_FEEDBACK_CHOICES))]
+
     def _tool(self, event: ToolEvent, *, pressed: bool = False) -> list[LiveAction]:
         """One tool call by the model, or (`pressed`) the room button that stands for it."""
         if self._question_position is None:
@@ -888,6 +983,8 @@ class LiveInterviewController:
         if isinstance(event, NextQuestion):
             return self._advance()
         if isinstance(event, GiveFeedback):
+            if self._own_feedback_at_menu:
+                return [ToolResult(self._named(FEEDBACK_ALREADY_GIVEN))]
             return self._feedback(FEEDBACK_AGAIN, then="menu")
         if isinstance(event, RetryQuestion):
             return self._retry(self._named(NO_RETRIES_AT_MENU))
@@ -915,7 +1012,7 @@ class LiveInterviewController:
         """Feedback leading to the menu also offers the choices in the same turn, so the candidate's
         choice is awaited from here on."""
         actions = self._save_answer()
-        self._candidate_spoke_at_menu = False
+        self._candidate_spoke_at_menu = self._own_feedback_at_menu = False
         if self._unheard_answers:  # never invent (or save) feedback on answers this agent didn't hear
             self._phase, self._menu_since = "menu", None
             return [*actions, self._room_state(), ToolResult(self._named(NO_FEEDBACK_AFTER_RECONNECT))]
@@ -980,6 +1077,7 @@ class LiveInterviewController:
 
     def _new_prompt(self, kind: Literal["opening", "follow_up"]) -> None:
         self._phase, self._reporting = "asking", kind
+        self._own_feedback_at_menu = False
         self._ask_again, self._asks_left = False, ASKS_AGAIN
         self._unheard_is_current = False
         self._prompt, self._prompt_message_id, self._answer_pieces, self._saved_answer = None, None, [], None

@@ -529,14 +529,30 @@ and ask the current question. Each question then runs like this:
    once per prompt. A pause can't spend a follow-up or end the question, and a short complete
    answer is held back only once.
    The candidate's own questions are not tracked: the model answers them in conversation, and
-   nothing in a tool result tells it to do something else instead.
+   nothing in a tool result tells it to do something else instead. A question asked before
+   answering is not part of the answer, though: the first final transcript for a prompt is
+   dropped from the answer when every sentence in it ends with "?" (`asks_the_interviewer`),
+   such as "Can you tell me more about the role?" before the real answer. Rails once saved that
+   question at the start of the candidate's answer. A turn with any statement in it is kept
+   whole, and once the answer has begun every turn joins it, so "I would cache the reads. Can
+   you give an example?" stays an answer. A candidate whose whole first turn is a rhetorical
+   question loses only that turn.
    Only an interviewer turn we asked for is saved as the prompt being asked: the reply to a turn
    instruction (`generate_reply`) or to an interview tool's result. OpenAI's server turn detection
    only ends the candidate's turn (`create_response=False`); the adapter asks for the reply to it
    itself (`_reply_to_candidate`, a `generate_reply` with no instructions), once the turn's final
-   transcript has words. A turn transcribed as nothing, or only punctuation, gets no reply: room
-   noise that OpenAI's voice detection took for a turn once got a spoken, paid "Go on. Take your
-   time" before the candidate had said anything. The price is latency: the reply starts only once
+   transcript counts as speech (`controller.is_candidate_speech`). A turn transcribed as nothing,
+   or only punctuation, gets no reply: room noise that OpenAI's voice detection took for a turn
+   once got a spoken, paid "Go on. Take your time" before the candidate had said anything. Nor
+   does a turn of at most 3 words that began within 1.5 s of the interviewer finishing speaking
+   (`ECHO_MAX_WORDS`, `ECHO_WINDOW_SECONDS`): the transcription makes up short phrases ("Thank
+   you.", "Bye.") from the interviewer's echo or room noise right after it stops, and one such
+   phrase once got a reply to an answer nobody gave. The gap runs from LiveKit's interviewer state
+   leaving `speaking` to its candidate state becoming `speaking` (set on OpenAI's speech-started
+   event, which carries no timestamp, so the runner's clock times it). A candidate who cuts in
+   while the interviewer is speaking has no gap, and only their words count. Either kind of turn
+   is also never an answer piece or a menu choice, and is deleted from the model's conversation
+   (`_forget_empty_turn`). The price is latency: the reply starts only once
    the batch transcription is back, roughly half a second to a couple of seconds after the
    silence setting ended the turn (a tool call already waited for that transcript, so moving on is
    barely slower). No reply is asked for while the candidate is speaking again or a later turn's
@@ -574,6 +590,19 @@ and ask the current question. Each question then runs like this:
      (check constraint 1–1,500 characters); later feedback replaces it and a repeat of the same
      words changes nothing. Saving what was spoken, rather than a text the model passes to a
      tool, keeps the review true to what the candidate heard.
+   - **Feedback in the model's own reply.** The persona tells the model to give feedback only in
+     reply to a tool result, but its reply to a candidate turn carries no instruction of ours
+     and has given the feedback anyway, without offering the choices. The question then stayed
+     in `answering`: the candidate's "Okay." joined the answer, and the model's later
+     `give_feedback` gave the same feedback again. So an unprompted interviewer turn while the
+     candidate is answering, with an answer heard, that says "Quick feedback:" (the phrase every
+     feedback instruction requires, matched with its colon; `own_feedback_start`) counts as the
+     end-of-question feedback: the controller saves the answer, reports the turn from "Quick
+     feedback:" on through `feedback_given`, goes to the menu and asks for one short turn that
+     only offers the choices (`OWN_FEEDBACK_CHOICES`; none while the candidate is speaking, as
+     the room shows the buttons). At that menu a `give_feedback` call gives no second feedback
+     (`FEEDBACK_ALREADY_GIVEN`) until the question is retried or left. Plain reactions ("Nice,
+     let me think about that") never end a question.
    - **The menu.** Once the feedback turn is heard the controller goes straight to the menu with
      the two choices left, Try again or Move on (after the last question, Try again or Finish
      interview: the texts name the second choice through `with_choices`), and publishes
@@ -606,7 +635,7 @@ and ask the current question. Each question then runs like this:
      gives quick feedback on it (saved the same way) and returns to the answer. The model's own
      `give_feedback` while answering is the question's end-of-question feedback above, because
      the model uses it to wrap a question up. From the menu either gives feedback again, ending
-     with the choices again.
+     with the choices again, except after feedback the model gave in its own reply (above).
    - **Clock.** The adapter sends `Tick(now)` (monotonic seconds) about once a second. Once per
      prompt, after about three minutes of answering, the interviewer politely cuts in to ask
      the candidate to wrap up. A menu that waits three minutes without any choice has the

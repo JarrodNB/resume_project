@@ -74,6 +74,15 @@ NO_FEEDBACK_AFTER_RECONNECT = (
     "You reconnected partway through this question and did not hear the candidate's earlier answers. Say briefly "
     "that you can't give feedback on that part after the reconnect, then ask in one short sentence whether they "
     "want to try the question again or {move_on}. Wait for their choice.")
+# The model sometimes gives a question's feedback in its own reply to the candidate, with no tool
+# call. The controller then counts that turn as the feedback, asks for the choices with
+# OWN_FEEDBACK_CHOICES, and answers a give_feedback at that menu with FEEDBACK_ALREADY_GIVEN.
+OWN_FEEDBACK_CHOICES = ("Your quick feedback for this question is recorded and the question is done. Do not repeat "
+                        "the feedback or ask the next question. In one short sentence, ask whether they want to try "
+                        "the question again or {move_on}, and wait for their choice.")
+FEEDBACK_ALREADY_GIVEN = ("Nothing changed: you have already given this question's quick feedback, so do not give it "
+                          "again. If the candidate asked to hear it, sum it up in a sentence. The only two choices now "
+                          "are to try the question again or {move_on}; wait for their choice.")
 FEEDBACK_FIRST = ("You are already giving this question's quick feedback. Do not start it again and do not add "
                   "anything else now.")
 STILL_ANSWERING = ("Nothing was recorded: the answer so far is very short, so the candidate has probably only paused "

@@ -1594,6 +1594,59 @@ def test_a_transcript_with_no_words_is_never_an_answer():
     assert "not answered" in tool_text(controller.handle(FinishAnswer())).lower()
 
 
+def test_a_short_phrase_right_after_the_interviewer_stops_is_echo_not_speech():
+    """The transcription makes up "Thank you." or "Bye." from the interviewer's echo or room noise
+    just after it stops talking; a real short answer starts later, and a real long one may start at once."""
+    assert not live_controller.is_candidate_speech("Thank you.", seconds_after_interviewer=0.3)
+    assert not live_controller.is_candidate_speech("Bye.", seconds_after_interviewer=0.0)
+    assert not live_controller.is_candidate_speech("...", seconds_after_interviewer=5.0)
+    assert live_controller.is_candidate_speech("Yes.", seconds_after_interviewer=3.0)
+    assert live_controller.is_candidate_speech("I'm not sure.", seconds_after_interviewer=2.0)
+    assert live_controller.is_candidate_speech("Sure, so at my last job I rebuilt the scheduler.",
+                                               seconds_after_interviewer=0.2)
+    assert live_controller.is_candidate_speech("Sorry?", seconds_after_interviewer=None)  # cut in, or no gap known
+
+
+def end_and_saved_answers(controller):
+    return [action.transcript for action in controller.handle(EndRequested()) if isinstance(action, ReportAnswerFinished)]
+
+
+def test_an_echo_like_turn_right_after_the_question_is_never_an_answer():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    assert controller.handle(CandidateTurnFinished(text="Thank you.", seconds_after_interviewer=0.4)) == []
+    assert "not answered" in tool_text(controller.handle(FinishAnswer())).lower()
+    assert end_and_saved_answers(controller) == []
+
+
+def test_a_short_answer_that_starts_later_counts():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    actions = controller.handle(CandidateTurnFinished(text="Yes.", seconds_after_interviewer=2.5))
+    assert [action.answer_heard for action in actions if isinstance(action, PublishRoomState)] == [True]
+    assert end_and_saved_answers(controller) == ["Yes."]
+
+
+def test_a_long_answer_that_starts_right_away_counts():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    answer = "Sure, at my last job I rebuilt the lab scheduler so runs stopped colliding."
+    controller.handle(CandidateTurnFinished(text=answer, seconds_after_interviewer=0.2))
+    assert end_and_saved_answers(controller) == [answer]
+
+
+def test_an_echo_like_turn_at_the_menu_is_not_a_spoken_choice():
+    controller, _ = started_controller(answer_cap=1)
+    asked_and_recorded(controller)
+    controller.handle(CandidateTurnFinished(text="My answer."))
+    controller.handle(OfferMenu())
+    controller.handle(InterviewerTurnFinished(text="Quick feedback. Try again, or move on?"))
+    controller.handle(CandidateTurnFinished(text="Thank you.", seconds_after_interviewer=0.5))
+    assert "Recorded" not in tool_text(controller.handle(NextQuestion()))  # nobody chose yet
+    controller.handle(CandidateTurnFinished(text="Move on.", seconds_after_interviewer=2.0))
+    assert tool_text(controller.handle(NextQuestion())).startswith("Recorded")
+
+
 def test_a_second_tool_call_during_feedback_does_not_start_the_feedback_again():
     controller, _ = started_controller(answer_cap=1)
     asked_and_recorded(controller)
@@ -1703,3 +1756,99 @@ def test_a_reply_that_is_not_the_asked_question_forgets_nothing():
                  InterviewerTurnFinished(text="Sure.", preamble=True, item_id="item-preamble")):
         assert forgets(controller.handle(turn)) == []
     assert forgets(controller.handle(InterviewerTurnFinished(text="Tell me about a project."))) == []  # no item named
+
+
+# Feedback the model gives in its own reply, and questions the candidate asks before answering.
+
+def test_feedback_given_without_the_tool_ends_the_question_once_and_a_question_before_the_answer_is_not_saved():
+    """A local live interview: the candidate asked about the role before answering, then answered.
+    The model gave its feedback in its own reply, without a tool call, and did not offer the
+    choices. The candidate said "Okay.", and the model then called give_feedback and gave the same
+    feedback again. Rails saved one answer: the question, the answer and "Okay." together."""
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    assert candidate_says(controller, "Can you tell me more about the role?") == []
+    assert controller.handle(InterviewerTurnFinished(text="Sure. The team builds AI integrations for clients.",
+                                                     unprompted=True)) == []
+    answer = "Yes, I'm excited about this because this is the exact same work that I did at FinSync."
+    assert candidate_says(controller, answer) == [
+        Shown(seconds_left=1_500, question_position=0, question_total=5, phase="answering", answer_heard=True)]
+    assert controller.handle(InterviewerTurnFinished(text="Nice, let me think about your response for a moment.",
+                                                     unprompted=True)) == []
+    feedback = ("Quick feedback: your enthusiasm and fit came across clearly. Next time, try adding a specific "
+                "example.")
+    actions = controller.handle(InterviewerTurnFinished(text="That's great to hear. " + feedback, unprompted=True))
+    assert actions[:3] == [
+        ReportAnswerFinished(prompt_message_id="opening-0", transcript=answer),
+        ReportFeedbackGiven(question_position=0, text=feedback),
+        Shown(seconds_left=1_500, question_position=0, question_total=5, phase="menu", menu_offered=True),
+    ]
+    choices = actions[3]
+    assert len(actions) == 4 and isinstance(choices, GenerateReply)
+    assert "try the question again or move on" in choices.instructions and "Do not repeat" in choices.instructions
+    assert candidate_says(controller, "Okay.") == []  # never part of the answer
+    for tool in (GiveFeedback(), OfferMenu()):
+        actions = controller.handle(tool)
+        assert len(actions) == 1, "no second feedback, no answer report"
+        assert "Quick feedback:" not in tool_text(actions)
+    assert "already given" in tool_text(controller.handle(GiveFeedback()))
+    reports = [action for action in controller.handle(NextQuestion()) if isinstance(action, ReportAnswerFinished)]
+    assert reports == []  # the one saved answer stays as it was
+
+
+def test_unprompted_feedback_needs_the_marker_an_answer_and_the_answering_phase():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    # No answer yet: a stray "Quick feedback:" ends nothing.
+    assert controller.handle(InterviewerTurnFinished(text="Quick feedback: take your time.", unprompted=True)) == []
+    candidate_says(controller, "I rebuilt the scheduler.")
+    # A plain reaction is not feedback, and neither is feedback we asked for in another phase.
+    assert controller.handle(InterviewerTurnFinished(text="Nice, good feedback loop there.", unprompted=True)) == []
+    assert controller.handle(InterviewerTurnFinished(text="Quick feedback: preamble.", preamble=True)) == []
+    assert "not answered" not in tool_text(controller.handle(FinishAnswer())).lower()
+
+
+def test_feedback_given_without_the_tool_waits_for_a_choice_and_a_retry_resets_it():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "My answer.")
+    controller.handle(InterviewerTurnFinished(text="Quick feedback: clear. Add a number.", unprompted=True))
+    assert "not chosen yet" in tool_text(controller.handle(NextQuestion()))
+    candidate_says(controller, "Let me try again.")
+    assert controller.handle(RetryQuestion())[0] == ReportQuestionRetried(question_position=0, retry_number=1)
+    asked_and_recorded(controller)
+    candidate_says(controller, "My better answer.")
+    controller.handle(NextQuestion())
+    controller.handle(InterviewerTurnFinished(text="Quick feedback: sharper."))
+    # Feedback asked for by the tool keeps the menu's usual "feedback again".
+    assert "Quick feedback:" in tool_text(controller.handle(GiveFeedback()))
+
+
+def test_how_was_that_still_returns_to_the_answer_after_a_question_before_answering():
+    controller, _ = started_controller()
+    asked_and_recorded(controller)
+    candidate_says(controller, "What do you mean by integrations?")
+    assert "nothing to give feedback on" in tool_text(controller.handle(GiveFeedback()))
+    candidate_says(controller, "I connected our CRM to three vendors.")
+    actions = click(controller, "feedback")
+    assert actions[0] == ReportAnswerFinished(prompt_message_id="opening-0",
+                                              transcript="I connected our CRM to three vendors.")
+    assert "answer so far" in actions[-1].instructions
+    assert controller.handle(InterviewerTurnFinished(text="Quick feedback: good start."))[1].phase == "answering"
+    # Once answering has begun, a question is kept with the answer.
+    candidate_says(controller, "Should I go into the error handling?")
+    assert controller.handle(FinishAnswer())[0] == ReportAnswerFinished(
+        prompt_message_id="opening-0",
+        transcript="I connected our CRM to three vendors. Should I go into the error handling?")
+
+
+@pytest.mark.parametrize(("text", "question"), [
+    ("Can you tell me more about the role?", True),
+    ("Sorry, what do you mean by integrations? Like vendor APIs?", True),
+    ("I would cache the reads. Can you provide an example?", False),
+    ("Do you mean at work? At FinSync I built the vendor sync.", False),
+    ("I built the vendor sync.", False),
+    ("?", False),
+])
+def test_only_a_turn_made_of_questions_asks_the_interviewer(text, question):
+    assert live_controller.asks_the_interviewer(text) is question

@@ -131,11 +131,12 @@ RSpec.describe "Chat streamed turns" do
     report = operation.ai_task.ai_usage_attempts.find_by!(attempt_id: observation_id)
     expect(report).to be_incomplete
     AiExecutions::FailOperationService.call(operation: operation, **identity(saved), code: "execution_failed", retryable: false)
-    usage = [{ "input_tokens" => 20, "cached_input_tokens" => 0, "output_tokens" => 8, "cost_microdollars" => 7 }]
+    usage = [ { "input_tokens" => 20, "cached_input_tokens" => 4, "cache_write_tokens" => 10, "output_tokens" => 8, "cost_microdollars" => 7 } ]
     args = { operation: operation, attempt_id: saved[:attempt_id], observation_id: observation_id, usage: usage }
     expect(Chat::RecordUsageService.call(**args)).to be_success
     expect(Chat::RecordUsageService.call(**args)).to be_success
     expect(operation.ai_task.reload.cost_microdollars).to eq(7)
+    expect(report.reload.usage_entries.sole).to have_attributes(cached_input_tokens: 4, cache_write_tokens: 10, cost_microdollars: 7)
     expect(Chat::RecordUsageService.call(**args.merge(usage: [{ "cost_microdollars" => 99 }]))).not_to be_success
     expect(Chat::RecordUsageService.call(operation: operation, attempt_id: saved[:attempt_id], usage: [], incomplete: false)).to be_success
     expect(operation.ai_task.ai_usage_attempts.where(incomplete: true)).to be_empty

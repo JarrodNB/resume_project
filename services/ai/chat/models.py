@@ -1,7 +1,9 @@
 """Account for every concrete chat provider request, including streamed requests.
 
 The same Rails attempt records and model prices account for classifiers, replies and
-later summaries. Provider retries are disabled; cancellation leaves usage unknown.
+later summaries. Luna and Terra use implicit prompt caching fixed to the priced 30-minute
+lifetime, so cache reads and writes are billed exactly. Provider retries are disabled;
+cancellation leaves usage unknown.
 """
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -10,7 +12,7 @@ from pydantic_ai.models.wrapper import WrapperModel
 
 from conversation_logging import observe_request
 from interviews.models import InterviewModels
-from llm.model_prices import build_model_usage
+from llm.model_prices import build_model_usage, priced_cache_settings
 
 
 class ChatModel(WrapperModel):
@@ -23,8 +25,7 @@ class ChatModel(WrapperModel):
         settings = dict(settings or {})
         if self.provider_name == "openai":
             settings.update(openai_service_tier="default", max_tokens=2400)
-            if self.configured == "gpt-6-luna":
-                settings["openai_prompt_cache_options"] = {"mode": "explicit"}
+            settings.update(priced_cache_settings(f"{self.provider_name}:{self.configured}"))
         return settings
 
     def _entries(self, response, complete):
@@ -34,9 +35,9 @@ class ChatModel(WrapperModel):
         } or not (usage.input_tokens or usage.output_tokens):
             return []
         priced = build_model_usage(f"{self.provider_name}:{self.configured}", usage)
-        if priced.cost_microdollars is None or usage.cache_write_tokens:
+        if priced.cost_microdollars is None:
             return []
-        return [priced.model_dump(exclude={"model", "cache_write_tokens"}, exclude_none=True)]
+        return [priced.model_dump(exclude={"model"}, exclude_none=True)]
 
     async def _start(self):
         identity = str(uuid4())

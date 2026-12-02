@@ -39,4 +39,16 @@ RSpec.describe "Interview transcription permissions", type: :request do
     expect(response).to have_http_status(:conflict)
     expect(response.parsed_body["errors"]).to eq([ "Invalid usage" ])
   end
+
+  it "records usage under the model the AI process names when it redeems" do
+    grant = Interviews::AuthorizeTranscriptionService.call(interview: interview, question_id: interview.questions.first.id, expected_revision: 0).value
+    headers = { "Authorization" => "Bearer capture-test-secret" }
+    post "/internal/interviews/transcriptions/redeem", params: { token: grant[:token], model: "gpt-transcribe" }, headers: headers, as: :json
+    expect(response).to have_http_status(:ok)
+    post "/internal/interviews/transcriptions/finish", headers: headers, as: :json, params: { capture_id: grant[:capture_id],
+      transcript: "My answer", usage: { audio_milliseconds: 1_000, cost_microdollars: 75 } }
+    expect(response).to have_http_status(:ok)
+    task = InterviewTranscriptionCapture.find(grant[:capture_id]).ai_task
+    expect(AiUsage::AttemptEntries.as_hashes(task.ai_usage_attempts.sole).sole).to include("model" => "gpt-transcribe", "cost_microdollars" => 75)
+  end
 end

@@ -21,7 +21,7 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import RequestUsage, RunUsage
 
 from conversation_logging import observe_request
-from llm.model_prices import SHORT_CONTEXT_MODELS, build_model_usage, reported_model_name
+from llm.model_prices import build_model_usage, priced_cache_settings, reported_model_name
 from schemas.model_usage import ModelUsage
 
 
@@ -115,11 +115,10 @@ class AccountedModel(WrapperModel):
         budget = _request_budget.get()
         if budget is not None:
             budget.before_request()
-        # The pinned SDK retains total cache writes but loses their lifetime split.
-        # Fix these models to the priced 30-minute lifetime before issuing any request.
-        if reported_model_name(self.wrapped.model_name, self.wrapped.model_id) in SHORT_CONTEXT_MODELS:
-            model_settings = {**(model_settings or {}), "openai_service_tier": "default",
-                              "openai_prompt_cache_options": {"mode": "implicit", "ttl": "30m"}}
+        # Fix Luna and Terra to the priced 30-minute cache lifetime before any request.
+        cache_settings = priced_cache_settings(reported_model_name(self.wrapped.model_name, self.wrapped.model_id))
+        if cache_settings:
+            model_settings = {**(model_settings or {}), **cache_settings}
         try:
             response = await observe_request(self.wrapped, messages, model_settings, model_request_parameters)
         except BaseException:

@@ -1,7 +1,7 @@
 """Configure shared Logfire instrumentation and private per-call context.
 
 HTTP execution, workers and evaluations use the same model instrumentation,
-prompt labels, contact-safe processors and bounded flushing. Queue task spans
+prompt labels, model-call prices, contact-safe processors and bounded flushing. Queue task spans
 and their message identities belong to worker.task_tracing.
 """
 
@@ -14,11 +14,13 @@ from threading import Lock
 import logfire
 from opentelemetry import trace
 from opentelemetry.sdk.trace import SpanProcessor
-from pydantic_ai import Agent, Embedder, InstrumentationSettings, prices
+from pydantic_ai import Agent, Embedder, InstrumentationSettings
 
 from privacy.contact_mask import install_contact_hooks
 from telemetry.flush import BoundedTelemetryFlush
 from telemetry.privacy import ContactLogProcessor, ContactSpanProcessor, telemetry_scope
+from telemetry.provider_costs import PROVIDER_COST_ATTRIBUTE
+from telemetry.trace_prices import ReviewedPriceUpdater, install_reviewed_trace_prices
 
 _flush = BoundedTelemetryFlush(lambda: logfire.force_flush(timeout_millis=5000))
 _price_updater = None
@@ -45,7 +47,8 @@ class ChatFallbackSpanProcessor(SpanProcessor):
 
 
 class OperationCostSpanProcessor(SpanProcessor):
-    """Copies the sum of priced model-call spans onto each trace root."""
+    """Copies the sum of priced model-call and provider-call spans onto each trace root, plus
+    any cost the root recorded itself."""
 
     def __init__(self):
         self._cost_by_trace: dict[int, float] = {}
@@ -58,19 +61,23 @@ class OperationCostSpanProcessor(SpanProcessor):
                 self._cost_by_trace[span.context.trace_id] = 0.0
 
     def on_end(self, span):
-        """Accumulates model-call costs and writes the total before export."""
+        """Accumulates model-call and provider-call costs and writes the total before export."""
         attributes = dict(span.attributes or {})
         trace_id = span.context.trace_id
         if span.parent is not None:
             cost = attributes.get("operation.cost")
-            if attributes.get("gen_ai.operation.name") and isinstance(cost, (int, float)):
+            # Model calls priced by Pydantic AI, or provider calls we priced ourselves.
+            priced = attributes.get("gen_ai.operation.name") or PROVIDER_COST_ATTRIBUTE in attributes
+            if priced and isinstance(cost, (int, float)):
                 with self._lock:
                     self._cost_by_trace[trace_id] = self._cost_by_trace.get(trace_id, 0.0) + cost
             return
 
         with self._lock:
             total = self._cost_by_trace.pop(trace_id, 0.0)
-        attributes["operation.cost"] = total
+        # A root may record its own provider cost (the live interview session span does).
+        own = attributes.get("operation.cost")
+        attributes["operation.cost"] = total + (own if isinstance(own, (int, float)) else 0.0)
         span._attributes = attributes
 
     def shutdown(self):
@@ -91,8 +98,11 @@ def configure_tracing(additional_span_processors=(), *, distributed_tracing=None
     """
     global _price_updater
     export_enabled = bool(os.getenv("LOGFIRE_TOKEN", "").strip())
+    # Span costs come from genai-prices; our reviewed rates fill models it has not priced yet.
+    install_reviewed_trace_prices()
     if export_enabled and _price_updater is None:
-        _price_updater = prices.update_in_background()
+        _price_updater = ReviewedPriceUpdater()
+        _price_updater.start()
         atexit.register(_price_updater.stop)
     logfire.configure(
         send_to_logfire=export_enabled,

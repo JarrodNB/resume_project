@@ -32,12 +32,33 @@ price-related PRs, and on demand. A failed download or mismatch fails the check;
 it never rewrites prices or past receipts. Use the provider's official pricing
 documentation to review drift before changing either file.
 
+Logfire trace costs (`operation.cost` on model-call spans, summed onto each trace root) come
+from Pydantic AI's genai-prices integration, not from the Python price table. The AI service
+refreshes that catalogue hourly when exporting traces. `telemetry/trace_prices.py` adds the
+reviewed Python rates for any model the bundled or downloaded catalogue cannot find (the pinned
+bundle has no Terra), so those calls are not left without a cost before the first download or
+after a failed one. Models the catalogue already prices keep its entry, so nothing is counted twice.
+Interview audio calls that Pydantic AI does not make (speech, recorded and streamed transcription)
+and live interview sessions are priced by our own code for Rails. `telemetry/provider_costs.py`
+writes that same cost in dollars as `operation.cost` (next to `provider_cost_microdollars`) on
+their spans: `interview.provider_call` (from `interviews/provider_calls.py`),
+`interview.transcription.stream` and `live_interview.session`. Those spans count toward the root
+total too. Interview model requests also pass through `provider_calls.py`, but skip that span,
+because their Pydantic AI model span already has the cost.
+
 Each Rails embedding batch commits its own request marker on a separate database
 connection before contacting OpenAI. It sends the marker UUID as
 `X-Client-Request-Id`, disables SDK transport retries, and commits received usage
 before vector validation or persistence. Failed jobs retry with new request IDs;
 earlier bills and unknown markers survive the library transaction rolling back.
 Keep at least one database connection available beyond concurrent sync workers.
+
+Live interviews keep one `interview_live_conversation` task per room connection. Its single usage
+report holds running totals for the realtime model and its input transcription, priced by the
+AI service per heartbeat, so the task totals and cost reports see live costs while the interview
+runs. `AiUsage::DailySpend` leaves these tasks out of the hidden daily cap total. It stays
+incomplete until the agent's final heartbeat closes it; see
+[provider accounting](interview-provider-accounting.md#live-interviews).
 
 ## Reconcile verified receipts
 

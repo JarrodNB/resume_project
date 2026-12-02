@@ -7,7 +7,9 @@ from unittest.mock import AsyncMock
 import logfire
 import pytest
 from psycopg import OperationalError
+from pydantic_ai.messages import ModelResponse, TextPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from chat.client import ChatClaim
 from chat.execution import ChatExecutionAdapter, ChatRejected
@@ -1239,3 +1241,27 @@ async def test_multiple_distinct_saves_and_parallel_retries_share_one_acceptance
     assert len(checks) == 2
     assert len(owner.accepted) == 1
     assert owner.accepted[0]['career_contexts'] == entries
+
+
+def chat_model(configured):
+    return ChatModel(FunctionModel(lambda messages, info: None, model_name=configured), Owner(), claim(), 'reply',
+                     'openai', configured)
+
+
+@pytest.mark.parametrize('configured', ['gpt-6-luna', 'gpt-6.1-terra'])
+def test_chat_requests_pin_30_minute_implicit_caching(configured):
+    settings = chat_model(configured).request_settings({'temperature': 0})
+    assert settings['openai_prompt_cache_options'] == {'mode': 'implicit', 'ttl': '30m'}
+    assert settings['openai_service_tier'] == 'default'
+    assert settings['temperature'] == 0
+
+
+# 7,000 uncached + 2,000 cached-read + 1,000 30-minute write input tokens, 20 output tokens.
+# Luna: 700 + 20 + 125 + 10 microdollars. Terra: 7,000 + 100 + 1,250 + 100 microdollars.
+@pytest.mark.parametrize('configured,cost', [('gpt-6-luna', 855), ('gpt-6.1-terra', 8_450)])
+def test_chat_cache_reads_and_writes_are_priced_exactly(configured, cost):
+    response = ModelResponse(parts=[TextPart('A reply')], model_name=configured, usage=RequestUsage(
+        input_tokens=10_000, cache_read_tokens=2_000, cache_write_tokens=1_000, output_tokens=20))
+    assert chat_model(configured)._entries(response, True) == [{
+        'input_tokens': 10_000, 'cached_input_tokens': 2_000, 'cache_write_tokens': 1_000,
+        'output_tokens': 20, 'cost_microdollars': cost}]

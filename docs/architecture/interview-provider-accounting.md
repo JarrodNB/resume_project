@@ -12,7 +12,7 @@ Verified 21 October 2026 against official sources:
 | Stage | Wire contract | Cost normalization |
 | --- | --- | --- |
 | Transcription | Multipart `/v1/audio/transcriptions`, `gpt-transcribe`, file name/content type matching validated bytes, `response_format=json`. Validate `text`, optional `languages`, and `usage.type=duration` with positive finite `seconds`. | US$0.0045/minute = 75 microdollars/second; round upward to integer microdollars. Duration is also retained as upward-rounded milliseconds. |
-| Live transcription | Server WebSocket `/v1/realtime?intent=transcription`, fixed `gpt-live-transcribe`, transcription session, PCM16 mono 24 kHz, explicit commit. A Rails-owned pre-answer capture admits one connection before provider dispatch. | US$0.017/minute, reserved conservatively as 34,000 microdollars for 120 seconds. Only a valid provider duration receipt establishes actual cost; absent or unsupported usage stays unknown. |
+| Live transcription | Server WebSocket `/v1/realtime?intent=transcription`, fixed `gpt-transcribe` with `language="en"`, transcription session, PCM16 mono 24 kHz, explicit commit. A Rails-owned pre-answer capture admits one connection before provider dispatch; the AI service names the model when it redeems the capture, and Rails keeps it on the task. | US$0.0045/minute = 75 microdollars/second, reserved as 9,000 microdollars for 120 seconds. Only a valid provider duration receipt establishes actual cost; absent or unsupported usage stays unknown. A redemption that names no model comes from an AI service on the earlier code, which used `gpt-live-transcribe`: Rails reserves 34,000 microdollars and records its usage under that model at the price it reports (US$0.017/minute). |
 | Speech | JSON `/v1/audio/speech`, `gpt-4o-mini-tts`, `voice=marin`, exact saved `input`, `response_format=wav`, `stream_format=sse`. Concatenate base64 `speech.audio.delta.audio`; require exactly one terminal `speech.audio.done.usage`. | Text input US$0.60/million tokens, generated audio US$12/million tokens = 0.60 and 12 microdollars/token. Require integer positive input/output/total tokens and matching total; round total cost upward. |
 
 Sources: [transcription model/rate](https://developers.openai.com/api/docs/models/gpt-transcribe),
@@ -94,6 +94,8 @@ Rails uses server-owned reservation policies, never caller-provided prices:
   bounded prompts, with OpenAI output capped at 1,024 tokens for dialogue/screening or
   4,096 for the complete preparation plan per concrete request.
   They are estimates rather than hard provider ceilings; actual usage is reconciled.
+- gpt-realtime-2.1-mini (`live_conversation`): 2,000,000 microdollars per live connection (see
+  [live interviews](#live-interviews)).
 - All other stage/model/provider combinations fail closed. No generative fallback or
   configurable pricing is enabled by this policy.
 
@@ -129,6 +131,51 @@ a public reconciliation endpoint, or an inferred zero charge. The helper require
 transaction so its transaction-scoped advisory lock remains held until the update commits.
 If reliable evidence is unavailable, keep the actual cost unknown. Never delete
 ledger rows. Old fake QA data remain retained offline.
+
+## Live interviews
+
+The live interviewer (`ai-live`) talks to OpenAI's realtime API through LiveKit Agents, not
+through these HTTP adapters, so its accounting follows the live transcription capture's shape
+(one task and observation per admitted connection) rather than operation-scoped provider
+attempts:
+
+- **Admission.** When the agent first claims a live connection, Rails
+  (`Interviews::LiveConversationBill.open`) creates one `interview_live_conversation` AI task
+  (sharing the interview's hourly admission like other interview child tasks), one observation
+  ID stored on the connection, its `InterviewVerificationReservation` under the stage
+  `live_conversation`, provider `openai`, model `gpt-realtime-2.1-mini` (2,000,000
+  microdollars, a deliberately generous US$2.00 estimate for 25 counted minutes of audio plus
+  input transcription, not a provider ceiling), and an unfinished usage report for that
+  observation. The hidden daily spend cap is not checked there: the hidden live budget (counted from these
+  same live costs) is a live session's limit, and live costs are left out of the daily cap total (`AiUsage::DailySpend`).
+  The task stays queued while the connection is open but runs no work, so it never takes one of
+  the interview's in-flight operation slots.
+- **Usage.** Each heartbeat carries priced deltas, at most one per model:
+  `gpt-realtime-2.1-mini` (`input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `cost_microdollars`) and `gpt-transcribe` (`audio_milliseconds`, `cost_microdollars`, or
+  token counts with no cost). Rails also accepts the live agent's earlier transcription model,
+  `gpt-live-transcribe`, priced by the agent that reports it, so a worker still on older code
+  during a deploy is not refused. Rails adds them to the report's running entries (stage
+  `live_conversation`, one entry per model), which moves the task's known totals, so cost
+  reports include a running interview. Heartbeats apply once per sequence. A
+  delta without a price leaves that model's cost unknown for the rest of the connection. The
+  model names are fixed in the AI service, not settings; a heartbeat naming any other model is
+  refused with the code `unknown_usage_model` and logged as an error on both sides.
+- **Prices.** The AI service prices from LiveKit Agents 1.9's running `AgentSession.usage`
+  (`LLMModelUsage` with audio, text and cached-read token splits; `STTModelUsage` with audio
+  seconds for the realtime session's input transcription). Per million tokens:
+  audio input US$10.00, cached audio input US$0.30, audio output US$20.00, text input US$0.60,
+  cached text input US$0.06, text output US$2.40 (`llm/model_prices.py`). These are OpenAI's
+  standard rates (checked 2026-11-28). The agent calls OpenAI directly with the AI service's key,
+  so LiveKit Inference's per-minute rates do not apply. Transcription uses the
+  `gpt-transcribe` rate (US$0.0045/minute, 75 microdollars per second rounded up per heartbeat
+  delta, `TRANSCRIPTION_MICRODOLLARS_PER_MINUTE` in `live_interviews/settings.py`); token-billed
+  transcription stays unknown.
+- **Closing.** `FinishLiveService` finalizes the report. It is known (and the reservation is
+  reconciled with the total) only when the agent names its final heartbeat (`final_sequence`)
+  and that was the last sequence applied, and every entry has a cost. Otherwise (the owner's
+  End interview without the agent, a lost final heartbeat, later recovery) it stays unknown on
+  the ledger and in `rake ai_usage:unresolved`.
 
 ## Accounted reasoning and screening
 
@@ -166,13 +213,17 @@ its actual bills and unknown markers remain intact in the same durable accountin
 for ownership checks, finite submission limits and task-month attribution.
 
 The interview wrapper explicitly requests Standard (`service_tier: "default"`) pricing.
-Luna and Terra use `prompt_cache_options: {"mode": "explicit"}` without breakpoint markers:
-[official caching guidance](https://developers.openai.com/api/docs/guides/prompt-caching)
-confirms this creates no cache writes. The pinned Pydantic mapper preserves total write
-tokens but drops the 30-minute/12-hour split, so silently pricing writes as ordinary input
-would undercount. Unexpected Luna or Terra write tokens leave usage unknown on the ledger without
-blocking later calls. Nano retains its older implicit caching behavior; unrelated worker pricing is
-unchanged.
+Luna and Terra use implicit [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+pinned to the 30-minute lifetime (`prompt_cache_options: {"mode": "implicit", "ttl": "30m"}`),
+the same policy as queued tasks, chat and every other Luna/Terra request
+(`priced_cache_settings` in `llm/model_prices.py`). The pinned Pydantic mapper preserves total
+write tokens but drops the 30-minute/12-hour split, so the request fixes the lifetime and every
+write is priced at the 30-minute `cache_write` rate. OpenAI's `input_tokens` already includes
+cached reads and writes: the price helper bills `input - reads - writes` at the input rate, reads
+at the cached rate and writes at the write rate, and rejects counts where reads plus writes exceed
+input (usage then stays unknown). The receipt sent to Rails carries `cached_input_tokens`,
+`cache_write_tokens` and the total `cost_microdollars`, which already includes the writes.
+Nano keeps its default caching behavior.
 
 The feature supports Luna's and Terra's Standard short-context rates only. If reported input exceeds
 272,000 tokens, its observation remains unknown instead of applying an unsupported rate.

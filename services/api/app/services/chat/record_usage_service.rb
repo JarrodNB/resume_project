@@ -3,7 +3,8 @@
 module Chat
   class RecordUsageService < ApplicationService
     include ExecutionPolicy
-    COLUMNS = AiTasks::RecordAttemptUsageService::COLUMNS
+    # cache_write_tokens is a breakdown already priced into cost_microdollars.
+    COLUMNS = (AiTasks::RecordAttemptUsageService::COLUMNS + %w[cache_write_tokens]).freeze
     def initialize(operation:, attempt_id:, usage:, incomplete: false, observation_id: nil)
       @operation, @attempt_id, @usage, @incomplete, @observation_id = operation, attempt_id, usage, incomplete, observation_id
     end

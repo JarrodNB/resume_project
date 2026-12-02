@@ -14,6 +14,8 @@
  * taking it ends the live room as failed so the live session doesn't stay active. If the
  * connection drops it shows "Reconnecting…" while LiveKit retries, and after a full disconnect a
  * Rejoin interview button (the interviewer waits about 2 minutes, then finishes the interview).
+ * The drawn interviewer thinks while the room starts, then speaks with the interviewer's real voice level
+ * and listens while the candidate answers.
  * End interview (after a confirmation) finishes the session: completed with at least one saved
  * answer, so the page shows the usual review, or abandoned with none. It is hidden when Rails
  * never opened a room (the first join was refused); the fallback then abandons the live session.
@@ -31,6 +33,7 @@ import { currentInterviewPrompt } from './currentInterviewPrompt'
 import { InterviewCareerReferences } from './InterviewCareerReferences'
 import { AiWaitingLine } from '@/components/AiWaitingLine'
 import { LiveCaptions } from './LiveCaptions'
+import { InterviewerFace } from './InterviewerFace'
 import { useLiveInterviewRoom, type LiveInterviewRoom as LiveRoom, type LiveMenuOption } from './useLiveInterviewRoom'
 import { useStartInterview } from './useInterviewSession'
 import { SILENCE_LENGTH_OPTIONS, useInterviewMicSettings } from './useInterviewMicSettings'
@@ -68,6 +71,7 @@ export function LiveInterviewRoom({ interview }: { interview: InterviewSnapshotF
   const { reply } = currentInterviewPrompt(interview)
   return <section aria-labelledby="live-interview-title" className="interview-stage grid gap-4">
     <h2 id="live-interview-title" className="text-xl font-semibold">Live interview</h2>
+    {!showFallback && room.status !== 'failed' && <InterviewerFace mood={starting ? 'thinking' : room.interviewerSpeaking ? 'speaking' : room.agentJoined && room.progress.phase === 'answering' ? 'listening' : 'idle'} voiceLevel={room.interviewerVoiceLevel} />}
     {!showFallback && (starting
       ? <AiWaitingLine key={message} captions={[message.replace(/…$/, '')]} statusLabel={message} />
       : <p role="status" className="text-sm">{message}</p>)}

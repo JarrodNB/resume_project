@@ -368,6 +368,11 @@ Solid and square-shouldered, like a sign you can press.
 ### Interview Preparation
 - While a mock interview is prepared, the page shows the same AI waiting line as chat with captions every 4s. Before the work starts it says "Waiting to start"; once running it walks through the steps (career library, the job or an imagined role, drafting the core questions, checking them) and settles on a "still working" line. Captions describe the work, not tracked progress. Screen readers hear only "Preparing your interview…".
 
+### Interview Room
+- The interviewer is a drawn bust at the top of the stage (112px, 88px on phones): a 3px ink outline on the card color, dot eyes, short brows and a small smile, like a transit pictogram. No fill colors, shading or shadow.
+- It has four moods. Idle blinks now and then. Listening (while the candidate records or answers) nods slowly with raised brows. Thinking (while the AI works on a reply) looks up, with the breathing blue AI ring around the head. Speaking opens the mouth: with the live interviewer's measured voice, or in random syllable-sized steps for saved and browser speech.
+- The face is decorative and hidden from screen readers; the status text says the same thing. Under reduced motion it stays still and the thinking ring stays faint.
+
 ### Practice Questions
 - The Questions page is a bank, not a list of batches. A 1.5px ink-bordered "Get new questions" box holds the General/Technical/Knowledge view switch, a large primary button, and one line explaining the chosen type.
 - Each question is a row with a progress mark: hollow gray stop (not answered), filled ink stop (no feedback yet), ringed ink stop (feedback ready), breathing blue dot (getting feedback), red dot (feedback out of date). Progress filters are 14px bold tabs on a 2px ink rule with outlined count badges.
@@ -398,7 +403,7 @@ The public page in `apps/landing` is the same world with bigger headlines and no
 - **Do** show "partial" and "could improve" in plain ink.
 - **Do** draw Rejected as a dashed gray branch off the line, never as the stop after Offer.
 - **Do** separate things with ink rules (2px) and hairlines (1px) instead of shadows.
-- **Do** keep looping motion to AI work: the breathing blue ring, and the shuttling AI waiting line while a chat reply or an interview is being prepared. Turn both off under reduced motion.
+- **Do** keep looping motion to AI work: the breathing blue ring, and the shuttling AI waiting line while a chat reply or an interview is being prepared. Turn both off under reduced motion The interviewer face is the one exception: its blink and nod are small enough to read as presence, not progress.
 - **Do** stack the board into a vertical list of stations on phones.
 - **Do** keep Archivo at 700 to 800 for headings and use tabular numbers for counts.
 

@@ -222,4 +222,10 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
 
 - `run_summary_generation_evals.py` / `datasets/summary_generation_cases.yaml` — three synthetic missing-summary cases through the reference-only handler with execution-local synthetic evidence (no database), retaining production screening/generation; citation contract and independent faithfulness/usefulness judge. Prints results; run with `python -m evals.run_summary_generation_evals`. No broad quality claim from this bounded sample.
 
+- `run_live_turn_decider_evals.py` / `datasets/live_turn_decider_cases.yaml` — about 25 synthetic live-interview
+  moments (pauses mid-story, finished answers, clarifying questions, hint and repeat requests, "how did I do", menu
+  choices phrased many ways, cut-ins over a question or feedback, an embedded instruction). Paid by default against
+  the production decider settings; deterministic `IntentMatch` scores the intent (an ambiguous case accepts a
+  second one), the exact intent and, where a case says so, whether a follow-up was given. `--offline` checks the
+  fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_turn_decider_evals`.
 - `run_interview_memory_anchor_evals.py` checks three synthetic fixtures offline by default; `--live` invokes the production anchor agent once per case. Covers behavioral labels, knowledge without forced story labels, and uncertain outcomes. Offline fixture success does not establish model quality.

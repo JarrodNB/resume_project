@@ -8,18 +8,31 @@ reads inputs with the read-only database role and talks to OpenAI with OPENAI_AP
 Tracing uses the shared Logfire setup (exported only when LOGFIRE_TOKEN is set): each job is one
 content-free trace with its cost, flushed when the job shuts down.
 
+LiveKit takes the candidate's turns on this worker: a Silero voice activity detector (bundled
+with LiveKit, run on this machine's CPU, built once per process at prewarm) hears them speak.
+LiveKit's adaptive interruption model, which tells a listener's "mm-hm" from a real cut-in, runs
+on LiveKit Cloud with the same LIVEKIT_API_KEY/LIVEKIT_API_SECRET; it is free up to 40,000 checks
+a month per LiveKit Cloud project, and past that (or on a local LiveKit server) LiveKit falls back
+to the VAD alone.
+
 On SIGTERM the worker drains: it takes no new interviews and exits once its running ones end, or
 after DRAIN_SECONDS, whichever comes first. Deploys start the new worker before draining the old
 one (infra/compose/restart-changed-services.sh), so nothing waits on the drain.
 """
 
 import asyncio
+import logging
 
 from livekit.agents import AgentServer, AgentSession, JobContext, JobProcess
 from livekit.plugins import openai
 
 from database.live_interview_inputs import build_live_interview_input_reader
-from live_interviews.agent import agent_session_options, realtime_model_options, run_live_interview
+from live_interviews.agent import (
+    agent_session_options,
+    live_vad,
+    realtime_model_options,
+    run_live_interview,
+)
 from live_interviews.client import RailsLiveInterviewClient
 from live_interviews.settings import AGENT_NAME, LiveInterviewSettings
 from live_interviews.telemetry import configure_live_tracing
@@ -27,11 +40,24 @@ from settings import AISettings
 from telemetry.tracing import flush_tracing
 
 
-def prewarm(_proc: JobProcess) -> None:
-    """Set up tracing while the interview process warms up, before any interview. It imports every
-    AI agent module (for contact masking), which blocked a live room's audio loop for half a second
-    when it ran at the start of the interview."""
+def prewarm(proc: JobProcess) -> None:
+    """Set up tracing, the voice activity detector and the turn decider's model while the interview
+    process warms up, before any interview. Tracing imports every AI agent module (for contact
+    masking), and the decider's OpenAI model module took 360 ms to import; both blocked a live
+    room's audio loop when they ran at the start of the interview. The VAD is kept in
+    `proc.userdata` for the interview's session."""
     configure_live_tracing()
+    proc.userdata["vad"] = live_vad()
+    import pydantic_ai.models.openai  # noqa: F401 - imported here, not mid-interview
+
+    from agents.live_turn_decider_agent import live_turn_decider_model
+    from live_interviews.settings import DECIDER_MODEL
+
+    try:
+        live_turn_decider_model(DECIDER_MODEL)
+    except Exception as error:  # noqa: BLE001 - built on first use instead
+        logging.getLogger(__name__).warning("Live turn decider model not built at prewarm: %s",
+                                            type(error).__name__)
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -39,8 +65,9 @@ async def entrypoint(ctx: JobContext) -> None:
     settings = LiveInterviewSettings()
 
     def make_session(persona: str) -> AgentSession:
+        vad = ctx.proc.userdata.get("vad") or live_vad()  # built at prewarm; never missing in practice
         return AgentSession(llm=openai.realtime.RealtimeModel(**realtime_model_options(persona)),
-                            **agent_session_options())
+                            **agent_session_options(vad))
 
     await run_live_interview(
         ctx,

@@ -4,8 +4,8 @@
 # the interview's hourly admission through PreparationAdmission, like other interview child tasks), one provider observation
 # with its conservative verification reservation, and an unfinished usage report for that
 # observation. Each heartbeat adds its usage deltas to the report's running totals, one entry per
-# model (the realtime model and its input transcription), so task totals and cost reports see live
-# costs while the interview runs. The hidden daily spend cap never stops a running live session and
+# model (the realtime model, its input transcription and the small text model that judges what each
+# candidate turn meant), so task totals and cost reports see live costs while the interview runs. The hidden daily spend cap never stops a running live session and
 # leaves these costs out of its total (AiUsage::DailySpend); the live budget (LiveAllowance), counted from these same costs, is its limit. Finishing closes the report: known only when the agent's final heartbeat
 # was the last one applied, no agent took the connection over (`usage_gap`) and every entry has a
 # price; otherwise it stays unknown on the ledger.
@@ -22,7 +22,11 @@ module Interviews
     # reports it) so a worker running the earlier code, or a connection it still holds open during
     # a deploy, is not refused mid-interview.
     PREVIOUS_TRANSCRIPTION_MODEL = "gpt-live-transcribe".freeze
-    MODELS = [ REALTIME_MODEL, TRANSCRIPTION_MODEL, PREVIOUS_TRANSCRIPTION_MODEL ].freeze
+    # The live agent's turn decider: after each candidate turn it judges what they meant (still
+    # answering, done, asking the interviewer something, a menu choice), and the agent's controller
+    # picks the next step from that. Priced by the agent like the other entries.
+    DECIDER_MODEL = "gpt-6-luna".freeze
+    MODELS = [ REALTIME_MODEL, TRANSCRIPTION_MODEL, PREVIOUS_TRANSCRIPTION_MODEL, DECIDER_MODEL ].freeze
     COUNTS = %w[input_tokens cached_input_tokens output_tokens audio_milliseconds cost_microdollars].freeze
     MAX_COUNT = 1_000_000_000
 

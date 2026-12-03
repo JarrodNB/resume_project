@@ -121,16 +121,19 @@ def test_realtime_usage_without_an_audio_price_is_unknown():
 
 
 def test_the_live_interview_models_are_fixed_and_priced():
-    """Rails bills these two models, plus the earlier transcription model for workers still on older
+    """Rails bills these three models, plus the earlier transcription model for workers still on older
     code (services/api/spec/services/interviews/live_conversation_bill_spec.rb checks the same names);
     a heartbeat naming any other model is refused."""
     from live_interviews.settings import (
+        DECIDER_MODEL,
         REALTIME_MODEL,
         TRANSCRIPTION_MICRODOLLARS_PER_MINUTE,
         TRANSCRIPTION_MODEL,
     )
 
-    assert (REALTIME_MODEL, TRANSCRIPTION_MODEL) == ("gpt-realtime-2.1-mini", "gpt-transcribe")
+    assert (REALTIME_MODEL, TRANSCRIPTION_MODEL, DECIDER_MODEL) == ("gpt-realtime-2.1-mini", "gpt-transcribe",
+                                                                    "gpt-6-luna")
+    assert f"openai:{DECIDER_MODEL}" in MODEL_PRICES
     assert MODEL_PRICES[f"openai:{REALTIME_MODEL}"].audio_input is not None
     assert MODEL_PRICES[f"openai:{REALTIME_MODEL}"].audio_output is not None
     assert TRANSCRIPTION_MICRODOLLARS_PER_MINUTE == 4_500  # US$0.0045 per audio minute

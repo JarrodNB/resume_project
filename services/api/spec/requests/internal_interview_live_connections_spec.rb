@@ -588,6 +588,15 @@ RSpec.describe "Internal live interview connections", type: :request do
         "model" => "gpt-live-transcribe", "audio_milliseconds" => 12_000, "cost_microdollars" => 3_400)
     end
 
+    it "bills the turn decider's priced tokens as their own entry" do
+      claim
+      heartbeat(1, billed_seconds_delta: 12, usage: [ { model: "gpt-6-luna", input_tokens: 2_000, cached_input_tokens: 0,
+                                                        output_tokens: 60, cost_microdollars: 230 } ])
+      expect(response).to have_http_status(:ok)
+      expect(AiUsage::AttemptEntries.as_hashes(connection.reload.ai_task.ai_usage_attempts.sole).sole).to include(
+        "model" => "gpt-6-luna", "input_tokens" => 2_000, "output_tokens" => 60, "cost_microdollars" => 230)
+    end
+
     it "refuses usage for a model it does not bill with a distinct code, without changes" do
       claim
       heartbeat(1, usage: [ realtime_usage.merge(model: "gpt-realtime-9") ])
@@ -606,7 +615,7 @@ RSpec.describe "Internal live interview connections", type: :request do
         expect(response).to have_http_status(:unprocessable_content)
         expect(response.parsed_body).to include("code" => "invalid_request")
       end
-      heartbeat(1, usage: [ realtime_usage.merge(model: "gpt-6-luna") ])
+      heartbeat(1, usage: [ realtime_usage.merge(model: "gpt-5-mini") ])
       expect(response.parsed_body).to include("code" => "unknown_usage_model")
       expect(connection.reload).to have_attributes(billed_seconds: 0, heartbeat_sequence: 0)
       connection.update!(status: "ended", ended_at: Time.current, end_reason: "disconnected")

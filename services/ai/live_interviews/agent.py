@@ -2,14 +2,21 @@
 
 This is the LiveKit adapter: interview decisions live in live_interviews.controller and delivery
 to Rails in live_interviews.reporter. It claims the connection and reads the inputs before it
-joins the room, turns LiveKit callbacks (transcripts, tool calls, the `interview.choose` RPC,
-speaking state, participants, the session closing) into controller events, and carries out the
-controller's actions. It never records audio and never logs spoken text.
+joins the room, turns LiveKit callbacks (transcripts, the `interview.choose` RPC, speaking state,
+participants, the session closing) into controller events, and carries out the controller's
+actions. It never records audio and never logs spoken text.
 
-It asks for the interviewer's reply to each candidate turn itself, once the turn's final transcript
-counts as speech: OpenAI's turn detection only ends turns, so noise heard as nothing gets no paid
-reply, and neither does a made-up "Thank you." from the interviewer's echo right after it stopped
-(`turn_detection`, `_reply_to_candidate`, `controller.is_candidate_speech`).
+LiveKit takes the turns on the worker (client-side turn-taking): a Silero voice activity detector
+hears when the candidate speaks, their turn ends after the quiet their "Silence length" setting
+picks, and OpenAI's own turn detection is off. LiveKit also handles talking over the interviewer:
+a sound pauses it, a false alarm resumes it, a listener's "mm-hm" is ignored (adaptive
+interruption) and a real cut-in stops it. The realtime model has no tools and never replies on
+its own: LiveKit's automatic reply to each candidate turn is stopped (`on_user_turn_completed`
+raises `StopResponse`), and every interviewer turn is one the controller asked for
+(`GenerateReply`), tagged with its purpose so the controller knows what to save. After each
+candidate turn the controller asks the turn decider what the candidate meant (`DecideTurn`); the
+adapter runs it as a background task outside the controller's lock, with its own time limit, and
+hands the answer back as `TurnDecided` (`_decide`).
 
 It also keeps the realtime model's conversation short: once a new question (or a retried one) has
 been asked, every conversation item before that question's opening is deleted, so each reply reads
@@ -33,65 +40,69 @@ from livekit.agents import (
     AgentStateChangedEvent,
     CloseEvent,
     ConversationItemAddedEvent,
-    RunContext,
+    StopResponse,
     UserStateChangedEvent,
-    function_tool,
+    inference,
     llm,
     room_io,
 )
 from livekit.agents.voice.events import CloseReason
 from openai.types.realtime import AudioTranscription
 from openai.types.realtime.realtime_audio_config_input import NoiseReduction
-from openai.types.realtime.realtime_audio_input_turn_detection import ServerVad
 from opentelemetry import trace
 from pydantic import BaseModel, ConfigDict
 
+from agents.live_turn_decider_agent import (
+    decide_live_turn,
+    live_turn_decider_model,
+    warm_live_turn_decider,
+)
 from live_interviews.controller import (
-    AskFollowUp,
     CandidateJoined,
     CandidateLeft,
     CandidateTurnFinished,
     ChoiceIgnored,
     ClosingSpoken,
     ConnectionEnded,
+    DecideTurn,
     EndRequested,
     EndSession,
-    FinishAnswer,
     ForgetEarlierTurns,
     GenerateReply,
-    GiveFeedback,
-    GiveHint,
     HeartbeatDue,
     HeartbeatReplied,
     InterviewerTurnFinished,
+    InterviewerTurnStarted,
     LiveAction,
     LiveEvent,
     LiveInterviewController,
     MenuChoice,
-    NextQuestion,
-    OfferMenu,
     ProgressNotSaved,
     PublishRoomState,
-    RepeatQuestion,
     ReportFinish,
-    RetryQuestion,
-    SayClosing,
+    RequestDiscarded,
     SendHeartbeat,
     SessionClosed,
     SpeakingChanged,
     Started,
     Tick,
-    ToolEvent,
-    ToolResult,
+    TurnDecided,
     is_candidate_speech,
     spoken_word_count,
 )
 from live_interviews.instructions import build_live_instructions, live_question_blocks
 from live_interviews.reporter import SERVER_ERROR_DELAYS, InterviewReport, LiveReporter
-from live_interviews.settings import PERSONA_VOICES, REALTIME_MODEL, TRANSCRIPTION_MODEL
-from live_interviews.usage import LiveUsageTotals
+from live_interviews.settings import (
+    DECIDE_TIMEOUT_SECONDS,
+    DECIDER_MODEL,
+    DECIDER_THINKING,
+    PERSONA_VOICES,
+    REALTIME_MODEL,
+    TRANSCRIPTION_MODEL,
+)
+from live_interviews.usage import LiveDeciderUsage, LiveUsageTotals
+from privacy.contact_mask import contact_scope
 from prompts.live_interviewer_instructions import LIVE_INTERVIEWER_PROMPT_VERSION
-from prompts.live_interviewer_turns import CHOSEN_IN_ROOM, ENDED
 from telemetry.provider_costs import record_provider_cost
 from telemetry.tracing import record_prompt_version
 
@@ -113,42 +124,70 @@ SILENCE_CHOICES_MS = {"1.5": 1_500, "2.5": 2_500, "4": 4_000}
 DEFAULT_SILENCE_MS = 2_500  # Normal, until the browser says otherwise
 
 
-def turn_detection(silence_ms: int) -> ServerVad:
-    """End the candidate's turn after `silence_ms` of quiet; their speech interrupts the interviewer.
-
-    OpenAI does not reply to a turn by itself (`create_response=False`): its VAD also ends a "turn"
-    on room noise that transcribes as nothing, and its own reply to that ("Go on, take your time")
-    was paid for and spoken over a candidate who had said nothing. The adapter asks for the reply
-    once the turn's final transcript counts as speech (`controller.is_candidate_speech`: it has
-    words, and is not a very short phrase that began right after the interviewer stopped, which is
-    its echo or room noise; `LiveInterviewRunner._reply_to_candidate`). The
-    candidate's speech still interrupts the interviewer (`interrupt_response=True`; LiveKit also
-    interrupts on OpenAI's speech-started event). LiveKit logs a warning for this pair, written for
-    apps with uninterruptible speeches; every speech here may be interrupted."""
-    return ServerVad(type="server_vad", silence_duration_ms=silence_ms, create_response=False, interrupt_response=True)
+# Talking over the interviewer (LiveKit's interruption options). Sound from the candidate must last
+# this long before it pauses the interviewer, and a pause with no real turn after it (noise, a
+# cough) resumes the interviewer this long after the candidate went quiet.
+INTERRUPTION_MIN_SECONDS = 0.5
+FALSE_INTERRUPTION_SECONDS = 2.0
 
 
-def agent_session_options() -> dict:
-    """Keyword arguments for `AgentSession` beside the model: no client-side VAD or turn detector.
+def endpointing(silence_ms: int) -> dict:
+    """LiveKit's endpointing options: the candidate's turn ends after `silence_ms` of quiet.
 
-    With `create_response=False` LiveKit treats the realtime model as having no server turn
-    detection, and would otherwise run its default VAD and turn detector on the candidate's audio
-    and commit turns and ask for replies itself (livekit-agents `voice/agent_activity.py`,
-    `_resolve_rt_turn_detection_enabled`, `on_end_of_turn`). Without them, OpenAI's server VAD alone
-    ends turns, and LiveKit still follows the candidate speaking from OpenAI's events."""
-    return {"vad": None, "turn_handling": {"turn_detection": None}}
+    With VAD turn detection and no turn-detector model, LiveKit waits exactly `min_delay` after
+    the candidate's last speech before it ends the turn (livekit-agents `voice/audio_recognition.py`,
+    `_run_eou_detection`); `max_delay` is only read by a turn-detector model, and is set the same
+    so the setting has one meaning. Fixed, not dynamic: the candidate chose the length."""
+    seconds = silence_ms / 1000
+    return {"mode": "fixed", "min_delay": seconds, "max_delay": seconds}
+
+
+def live_vad() -> inference.VAD:
+    """The Silero voice activity detector that hears the candidate speak.
+
+    LiveKit 1.9 bundles Silero in its native `livekit-local-inference` package (the model is inside
+    the installed library, loaded when it is imported), so nothing is downloaded. The worker builds
+    it once per process at prewarm, before any interview; each session opens its own stream with
+    its own state. It runs on the worker's CPU."""
+    return inference.VAD(model="silero")
+
+
+def agent_session_options(vad) -> dict:
+    """Keyword arguments for `AgentSession` beside the model: LiveKit takes the candidate's turns.
+
+    `vad` (from `live_vad`) hears speech and `turn_detection="vad"` ends a turn after the candidate's
+    chosen quiet (`endpointing`; the LiveKit turn-detector model is not used, so the "Silence
+    length" setting keeps its meaning). With a VAD and VAD turn detection, LiveKit takes turns
+    itself and OpenAI's server turn detection stays off (livekit-agents `voice/agent_activity.py`,
+    `_resolve_rt_turn_detection_enabled`); the realtime model is also built without it.
+
+    Talking over the interviewer is LiveKit's: sound pauses the interviewer's audio, a pause with no
+    real turn after it resumes it (`resume_false_interruption`, `false_interruption_timeout`), and a
+    real cut-in stops it. `mode: "adaptive"` adds LiveKit's interruption model, which tells a
+    listener's "mm-hm" from a cut-in and drops such a turn (`on_end_of_turn`, "realtime backchannel
+    detected"). It is set explicitly because LiveKit leaves it off by default on a self-hosted
+    worker (`_resolve_interruption_detection`). It runs on LiveKit Cloud, signed with
+    LIVEKIT_API_KEY/LIVEKIT_API_SECRET; when it is unavailable (the local LiveKit server, a quota
+    used up) LiveKit logs it and falls back to VAD interruption without failing the session
+    (`_fallback_to_vad_interruption`)."""
+    return {"vad": vad, "turn_handling": {
+        "turn_detection": "vad",
+        "endpointing": endpointing(DEFAULT_SILENCE_MS),
+        "interruption": {"mode": "adaptive", "min_duration": INTERRUPTION_MIN_SECONDS,
+                         "resume_false_interruption": True, "false_interruption_timeout": FALSE_INTERRUPTION_SECONDS},
+    }}
 
 
 def realtime_model_options(persona: str) -> dict:
-    """Keyword arguments for `openai.realtime.RealtimeModel`: model, persona voice, turn detection,
-    noise reduction and input transcription (for the candidate's captions).
+    """Keyword arguments for `openai.realtime.RealtimeModel`: model, persona voice, no server turn
+    detection, noise reduction and input transcription (for the candidate's captions).
 
-    The candidate's turn ends after the quiet their "Silence length" setting chooses (Normal until
-    the browser publishes it; `LiveInterviewRunner.use_silence_choice`). OpenAI's default (half a
-    second) and semantic detection (which ends a turn as soon as a phrase sounds complete, e.g.
-    "I had to use FullStory") both cut candidates off mid-answer. Far-field noise reduction filters room noise and
-    the interviewer's own voice from laptop speakers before turn detection and transcription, so
-    they don't count as the candidate talking.
+    OpenAI's turn detection is off (`turn_detection=None`): LiveKit ends the candidate's turns on
+    the worker and commits each turn's audio (`agent_session_options`). OpenAI never ends a turn or
+    replies on its own, and never cancels a reply because it heard sound. Its server VAD did both:
+    a candidate changing their microphone volume once cut the feedback off three times. OpenAI
+    still transcribes each committed turn. Far-field noise reduction filters room noise and the
+    interviewer's own voice from laptop speakers before transcription.
 
     Interviews are in English only (the interviewer's instructions say so), so transcription is
     told the language: without it, noise or the interviewer's echo right after a turn could come
@@ -156,7 +195,7 @@ def realtime_model_options(persona: str) -> dict:
     return {
         "model": REALTIME_MODEL,
         "voice": PERSONA_VOICES[persona],
-        "turn_detection": turn_detection(DEFAULT_SILENCE_MS),
+        "turn_detection": None,
         "input_audio_noise_reduction": NoiseReduction(type="far_field"),
         "input_audio_transcription": AudioTranscription(model=TRANSCRIPTION_MODEL, language=INTERVIEW_LANGUAGE),
     }
@@ -165,37 +204,46 @@ def realtime_model_options(persona: str) -> dict:
 INTERVIEW_LANGUAGE = "en"  # ISO-639-1: the only language live interviews are held in
 
 MENU_OPTIONS = frozenset({"retry", "next", "feedback"})
-# How long a tool call waits for the candidate's late final transcript. The transcription model
-# transcribes each turn only once it has ended, as one piece, so a long answer's transcript can take
-# a few seconds; 8 seconds leaves room for that. It is only a limit: the call goes on as soon as the
-# transcript arrives, and waits the whole time only when a transcription fails (no text comes).
-TRANSCRIPT_WAIT_SECONDS = 8.0
+# A candidate turn's timing (for the echo check) waits this long for its final transcript; older
+# timings belong to turns whose transcription failed and are dropped, so a later transcript is
+# matched to its own turn.
+TURN_TIMING_SECONDS = 8.0
 # How long leaving (and End interview's RPC answer) waits for reports still on their way to Rails.
 # The browser's End wait (LIVE_END_AGENT_TIMEOUT_MS in apps/web useLiveInterviewRoom.ts) must stay
 # above it: LiveKit cancels this RPC handler at the caller's response timeout.
 DELIVERY_WAIT_SECONDS = 30.0
 ROOM_STATE_SLOW_SECONDS = 5.0  # a room state publish this slow is logged (and still awaited)
-# How long forgetting earlier questions waits for the interviewer to be quiet (no reply or tool call
-# in progress). If it never is, this question keeps them; the next question's opening tries again.
+# How long forgetting earlier questions waits for the interviewer to be quiet (no reply in progress). If it never is, this question keeps them; the next question's opening tries again.
 FORGET_WAIT_SECONDS = 60.0
+# LiveKit ends a candidate turn its silence length after their last speech. A turn it has not
+# ended this much later than that was dropped (a listener's "mm-hm" over the interviewer), so the
+# adapter closes it itself (`_turn_dropped`).
+TURN_END_GRACE_SECONDS = 1.5
 
 
 class LiveInterviewRunner:
     """Feed one session's events to the controller and carry out its actions in order.
 
-    Controller steps run one at a time under a lock, but nothing under it waits for Rails or for
-    LiveKit's room attributes (a separate task publishes the newest room state): reports,
-    heartbeats and the finish join one ordered delivery queue that a single background task sends
-    through the reporter, and Rails' answers come back as controller events. So a slow Rails never
-    holds up a tool result, a room choice, the clock or a transcript. Leaving waits (a bounded time)
-    for the queue, so the finish still reaches Rails after everything reported before it.
+    Controller steps run one at a time under a lock, but nothing under it waits for Rails, for
+    LiveKit's room attributes (a separate task publishes the newest room state) or for the turn
+    decider (a background task per decision): reports, heartbeats and the finish join one ordered
+    delivery queue that a single background task sends through the reporter, and Rails' answers
+    and decisions come back as controller events. So a slow Rails or decider never holds up a room
+    choice, the clock or a transcript. Leaving waits (a bounded time) for the queue, so the finish
+    still reaches Rails after everything reported before it.
+
+    `decide_turn(context_text)` runs one turn decision and returns Pydantic AI's run result
+    (`output`, `usage`).
     """
 
-    def __init__(self, *, session, rails, connection_id: str, room, leave, clock=time.monotonic,
-                 transcript_wait_seconds: float = TRANSCRIPT_WAIT_SECONDS,
+    def __init__(self, *, session, rails, connection_id: str, room, leave, decide_turn, clock=time.monotonic,
+                 decide_timeout_seconds: float = DECIDE_TIMEOUT_SECONDS,
                  delivery_wait_seconds: float = DELIVERY_WAIT_SECONDS):
         self._session, self._room = session, room
-        self._leave, self._clock, self._transcript_wait_seconds = leave, clock, transcript_wait_seconds
+        self._leave, self._clock = leave, clock
+        self._decide_turn, self._decide_timeout_seconds = decide_turn, decide_timeout_seconds
+        self._decider_usage = LiveDeciderUsage(DECIDER_MODEL)
+        self._trace_span = trace.get_current_span()  # decider runs join the session's trace
         self._delivery_wait_seconds = delivery_wait_seconds
         self._interviewer_state = "initializing"  # LiveKit's agent state: thinking and speaking are busy
         self._quiet_changed = asyncio.Event()  # set when the agent state changes or a speech finishes
@@ -204,28 +252,27 @@ class LiveInterviewRunner:
         self._forget_task: asyncio.Task | None = None
         self._deliveries: asyncio.Queue = asyncio.Queue()  # Rails reports, heartbeats and the finish, in order
         self._delivery_task: asyncio.Task | None = None
-        self._silence_ms = DEFAULT_SILENCE_MS  # the turn detection the realtime session uses now
+        self._silence_ms = DEFAULT_SILENCE_MS  # the silence length LiveKit's endpointing uses now
         self.on_first_words = None  # called once, when the interviewer first starts speaking
         # The model hears the candidate only once a question has been asked (see `hear_the_candidate`).
         self._hearing = False
         self._session.input.set_audio_enabled(False)
         self._room_state_wanted: dict[str, str] | None = None  # the newest room state not yet published
         self._room_state_task: asyncio.Task | None = None
-        self._unheard_turns = 0  # candidate turns that ended but whose final transcript has not arrived
         # When the interviewer last stopped speaking (runner clock), and how long after that each
-        # candidate turn began: the one being spoken now, then those ended but not yet transcribed,
-        # oldest first. None: the interviewer had not spoken yet or was still speaking.
+        # candidate turn began: the one being spoken now, then (start gap, end time) of those ended
+        # but not yet transcribed, oldest first. None: the interviewer had not spoken yet or was
+        # still speaking.
         self._interviewer_stopped_at: float | None = None
         self._turn_started_after: float | None = None
-        self._ended_turns_started_after: deque[float | None] = deque()
-        self._candidate_speaking = False
-        self._candidate_reply_pending = False  # words awaiting a reply after the current speech finishes
-        self._reply_waiting_on: set[int] = set()  # speech handles already watched for that retry
-        self._candidate_replies: list = []  # speech handles of the replies we asked for to candidate turns
-        self._turn_heard = asyncio.Event()
-        self._tool_speeches: list[tuple] = []  # (speech handle, its step) of each tool call still speaking
+        self._ended_turns: deque[tuple[float | None, float]] = deque()
+        # A candidate turn runs from their first sound until LiveKit ends it (`on_candidate_turn_ended`),
+        # however often they pause within it; one LiveKit drops is closed by this timer instead.
+        self._turn_open = False
+        self._turn_drop_timer: asyncio.TimerHandle | None = None
         self._cut_off_speeches: list = []  # speech handles a room choice interrupted, still finishing
-        self._instructed_speeches: list = []  # speech handles of the turn instructions we gave
+        self._speeches: list[tuple] = []  # (speech handle, purpose, request id) of each reply we asked for
+        self._lost: set[int] = set()  # ids of our speeches whose generation a reconnect discarded
         self._button_notes: list[tuple] = []  # (speech handle, note) of each room button reply not yet heard
         self._controller = LiveInterviewController()
         self._lock = asyncio.Lock()
@@ -235,9 +282,10 @@ class LiveInterviewRunner:
         self._reporter = LiveReporter(rails, connection_id, usage_totals=self.usage_totals, on_event=self._rails_event)
 
     def usage_totals(self) -> LiveUsageTotals:
-        """The session's running provider usage so far."""
+        """The session's running provider usage so far, the turn decider's included."""
         return LiveUsageTotals.from_model_usage(
-            self._session.usage.model_usage, realtime_model=REALTIME_MODEL, transcription_model=TRANSCRIPTION_MODEL)
+            self._session.usage.model_usage, realtime_model=REALTIME_MODEL, transcription_model=TRANSCRIPTION_MODEL,
+            decider=self._decider_usage)
 
     def _spawn(self, event: LiveEvent) -> None:
         task = asyncio.create_task(self.handle(event))
@@ -245,35 +293,105 @@ class LiveInterviewRunner:
         task.add_done_callback(self._tasks.discard)
 
     def on_agent_state_changed(self, event: AgentStateChangedEvent) -> None:
-        """LiveKit callback: the interviewer is busy while thinking of or speaking a reply. The time
-        it stops speaking (its audio has played out) is kept for the echo check (`on_user_state_changed`)."""
+        """LiveKit callback: the interviewer is busy while thinking of or speaking a reply, and a
+        requested turn has started once it is speaking (the watchdog waits for that). The time it
+        stops speaking (its audio has played out) is kept for the echo check (`on_user_state_changed`).
+
+        LiveKit pausing the interviewer for the candidate's sound also leaves `speaking`, and
+        resuming it returns to `speaking`; the controller just sees the interviewer busy again."""
         if event.old_state == "speaking" and event.new_state != "speaking":
             self._interviewer_stopped_at = self._clock()
+            if not self._turn_open:
+                self._clear_unheard_audio()
         if event.new_state == "speaking" and self.on_first_words is not None:
             first_words, self.on_first_words = self.on_first_words, None
             first_words()
         self._interviewer_state = event.new_state
         self._quiet_changed.set()
         self._spawn(SpeakingChanged("interviewer", event.new_state in ("thinking", "speaking")))
+        if event.new_state == "speaking" and event.old_state != "speaking":
+            speech = self._session.current_speech
+            found = self._speech_entry(speech)
+            if found is None and speech is not None and not speech.done():
+                # Not a reply we asked for: after a reconnect OpenAI can still answer a request whose
+                # wait LiveKit already failed, and LiveKit plays it as a reply of its own. Cut it off.
+                logger.warning("Live interviewer speech we never asked for was cut off")
+                self._cut_off_speeches.append(speech)
+                try:
+                    speech.interrupt(force=True)
+                except RuntimeError as error:
+                    logger.warning("Live cut-off skipped: %s", type(error).__name__)
+                return
+            purpose, request_id = (found[1], found[2]) if found else (None, None)
+            logger.info("Live turn r%s started: %s", request_id, purpose)
+            self._spawn(InterviewerTurnStarted(purpose, request_id))
 
     def on_user_state_changed(self, event: UserStateChangedEvent) -> None:
-        """LiveKit callback: the candidate started or stopped speaking. A turn that ended still owes
-        its final transcript, which the provider may send after the reply it prompted has started.
+        """LiveKit callback: the VAD heard the candidate start or stop speaking.
 
-        With the realtime model's own turn detection, LiveKit sets "speaking" on OpenAI's
-        speech-started event and gives no speech timestamp (`speech_timestamp` is None;
-        livekit-agents `voice/agent_activity.py`, `_on_input_speech_started`), so the turn's start
-        is this callback's time on the runner's clock. It is set before LiveKit interrupts the
-        interviewer, so a candidate cutting in still sees the interviewer speaking (no gap)."""
-        if event.new_state == "speaking" and event.old_state != "speaking":
-            stopped = self._interviewer_stopped_at
-            self._turn_started_after = (None if stopped is None or self._interviewer_state == "speaking"
-                                        else self._clock() - stopped)
-        if event.old_state == "speaking" and event.new_state != "speaking":
-            self._unheard_turns += 1
-            self._ended_turns_started_after.append(self._turn_started_after)
-        self._candidate_speaking = event.new_state == "speaking"
-        self._spawn(SpeakingChanged("candidate", event.new_state == "speaking"))
+        The controller hears one candidate turn per turn LiveKit takes, not per burst of sound: the
+        candidate is speaking from their first sound until LiveKit ends the turn
+        (`on_candidate_turn_ended`), even across pauses shorter than their silence length, just as
+        OpenAI's server VAD reported it before. A turn that ended owes its final transcript; the
+        controller waits for it (at most a few seconds) before deciding. If LiveKit drops the turn
+        instead (adaptive interruption took it for a listener's "mm-hm"), no transcript comes, so
+        a timer closes it (`_turn_dropped`).
+
+        The turn's start is this callback's time on the runner's clock, set as the VAD hears speech
+        and before LiveKit pauses the interviewer, so a candidate cutting in still sees the
+        interviewer speaking (no gap)."""
+        if event.new_state == "speaking":
+            self._cancel_turn_drop_timer()
+            if not self._turn_open:
+                self._turn_open = True
+                stopped = self._interviewer_stopped_at
+                self._turn_started_after = (None if stopped is None or self._interviewer_state == "speaking"
+                                            else self._clock() - stopped)
+                self._spawn(SpeakingChanged("candidate", True))
+        elif event.old_state == "speaking" and self._turn_open:
+            self._cancel_turn_drop_timer()
+            self._turn_drop_timer = asyncio.get_running_loop().call_later(
+                self._silence_ms / 1000 + TURN_END_GRACE_SECONDS, self._turn_dropped)
+
+    def on_candidate_turn_ended(self) -> None:
+        """LiveKit ended the candidate's turn and committed its audio to the realtime model, which
+        transcribes it (`LiveInterviewerAgent.on_user_turn_completed`). If the interviewer was
+        speaking, LiveKit has already cut it off (`interrupt(source="user_turn")`) and its words
+        reached the controller as an interrupted turn, so the controller hears that first."""
+        self._cancel_turn_drop_timer()
+        if not self._turn_open:
+            return  # closed as dropped already; its transcript still arrives and is heard
+        self._turn_open = False
+        self._ended_turns.append((self._turn_started_after, self._clock()))
+        self._spawn(SpeakingChanged("candidate", False))
+
+    def _turn_dropped(self) -> None:
+        """LiveKit never ended this turn: it dropped it (a backchannel over the interviewer, or a
+        moment it takes no turns) and cleared its audio, so no transcript will come. The controller
+        hears the turn end with nothing said, as it heard noise that transcribed as nothing."""
+        self._turn_drop_timer = None
+        if not self._turn_open or self._left:
+            return
+        self._turn_open = False
+        logger.info("Live candidate turn dropped by LiveKit")
+        self._spawn(SpeakingChanged("candidate", False))
+        self._spawn(CandidateTurnFinished("", seconds_after_interviewer=None))
+
+    def _cancel_turn_drop_timer(self) -> None:
+        if self._turn_drop_timer is not None:
+            self._turn_drop_timer.cancel()
+            self._turn_drop_timer = None
+
+    def _clear_unheard_audio(self) -> None:
+        """Clear the realtime model's input buffer when the interviewer stops and the candidate is
+        not mid-turn. With client-side turns LiveKit commits everything pushed since the last turn,
+        so without this the next turn would carry all the quiet (and any echo of the interviewer)
+        from while the interviewer spoke: transcribed and billed as the candidate's audio, and read
+        again on every reply."""
+        try:
+            self._session.current_agent.realtime_llm_session.clear_audio()
+        except Exception as error:  # noqa: BLE001 - the next turn just carries the extra audio
+            logger.warning("Live input audio not cleared: %s", type(error).__name__)
 
     def on_participant_connected(self, participant: rtc.RemoteParticipant) -> None:
         """Room callback: the candidate (any participant that is not an agent) joined or rejoined."""
@@ -289,8 +407,8 @@ class LiveInterviewRunner:
         silence_ms = SILENCE_CHOICES_MS.get(participant.attributes.get(SILENCE_ATTRIBUTE, ""))
         if silence_ms is None or silence_ms == self._silence_ms:
             return
-        try:
-            self._session.llm.update_options(turn_detection=turn_detection(silence_ms))
+        try:  # LiveKit applies it to the running session's turn taking (`AgentSession.update_options`)
+            self._session.update_options(endpointing_opts=endpointing(silence_ms))
             self._silence_ms = silence_ms
         except Exception as error:  # noqa: BLE001 - the interview goes on with the earlier setting
             logger.warning("Live silence setting not applied: %s", type(error).__name__)
@@ -299,17 +417,15 @@ class LiveInterviewRunner:
         """Pass the candidate's microphone to the model, from the first room state past `asking`
         (the first question has been asked, or a resumed interview is past it) until the closing.
 
-        Until then the model hears nothing. Each candidate turn with words gets a reply, and before
-        the first question the model has no question to ask: a "hello" as the room opened got a
-        made-up interview question, then the real opening on top of it. Audio before this point
-        is dropped, so the candidate can't talk over the opening either."""
+        Until then the model hears nothing: a "hello" as the room opened once got a made-up
+        interview question, then the real opening on top of it. Audio before this point is
+        dropped, so the candidate can't talk over the opening either."""
         self._session.input.set_audio_enabled(True)
         self._hearing = True
 
     def stop_hearing_the_candidate(self) -> None:
         """From the closing on, the model hears nothing: the goodbye is the last thing said, and a
         "thanks, bye" from the candidate doesn't get (and cost) another reply."""
-        self._candidate_reply_pending = False
         if self._hearing:
             self._session.input.set_audio_enabled(False)
             self._hearing = False
@@ -319,8 +435,11 @@ class LiveInterviewRunner:
         self.use_silence_choice(participant)
 
     def on_participant_disconnected(self, participant: rtc.RemoteParticipant) -> None:
-        """Room callback: the candidate left; the controller waits for them to come back."""
+        """Room callback: the candidate left; the controller waits for them to come back. A turn
+        they were in the middle of is over (the controller forgets it too)."""
         if participant.kind != rtc.ParticipantKind.PARTICIPANT_KIND_AGENT:
+            self._cancel_turn_drop_timer()
+            self._turn_open = False
             self._spawn(CandidateLeft(self._clock()))
 
     def on_session_close(self, event: CloseEvent) -> None:
@@ -350,16 +469,17 @@ class LiveInterviewRunner:
         if isinstance(item, llm.ChatMessage) and item.role == "assistant":
             if self._cut_off_by_a_choice(item):
                 return
-            self._spawn(InterviewerTurnFinished(item.text_content or "", preamble=self._spoken_before_a_tool_result(item),
-                                                unprompted=not self._asked_for(item),
-                                                interrupted=bool(getattr(item, "interrupted", False)),
-                                                item_id=item.id))
+            if self._entry_of_item(item) is not None:
+                return  # one of ours: reported whole once its speech ends (`_speech_ended`)
+            interrupted = bool(getattr(item, "interrupted", False))
+            logger.info("Live interviewer turn not requested %s: %d words", "interrupted" if interrupted else "finished",
+                        spoken_word_count(item.text_content or ""))
+            self._spawn(InterviewerTurnFinished(item.text_content or "", interrupted=interrupted, item_id=item.id))
         elif isinstance(item, llm.ChatMessage) and item.role == "user":
             if self._is_button_note(item):
                 return  # our note of a room button press, not something the candidate said
-            # Transcripts arrive in turn order, so this one belongs to the oldest turn not yet heard.
-            started_after = self._ended_turns_started_after.popleft() if self._ended_turns_started_after else None
-            task = asyncio.create_task(self._candidate_turn_heard(item.text_content or "", item.id, started_after))
+            task = asyncio.create_task(self._candidate_turn_heard(item.text_content or "", item.id,
+                                                                  self._oldest_turn_started_after()))
             self._tasks.add(task)
             task.add_done_callback(self._tasks.discard)
 
@@ -377,81 +497,77 @@ class LiveInterviewRunner:
                 return True
         return False
 
+    def _oldest_turn_started_after(self) -> float | None:
+        """How long after the interviewer stopped the oldest ended, untranscribed turn began.
+        Transcripts arrive in turn order, so a transcript belongs to the oldest turn not yet heard;
+        timings older than `TURN_TIMING_SECONDS` belong to turns whose transcription failed."""
+        while len(self._ended_turns) > 1 and self._clock() - self._ended_turns[0][1] > TURN_TIMING_SECONDS:
+            self._ended_turns.popleft()
+        return self._ended_turns.popleft()[0] if self._ended_turns else None
+
     async def _candidate_turn_heard(self, text: str, item_id: str, started_after: float | None = None) -> None:
-        """Hand the controller a final transcript, then let any tool call waiting for it go on. A
-        turn that counts as speech gets the interviewer's reply. One that does not (no words, or a
-        very short phrase that began right after the interviewer stopped, its echo or room noise;
-        `is_candidate_speech`) gets none and is deleted from the model's conversation, just as the
-        controller ignores it. `started_after` is how long after the interviewer stopped the turn began."""
+        """Hand the controller a final transcript. A turn that is not speech (no words, or a very
+        short phrase that began right after the interviewer stopped, its echo or room noise;
+        `is_candidate_speech`) is deleted from the model's conversation, just as the controller
+        ignores it. `started_after` is how long after the interviewer stopped the turn began."""
+        logger.info("Live candidate turn: %d words", spoken_word_count(text))
         await self.handle(CandidateTurnFinished(text, seconds_after_interviewer=started_after))
-        self._unheard_turns = max(self._unheard_turns - 1, 0)
-        self._turn_heard.set()
-        speech = is_candidate_speech(text, started_after)
-        if speech and self._hearing:
-            self._candidate_reply_pending = True
-        elif self._hearing:
+        if self._hearing and not is_candidate_speech(text, started_after):
             if words := spoken_word_count(text):  # never the words themselves: only enough to tune the rule
                 logger.info("Live candidate turn taken for echo: %d words, %.2fs after the interviewer",
                             words, started_after)
             self._forget_empty_turn(item_id)
-        self._reply_to_candidate()
 
-    def _reply_to_candidate(self) -> None:
-        """Have the model reply to the candidate's turn that was just transcribed.
+    def _entry_of_item(self, item: llm.ChatMessage):
+        """(speech, purpose, request id) of the reply that spoke this message, or None if none of ours."""
+        for entry in self._speeches:
+            if any(recorded is item for recorded in entry[0].chat_items):
+                return entry
+        return None
 
-        OpenAI no longer replies to a turn by itself (`turn_detection`), so a turn heard as noise
-        with no words, or as a short made-up phrase from echo right after the interviewer stopped
-        (`is_candidate_speech`), costs nothing. The price is latency: the reply starts only once the batch
-        transcription of the turn is back, which adds roughly half a second to a couple of
-        seconds (longer turns take longer) after the candidate's silence setting has ended the
-        turn. A tool call already waited for that transcript (`tool`), so a reply that moves the
-        interview on is barely slower.
+    def _speech_entry(self, speech):
+        for entry in self._speeches:
+            if entry[0] is speech:
+                return entry
+        return None
 
-        No reply is asked for while one would only talk over the candidate or double up: they
-        are speaking again, or a later turn's transcript is still on its way (that turn gets the
-        reply, which reads both), or the interviewer already has a reply, tool call or room choice
-        under way. Words waiting for that speech are reconsidered once it finishes; a tool result
-        or a new instructed reply that already uses them clears the wait. Like OpenAI's own replies,
-        this one carries no instruction of ours, so what it says is never saved as a prompt
-        (`_asked_for`). The one exception is the controller's: feedback the model gives here on
-        its own ("Quick feedback: ...") while the candidate is answering ends the question.
-        Nothing is asked for before the first question or once the closing has started."""
-        if not self._candidate_reply_pending or not self._hearing or self._left or self._reporter.ended:
+    def on_realtime_reconnected(self, _event=None) -> None:
+        """The realtime connection dropped and came back. LiveKit failed every reply still waiting
+        to be created and discarded the one being generated (livekit-agents `llm/_realtime/openai.py`,
+        `_reconnect`), and it does not send them again. Each of our unfinished replies is lost to the
+        system, not cut off by the candidate: its words are dropped and the controller is told once
+        it ends (`RequestDiscarded`), so it asks for that turn again without thanking anyone."""
+        for speech, purpose, request_id in self._speeches:
+            if not speech.done() and id(speech) not in self._lost:
+                self._lost.add(id(speech))
+                logger.warning("Live turn r%d discarded by a realtime reconnect: %s", request_id, purpose)
+
+    def _speech_ended(self, speech, request_id: int, purpose) -> None:
+        """A reply of ours ended: report what it said, once, as one turn.
+
+        The realtime model sometimes speaks one reply as two messages (a short remark, then the
+        question). Each is added to the conversation as it ends, so judging them one by one took
+        the remark for the whole prompt ("it asked no question") and asked the question twice.
+        The speech's messages are joined and reported together instead, named by the first one (so
+        forgetting earlier turns keeps both). A reply the candidate cut off before it said a word
+        (it waits for them to be quiet, then they spoke again) is cut off by them, not lost. One the
+        system lost (a reconnect, or no message at all) is reported as lost."""
+        if any(speech is cut for cut in self._cut_off_speeches):
+            return  # a room choice or a newer request cut it off
+        lost = id(speech) in self._lost
+        messages = [item for item in speech.chat_items if isinstance(item, llm.ChatMessage) and item.role == "assistant"]
+        if not lost and (messages or speech.interrupted):
+            text = " ".join(part for part in ((message.text_content or "").strip() for message in messages) if part)
+            interrupted = speech.interrupted or any(getattr(message, "interrupted", False) for message in messages)
+            logger.info("Live turn r%s %s: %s, %d words", request_id, "interrupted" if interrupted else "finished",
+                        purpose, spoken_word_count(text))
+            self._spawn(InterviewerTurnFinished(text, purpose=purpose, interrupted=interrupted,
+                                                item_id=messages[0].id if messages else None, request_id=request_id))
             return
-        if self._candidate_speaking or self._unheard_turns:
-            return
-        self._candidate_replies = [handle for handle in self._candidate_replies if not handle.done()]
-        busy = [*self._candidate_replies, *self._unfinished_speeches()]
-        if busy:
-            for speech in busy:
-                if id(speech) not in self._reply_waiting_on:
-                    self._reply_waiting_on.add(id(speech))
-                    speech.add_done_callback(self._reply_after_speech)
-            return
-        try:
-            speech = self._session.generate_reply(input_modality="audio")
-        except RuntimeError as error:
-            logger.warning("Live reply skipped: %s", type(error).__name__)
-            return
-        self._candidate_reply_pending = False
-        self._candidate_replies.append(speech)
-
-    def _reply_after_speech(self, speech) -> None:
-        """Reconsider waiting words after LiveKit has finished cleaning up the previous speech."""
-        self._reply_waiting_on.discard(id(speech))
-        asyncio.get_running_loop().call_soon(self._reply_to_candidate)
-
-    def _spoken_before_a_tool_result(self, item: llm.ChatMessage) -> bool:
-        """Whether this interviewer message came from a model response that also called a tool.
-
-        LiveKit runs a tool while its response is still generating and adds that response's
-        spoken message only after it has played, so the message ("Sure, let's move on.") arrives
-        after the tool event. The reply to the tool's result is spoken by the same SpeechHandle
-        one step later (`num_steps` grows once the tools are done), or by a new speech, so a
-        message recorded on the tool call's speech at the tool call's step is the preamble
-        (livekit-agents `voice/agent_activity.py`, `_realtime_generation_task_impl`)."""
-        return any(step == speech.num_steps and any(recorded is item for recorded in speech.chat_items)
-                   for speech, step in self._tool_speeches)
+        self._lost.discard(id(speech))
+        if not lost:
+            logger.warning("Live turn r%d ended with nothing said: %s", request_id, purpose)
+        self._spawn(RequestDiscarded(request_id))
 
     def _cut_off_by_a_choice(self, item: llm.ChatMessage) -> bool:
         """Whether this interviewer message belongs to a speech a room choice interrupted.
@@ -463,45 +579,10 @@ class LiveInterviewRunner:
         (livekit-agents `voice/agent_activity.py`, `_realtime_generation_task_impl`)."""
         return any(any(recorded is item for recorded in speech.chat_items) for speech in self._cut_off_speeches)
 
-    async def tool(self, event: ToolEvent, speech=None) -> str:
-        """Run one tool call once the candidate's ended turns are transcribed (at most a few seconds).
-
-        The tool's decision (save, follow up, move on) is about the answer the candidate just
-        gave, so it waits for that answer's final transcript. If it does not come in time (the
-        transcription failed), the call goes on with what was heard; words that arrive later still
-        join the current answer, or are dropped while the next prompt is being asked.
-
-        `speech` is the LiveKit SpeechHandle whose response called the tool; words it spoke at
-        this step are a preamble, never the turn the result asks for."""
-        if speech is not None:
-            self._tool_speeches = [(handle, step) for handle, step in self._tool_speeches if not handle.done()]
-            self._tool_speeches.append((speech, speech.num_steps))
-        await self._wait_for_candidate_transcripts()
+    async def handle(self, event: LiveEvent) -> None:
+        """Carry out the event's actions."""
         async with self._lock:
-            if any(speech is cut_off for cut_off in self._cut_off_speeches):
-                return CHOSEN_IN_ROOM  # a room choice already replaced what this response was doing
-            self._candidate_reply_pending = False  # the tool result replies to the words it waited for
-            return await self._dispatch(event) or ""
-
-    async def _wait_for_candidate_transcripts(self) -> None:
-        deadline = asyncio.get_running_loop().time() + self._transcript_wait_seconds
-        while self._unheard_turns:
-            remaining = deadline - asyncio.get_running_loop().time()
-            if remaining <= 0:
-                logger.warning("Live candidate transcript did not arrive in time; the tool call goes on")
-                self._unheard_turns = 0
-                self._ended_turns_started_after.clear()  # a late transcript is then judged by its words alone
-                return
-            self._turn_heard.clear()
-            try:
-                await asyncio.wait_for(self._turn_heard.wait(), remaining)
-            except TimeoutError:
-                pass
-
-    async def handle(self, event: LiveEvent) -> str | None:
-        """Carry out the event's actions; returns the tool result text for tool events."""
-        async with self._lock:
-            return await self._dispatch(event)
+            await self._dispatch(event)
 
     async def tick_forever(self, seconds: float = 1.0) -> None:
         """Send the controller the clock about once a second until the interview finishes."""
@@ -526,46 +607,86 @@ class LiveInterviewRunner:
             logger.warning("Live %s action failed: %s", loop, type(error).__name__)
 
     def _interrupt(self) -> None:
-        """Stop the interviewer talking; a session LiveKit already closed has nothing to stop."""
+        """Stop the interviewer talking at once (a room choice, End, or Rails ending it), even the
+        closing, which the candidate can't cut off; a session LiveKit already closed has nothing to
+        stop. A turn LiveKit had paused is stopped too, and LiveKit resumes the audio output for the
+        next turn once it has ended (`AgentActivity._scheduling_task`)."""
         try:
-            self._session.interrupt()
+            self._session.interrupt(force=True)
         except RuntimeError as error:
             logger.warning("Live interrupt skipped: %s", type(error).__name__)
 
-    def _asked_for(self, item: llm.ChatMessage) -> bool:
-        """Whether this interviewer message answers something we asked for: a turn instruction, or a
-        response that called one of the interview tools (its reply to the tool's result). Anything
-        else is a reply to the candidate's speech (`_reply_to_candidate`, or any reply OpenAI made
-        on its own), which never saw our instruction."""
-        speeches = [*self._instructed_speeches, *(handle for handle, _step in self._tool_speeches)]
-        return any(any(recorded is item for recorded in speech.chat_items) for speech in speeches)
-
-    def _generate_reply(self, instructions: str, *, button_note: str | None = None):
-        """Have the model speak; returns its SpeechHandle, or None once the session is closed.
+    def _generate_reply(self, action: GenerateReply):
+        """Have the model speak one turn; returns its SpeechHandle, or None once the session is closed.
 
         LiveKit's realtime plugin sends `instructions` as the response's instructions after the
         session instructions (OpenAI would otherwise replace them for this response), so the
-        interviewer's framing still holds. A `button_note` joins the conversation as the
-        candidate's message just before the reply (LiveKit's `user_input`), and that reply may
-        call no tool: the button's choice is already carried out, and a next_question or
-        retry_question for the same press would move the interview twice. If the speech is cut
-        off before it starts, LiveKit adds neither the note nor the reply."""
+        interviewer's framing still holds. The model has no tools and may call none
+        (`tool_choice="none"`). A `button_note` joins the conversation as the candidate's message
+        just before the reply (LiveKit's `user_input`). If the speech is cut off before it starts,
+        LiveKit adds neither the note nor the reply. The handle is remembered with its purpose, so
+        the turn it speaks reaches the controller tagged (`_entry_of_item`); a closing's end is
+        reported as `ClosingSpoken`.
+
+        Every turn but the closing can be interrupted by the candidate: LiveKit pauses it for their
+        sound and resumes it after a false alarm, and a real cut-in stops it, so its words reach the
+        controller as an interrupted turn. An interruptible reply also waits to start until the
+        candidate is quiet. The closing is the goodbye after the interview has ended: nothing the
+        candidate says then is heard (`stop_hearing_the_candidate`), so it always plays out."""
+        # One requested turn at a time: any earlier one still unfinished is cut off first, and its
+        # words are dropped (the controller ignores it too, by its request id).
+        self._speeches = [entry for entry in self._speeches if not entry[0].done()]
+        for speech, purpose, request_id in self._speeches:
+            logger.info("Live turn r%d superseded by r%d: %s", request_id, action.request_id, purpose)
+            self._cut_off_speeches.append(speech)
+            try:
+                speech.interrupt(force=True)
+            except RuntimeError as error:
+                logger.warning("Live cut-off skipped: %s", type(error).__name__)
+        self._speeches = []
+        options = {"instructions": action.instructions, "tool_choice": "none",
+                   "allow_interruptions": action.purpose != "closing"}
+        if action.button_note is not None:
+            options["user_input"] = action.button_note
         try:
-            if button_note is None:
-                speech = self._session.generate_reply(instructions=instructions)
-            else:
-                speech = self._session.generate_reply(instructions=instructions, user_input=button_note,
-                                                      tool_choice="none")
+            speech = self._session.generate_reply(**options)
         except RuntimeError as error:
             logger.warning("Live reply skipped: %s", type(error).__name__)
+            if action.purpose == "closing":  # nothing can be said, so the closing is over
+                self._spawn(ClosingSpoken())
             return None
-        self._instructed_speeches = [handle for handle in self._instructed_speeches if not handle.done()]
-        self._candidate_reply_pending = False  # this new reply sees the waiting words too
-        self._instructed_speeches.append(speech)
+        self._speeches.append((speech, action.purpose, action.request_id))
+        speech.add_done_callback(lambda done: self._speech_ended(done, action.request_id, action.purpose))
         self._button_notes = [(handle, note) for handle, note in self._button_notes if not handle.done()]
-        if button_note is not None:  # LiveKit adds the note later, inside the speech's own task
-            self._button_notes.append((speech, button_note))
+        if action.button_note is not None:  # LiveKit adds the note later, inside the speech's own task
+            self._button_notes.append((speech, action.button_note))
+        if action.purpose == "closing":
+            speech.add_done_callback(lambda _speech: self._spawn(ClosingSpoken()))
         return speech
+
+    def _start_decision(self, action: DecideTurn) -> None:
+        task = asyncio.create_task(self._decide(action))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _decide(self, action: DecideTurn) -> None:
+        """Run one turn decision off the controller's lock, within its time limit, and hand the
+        answer back. A failure or timeout hands back no decision: the controller takes its safe
+        fallback step. Logs how long it took and the intent, never any words."""
+        began = time.monotonic()
+        decision = None
+        try:
+            with trace.use_span(self._trace_span, end_on_exit=False):
+                result = await asyncio.wait_for(self._decide_turn(action.context_text), self._decide_timeout_seconds)
+            decision = result.output
+            self._decider_usage.add(result.usage)
+        except Exception as error:  # noqa: BLE001 - any decider failure takes the fallback step
+            self._decider_usage.add_failed()
+            logger.warning("Live turn decision failed: %s", type(error).__name__)
+        logger.info("Live turn decided in %.2fs: %s", time.monotonic() - began,
+                    decision.intent if decision else "fallback")
+        if not self._left:
+            await self.handle(TurnDecided(action.decision_id, decision))
 
     async def choose(self, data: rtc.RpcInvocationData) -> str:
         """The room's `interview.choose` RPC: a menu button, "How was that?" or End interview.
@@ -573,8 +694,7 @@ class LiveInterviewRunner:
         A button echoes the room state counter (`cd.state_seq`) the room showed for it. One from an
         older room state (the interview moved on by voice while the click was on its way) answers "ignored"
         and changes nothing: the interviewer keeps talking. Otherwise the choice cuts off the
-        interviewer: whatever that speech had said is never taken as a turn, and a tool call its
-        response made does nothing once it finishes."""
+        interviewer: whatever that speech had said is never taken as a turn."""
         try:
             choice = json.loads(data.payload)
             option = choice.get("option")
@@ -586,7 +706,7 @@ class LiveInterviewRunner:
             state_seq = choice.get("state_seq")
             if not isinstance(state_seq, int) or isinstance(state_seq, bool):
                 raise rtc.RpcError(2001, "Unknown interview option")
-            async with self._lock:  # decided before anything is cut off, and in order with tool calls
+            async with self._lock:  # decided before anything is cut off
                 actions = self._controller.handle(MenuChoice(option, state_seq))
                 if any(isinstance(action, ChoiceIgnored) for action in actions):
                     return "ignored"
@@ -602,28 +722,24 @@ class LiveInterviewRunner:
 
     def _cut_off_the_interviewer(self) -> None:
         """Stop the interviewer for a room choice. `session.interrupt()` stops the speech playing and
-        any response whose tool call is still running (LiveKit's background speeches,
-        `AgentActivity.interrupt`); both are remembered so nothing they still produce counts."""
+        any reply still waiting to play (`AgentActivity.interrupt`); both are remembered so nothing
+        they still produce counts."""
         self._cut_off_speeches = [handle for handle in self._cut_off_speeches if not handle.done()]
-        speeches = [self._session.current_speech, *(handle for handle, _step in self._tool_speeches)]
+        speeches = [self._session.current_speech, *(entry[0] for entry in self._speeches)]
         self._cut_off_speeches += [speech for speech in speeches if speech is not None and not speech.done()]
         self._interrupt()
 
-    async def _dispatch(self, event: LiveEvent, *, held_reports: list | None = None) -> str | None:
+    async def _dispatch(self, event: LiveEvent, *, held_reports: list | None = None) -> None:
         """Carry out the controller's actions for `event`. With `held_reports`, interview reports are
         collected there for the reporter to send next instead of being sent now."""
-        return await self._carry_out_all(self._controller.handle(event), held_reports=held_reports)
+        await self._carry_out_all(self._controller.handle(event), held_reports=held_reports)
 
-    async def _carry_out_all(self, actions: list[LiveAction], *, held_reports: list | None = None) -> str | None:
-        result = None
+    async def _carry_out_all(self, actions: list[LiveAction], *, held_reports: list | None = None) -> None:
         for action in actions:
-            if isinstance(action, ToolResult):
-                result = action.text
-            elif held_reports is not None and isinstance(action, InterviewReport):
+            if held_reports is not None and isinstance(action, InterviewReport):
                 held_reports.append(action)
             elif not self._reporter.ended or (isinstance(action, EndSession) and not self._left):
                 await self._carry_out(action)
-        return ENDED if self._reporter.ended and result is not None else result
 
     async def _rails_event(self, event: LiveEvent) -> list:
         """What a Rails answer means for the controller (a prompt's receipt, a refused prompt, answer,
@@ -683,7 +799,7 @@ class LiveInterviewRunner:
 
     def _publish_room_state(self, attributes: dict[str, str]) -> None:
         """Show `attributes` in the room; never waits. LiveKit's `set_attributes` waits for its reply
-        with no timeout, so a slow LiveKit must not hold the controller's lock (tools, choices, the
+        with no timeout, so a slow LiveKit must not hold the controller's lock (decisions, choices, the
         clock and heartbeats need it). One task publishes, one state at a time, always the newest
         waiting: states in between are skipped, so the room never sees an older state after a newer one."""
         self._room_state_wanted = attributes
@@ -712,13 +828,9 @@ class LiveInterviewRunner:
 
     async def _carry_out(self, action: LiveAction) -> None:
         if isinstance(action, GenerateReply):
-            self._generate_reply(action.instructions, button_note=action.button_note)
-        elif isinstance(action, SayClosing):
-            speech = self._generate_reply(action.instructions)
-            if speech is None:  # nothing can be said, so the closing is over
-                self._spawn(ClosingSpoken())
-            else:
-                speech.add_done_callback(lambda _speech: self._spawn(ClosingSpoken()))
+            self._generate_reply(action)
+        elif isinstance(action, DecideTurn):
+            self._start_decision(action)
         elif isinstance(action, SendHeartbeat | ReportFinish | InterviewReport):
             self._deliver(action)
         elif isinstance(action, PublishRoomState):
@@ -784,17 +896,17 @@ class LiveInterviewRunner:
                 logger.warning("Live earlier questions not forgotten: %s", type(error).__name__)
 
     def _interviewer_is_quiet(self) -> bool:
-        """No reply is being thought of or spoken and no speech or tool call we know of is still
-        running. LiveKit changes the realtime conversation itself only inside a speech (adding a
-        tool's output, removing words an interruption cut off), so at a quiet moment nothing of
-        LiveKit's is changing it and no response we started still needs its earlier items."""
+        """No reply is being thought of or spoken and no speech we know of is still running. LiveKit
+        changes the realtime conversation itself only inside a speech (removing words an
+        interruption cut off), so at a quiet moment nothing of LiveKit's is changing it and no
+        response we started still needs its earlier items."""
         if self._interviewer_state in ("thinking", "speaking"):
             return False
         return not self._unfinished_speeches()
 
     def _unfinished_speeches(self) -> list:
-        speeches = [self._session.current_speech, *self._instructed_speeches, *self._cut_off_speeches,
-                    *(handle for handle, _step in self._tool_speeches)]
+        speeches = [self._session.current_speech, *self._cut_off_speeches,
+                    *(entry[0] for entry in self._speeches)]
         return [speech for speech in speeches if speech is not None and not speech.done()]
 
     async def _wait_until_quiet(self) -> bool:
@@ -846,6 +958,26 @@ class LiveInterviewRunner:
                     len(conversation.items) - position - len(kept))
 
 
+def _turn_decider(contact):
+    """The production turn decision: the decider agent on the process's shared model (its
+    connection stays open between decisions), masking this candidate's contact details."""
+    async def decide(context_text: str):
+        with contact_scope(contact):
+            return await decide_live_turn(context_text, model=live_turn_decider_model(DECIDER_MODEL),
+                                          thinking=DECIDER_THINKING, timeout_seconds=DECIDE_TIMEOUT_SECONDS)
+    return decide
+
+
+async def _warm_turn_decider() -> None:
+    """Open the decider's connection while the interview starts; never blocks or fails it."""
+    began = time.monotonic()
+    try:
+        await asyncio.wait_for(warm_live_turn_decider(DECIDER_MODEL), 10)
+        logger.info("Live turn decider connection warmed in %.2fs", time.monotonic() - began)
+    except Exception as error:  # noqa: BLE001 - the first decision just opens the connection itself
+        logger.warning("Live turn decider warm-up failed: %s", type(error).__name__)
+
+
 async def _finish_failed_start(rails, connection_id: str) -> None:
     """Tell Rails a claimed connection could not start, so it finishes the interview now.
 
@@ -862,87 +994,34 @@ async def _finish_failed_start(rails, connection_id: str) -> None:
 
 
 class LiveInterviewerAgent(Agent):
-    """The realtime interviewer. Its tools only forward to the controller and return its answer.
+    """The realtime interviewer. It has no tools: the controller decides every step and asks for
+    each turn it speaks (`GenerateReply`)."""
 
-    The tools record what happened or fetch what the model lacks; they never script what it says.
-    ask_follow_up is called before the follow-up is spoken, not after: LiveKit runs a tool while the
-    same response's audio is still playing and adds that audio's message only once it has played, so
-    a follow-up spoken before the call reaches the controller too late to be the saved prompt, and
-    the reply LiveKit asks for to the tool's result would talk over the candidate's answer."""
-
-    def __init__(self, *, instructions: str, runner: LiveInterviewRunner):
+    def __init__(self, *, instructions: str, on_turn_ended=None):
         super().__init__(instructions=instructions)
-        self._runner = runner
+        self._on_turn_ended = on_turn_ended
 
-    @function_tool
-    async def ask_follow_up(self, context: RunContext, question_text: str) -> str:
-        """Record the follow-up you are about to ask about the candidate's finished answer, then ask it
-        in your own words in your reply to the result; that reply is saved as the follow-up. Call it
-        only when you have decided to follow up, never to answer something the candidate asked you.
-        The follow-up must fit the question: for a hypothetical, technical or knowledge question, ask
-        about their approach, a trade-off or a detail of what they said, not about their part or
-        role, unless they described their own past work. If the result says nothing was recorded,
-        there is no follow-up to ask yet.
-
-        Args:
-            question_text: The follow-up question you are about to ask, in a few words.
-        """
-        return await self._runner.tool(AskFollowUp(question_text), context.speech_handle)
-
-    @function_tool
-    async def finish_answer(self, context: RunContext) -> str:
-        """Record that the candidate has finished answering the current question or follow-up, when
-        you are not asking a follow-up or moving on yet. The result says what was recorded."""
-        return await self._runner.tool(FinishAnswer(), context.speech_handle)
-
-    @function_tool
-    async def repeat_question(self, context: RunContext) -> str:
-        """Get the wording of the current question or follow-up when the candidate asks to hear it again."""
-        return await self._runner.tool(RepeatQuestion(), context.speech_handle)
-
-    @function_tool
-    async def next_question(self, context: RunContext) -> str:
-        """Record that you are done with the current question (no more follow-ups), or that the
-        candidate said they want to move on after feedback. The result gives what comes next: the
-        quick-feedback step, the next question, the closing after the last question, or that
-        nothing changed because the candidate has not chosen yet."""
-        return await self._runner.tool(NextQuestion(), context.speech_handle)
-
-    @function_tool
-    async def give_feedback(self, context: RunContext) -> str:
-        """Use when the candidate asks how they did ("How was that?"). This ends the current question:
-        the result gives the quick-feedback format and the choices to offer after it; the words you
-        then speak are saved as the feedback."""
-        return await self._runner.tool(GiveFeedback(), context.speech_handle)
-
-    @function_tool
-    async def offer_menu(self, context: RunContext) -> str:
-        """Use when the candidate is done with the current question or asks what they can do next. The
-        result gives the quick-feedback step or the choices that are open."""
-        return await self._runner.tool(OfferMenu(), context.speech_handle)
-
-    @function_tool
-    async def give_hint(self, context: RunContext) -> str:
-        """Use when the candidate asks for a hint. The result gives the rules for a hint that is not an answer."""
-        return await self._runner.tool(GiveHint(), context.speech_handle)
-
-    @function_tool
-    async def retry_question(self, context: RunContext) -> str:
-        """Record that the candidate said they want to try the whole question again. The result says
-        whether a retry is left and, if so, gives the question to ask again."""
-        return await self._runner.tool(RetryQuestion(), context.speech_handle)
+    async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
+        """LiveKit ended a candidate turn and committed its audio; it would now ask the model for a
+        reply. `StopResponse` is LiveKit's supported way to skip that reply (livekit-agents
+        `voice/agent_activity.py`, `_user_turn_completed_impl`): the controller asks for every reply
+        itself, once the turn decider has judged the turn. The turn's transcript still arrives from
+        the realtime model's input transcription, as a conversation item."""
+        if self._on_turn_ended is not None:
+            self._on_turn_ended()
+        raise StopResponse()
 
 
-async def run_live_interview(ctx, *, rails, read_inputs, make_session, clock=time.monotonic,
-                             tick_seconds: float = 1.0, heartbeat_seconds: float = 30.0,
-                             transcript_wait_seconds: float = TRANSCRIPT_WAIT_SECONDS, tracer=None) -> None:
+async def run_live_interview(ctx, *, rails, read_inputs, make_session, decide_turn=None, clock=time.monotonic,
+                             tick_seconds: float = 1.0, heartbeat_seconds: float = 30.0, tracer=None) -> None:
     """Run one dispatched live interview job.
 
     `rails` is a RailsLiveInterviewClient, `read_inputs(interview_id=, user_id=, connection_id=)`
-    loads LiveInterviewInputs, and `make_session(persona)` builds the AgentSession. `clock`,
-    `tick_seconds` and `heartbeat_seconds` drive the controller's clock and heartbeats (tests pass
-    a fake clock); `transcript_wait_seconds` bounds how long a tool call waits for a late final
-    transcript. `tracer` makes the job's root span (the global tracer by default).
+    loads LiveInterviewInputs, and `make_session(persona)` builds the AgentSession.
+    `decide_turn(context_text)` runs one turn decision (the turn decider agent on `DECIDER_MODEL`,
+    with this candidate's contact details masked, by default). `clock`, `tick_seconds` and
+    `heartbeat_seconds` drive the controller's clock and heartbeats (tests pass a fake clock).
+    `tracer` makes the job's root span (the global tracer by default).
 
     The agent joins the room only after the claim and the input read succeed, so the browser never
     sees an interviewer that cannot start. A refused claim ends the job without joining. Anything
@@ -980,9 +1059,16 @@ async def run_live_interview(ctx, *, rails, read_inputs, make_session, clock=tim
             await ctx.connect()
             step("join_room")
             session = make_session(inputs.setup.interviewer)
+            warm = decide_turn is None
+            if warm:
+                decide_turn = _turn_decider(inputs.contact)
             runner = LiveInterviewRunner(session=session, rails=rails, connection_id=claim.live_connection_id,
                                          room=ctx.room, leave=lambda: ctx.shutdown(reason="live interview finished"),
-                                         clock=clock, transcript_wait_seconds=transcript_wait_seconds)
+                                         decide_turn=decide_turn, clock=clock)
+            if warm:  # in the background, while the room and the session start
+                warming = asyncio.create_task(_warm_turn_decider())
+                runner._tasks.add(warming)
+                warming.add_done_callback(runner._tasks.discard)
             session.on("conversation_item_added", runner.on_conversation_item_added)
             session.on("agent_state_changed", runner.on_agent_state_changed)
             session.on("user_state_changed", runner.on_user_state_changed)
@@ -994,8 +1080,13 @@ async def run_live_interview(ctx, *, rails, read_inputs, make_session, clock=tim
             # Voice only: room text input (LiveKit's `lk.chat` topic, on by default) would reach the
             # model as the candidate's words without passing through a spoken turn.
             room_options = room_io.RoomOptions(close_on_disconnect=False, text_input=False)
-            await session.start(LiveInterviewerAgent(instructions=instructions, runner=runner), room=ctx.room,
-                                record=False, room_options=room_options)
+            await session.start(LiveInterviewerAgent(instructions=instructions,
+                                                     on_turn_ended=runner.on_candidate_turn_ended),
+                                room=ctx.room, record=False, room_options=room_options)
+            try:  # a dropped realtime connection loses replies; the runner asks for them again
+                session.current_agent.realtime_llm_session.on("session_reconnected", runner.on_realtime_reconnected)
+            except Exception as error:  # noqa: BLE001 - lost replies still end with nothing said, or the watchdog acts
+                logger.warning("Live reconnect events unavailable: %s", type(error).__name__)
             step("start_session")
 
             def first_words() -> None:

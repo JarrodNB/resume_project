@@ -317,29 +317,30 @@ For each dispatched job it:
    runs (an agent taking over), it carries on without the job text: the instructions say the job
    details are no longer available instead of failing the start.
 3. builds prose instructions (`live_interviews/instructions.py`, framing in
-   `prompts/live_interviewer_instructions.py`; the controller's turn instructions and tool results
-   are in `prompts/live_interviewer_turns.py`, and `LIVE_INTERVIEWER_PROMPT_VERSION` labels both
-   as one prompt on the session span): practice-interviewer framing that marks coaching
+   `prompts/live_interviewer_instructions.py`; the controller's turn instructions are in
+   `prompts/live_interviewer_turns.py`, and `LIVE_INTERVIEWER_PROMPT_VERSION` labels both
+   as one prompt on the session span): practice-interviewer framing that says the interviewer
+   speaks only the turn it is asked for and never moves the interview itself, marks coaching
    with "Quick feedback:", the persona/difficulty/focus style (`live_style`: the persona sets how
    the interviewer talks, probes and coaches, the difficulty sets the follow-up bar and the bar
    quick feedback judges against, and focus areas steer both) and the role or job, inside
    escaped data sections with contact masked. The prepared questions are deliberately not in
    the instructions: the controller gets them as data sections (`live_question_blocks`, in
-   `Started.questions`) and puts only the question to ask now into that turn's instruction or
-   tool result, so the model can't run ahead to a later question while Rails is still on an
+   `Started.questions`) and puts only the question to ask now into that turn's instruction,
+   so the model can't run ahead to a later question while Rails is still on an
    earlier one. The agent refuses to start if it has fewer questions than the claim's total. These instructions, including
-   the saved job text read here, are deliberately not screened: the live interviewer's only
-   actions are moving, restarting or ending the owner's current interview through
-   Rails-checked callbacks, and it reads nothing beyond these owner-scoped inputs, so injected
-   text can only change what this candidate hears or steer their own current interview. The
-   exception ends if an interview agent gains a tool that reads other records or acts outside
-   the current interview. Contact masking, owner scoping and
+   the saved job text read here, and the candidate's turns the turn decider reads, are
+   deliberately not screened: the live interview's only actions are moving, restarting or ending
+   the owner's current interview through Rails-checked callbacks, and it reads nothing beyond
+   these owner-scoped inputs, so injected text can only change what this candidate hears or
+   steer their own current interview. The exception ends if an interview agent gains a tool that
+   reads other records or acts outside the current interview. Contact masking, owner scoping and
    the input bounds still apply.
 4. starts an `AgentSession` on the OpenAI realtime model `gpt-realtime-2.1-mini` with the
-   persona's fixed voice (maya `marin`, daniel `cedar`, priya `shimmer`), silence turn detection
-   that ends the candidate's turn after the quiet their "Silence length" setting picks
-   (`cd.silence_seconds` in the room contract; the half-second default and semantic detection
-   both cut candidates off mid-sentence), far-field
+   persona's fixed voice (maya `marin`, daniel `cedar`, priya `shimmer`), LiveKit client-side
+   turn-taking that ends the candidate's turn after the quiet their "Silence length" setting picks
+   (`cd.silence_seconds` in the room contract; a half-second default and semantic detection
+   both cut candidates off mid-sentence; see "Turns and talking over the interviewer" below), far-field
    noise reduction, and input transcription with `gpt-transcribe` told the language is English
    (`language="en"`; interviews are English only, and without it noise right after a turn came
    back as a word in another language), with LiveKit recording off (`record=False`) and room text
@@ -350,9 +351,9 @@ For each dispatched job it:
    the streaming `gpt-live-transcribe`: it costs about a quarter as much
    (US$0.0045 instead of US$0.017 a minute), but transcribes each candidate turn only once it
    has ended, so the candidate's caption arrives as one finished line per turn instead of word
-   by word (the interviewer's captions still stream). Both model names
-   are fixed constants (`live_interviews/settings.py`), not settings: Rails bills only these two,
-   plus the earlier `gpt-live-transcribe` so a worker still on older code during a deploy is not
+   by word (the interviewer's captions still stream). These two model names and the turn
+   decider's `gpt-6-luna` are fixed constants (`live_interviews/settings.py`), not settings:
+   Rails bills only these three, plus the earlier `gpt-live-transcribe` so a worker still on older code during a deploy is not
    refused (`Interviews::LiveConversationBill::MODELS`), and refuses a heartbeat naming another model
    with the code `unknown_usage_model`, which both sides log as an error. Tests on each side
    check the same names.
@@ -386,96 +387,226 @@ loops (logged by error type, never content).
 #### Questions, answers and coaching
 
 The pure `LiveInterviewController` (`live_interviews/controller.py`) takes events and returns
-actions. The LiveKit adapter (`live_interviews/agent.py`) turns LiveKit callbacks into events,
-holds a tool call until the candidate's ended turns are transcribed, marks preambles, and
-carries out the actions. Delivery to Rails is a separate LiveKit-free module,
-`live_interviews/reporter.py` (`LiveReporter`: `send(report)`, `flush()`, `heartbeat(...)`,
-`finish(...)`): it keeps reports in order, resends lost reports and heartbeats, tracks the
-heartbeat usage Rails acknowledged and the seconds not yet carried, and hands Rails' receipts
-back as controller events. The adapter runs controller steps one at a time under a lock, but no
-step waits for Rails: reports, heartbeats and the finish join one ordered queue that a single
-background task delivers through the reporter, and receipts and heartbeat replies come back as
-events. So a slow Rails (a call can take about 25 seconds plus one retry) never holds up a tool
-result, a room choice, the clock or a transcript. Leaving waits up to 30 seconds
-(`DELIVERY_WAIT_SECONDS`) for that queue, so the finish still reaches Rails after everything
-reported before it, and End interview's RPC answers once its finish was delivered. An answer
-still waiting for its prompt's receipt is reported when the receipt arrives, even after the
-finish was decided. Events are the
-final transcripts of both sides (`conversation_item_added`), the model's interview tools
-(`ask_follow_up`, `finish_answer`, `repeat_question`, `next_question`, `give_feedback`,
-`offer_menu`, `give_hint`, `retry_question`, plain `@function_tool` methods on the agent), the
-room's `interview.choose` RPC, a clock tick about once a second, Rails' saved-prompt receipts
-and the candidate's End interview. The model converses in its own words: it reacts, answers the
-candidate's own questions ("Can you provide an example?") directly with no tool, and decides when
-to follow up or move on. The tools only record what happened (a finished answer, a follow-up, a
-move, a retry) or fetch what the model does not have (the next question's text, the current question's
-wording to repeat, the quick-feedback format, the choices left, the hint rules). Every tool call gets one tool result, and LiveKit has
-the realtime model speak in reply to it. A result states what was recorded or that nothing
-changed and why (no answer yet, an answer still too short, no choice made, no retry left), plus
-those facts; it never scripts the conversation, and the results that can follow a candidate's
-question (a follow-up, a short answer, the menu) say to answer it. The interviewer calls
-`ask_follow_up` with the follow-up it has decided on before it speaks it, and asks it in its reply
-to the result, which is saved as the follow-up. Speaking it first and recording it after would not
-work with LiveKit: a tool runs while the same response's audio is still playing, and that audio's
-message is added only once it has played (`_realtime_generation_task_impl`), so the controller
-learns the words too late to save them as the prompt, and the reply LiveKit asks for to the tool's
-result would talk over the candidate's answer. A room button has no tool call, so its choice ends with a `generate_reply`
-carrying the same words instead (after interrupting the interviewer), led by which button the
-candidate pressed ("The candidate pressed the "Move on" button."). The model never hears the press,
-so the same words, in square brackets, also join its conversation as the candidate's message just
-before that reply (LiveKit's `user_input`), as a spoken choice would. With only the reply's
-instructions, the conversation still ended with the model's own "try again, or move on?", and it
-asked that again instead of the next question. LiveKit's realtime plugin sends the reply's
-instructions after the session instructions (OpenAI replaces a response's instructions
-otherwise), so the interviewer's framing still applies (livekit-agents `llm/_realtime/openai.py`,
-`RealtimeSession.generate_reply`). LiveKit adds the note only once that reply's speech may start
-(`AgentActivity._realtime_reply_task`), so a reply cut off before it starts adds neither. The
-reply may call no tool (`tool_choice="none"`): the choice is already carried out, and a
-`next_question` for the same press would move on twice. LiveKit announces the note like a final
+actions, and it leads the interview: it decides every step. The LiveKit adapter
+(`live_interviews/agent.py`) turns LiveKit callbacks into events and carries out the actions.
+Delivery to Rails is a separate LiveKit-free module, `live_interviews/reporter.py`
+(`LiveReporter`: `send(report)`, `flush()`, `heartbeat(...)`, `finish(...)`): it keeps reports in
+order, resends lost reports and heartbeats, tracks the heartbeat usage Rails acknowledged and the
+seconds not yet carried, and hands Rails' receipts back as controller events. The adapter runs
+controller steps one at a time under a lock, but no step waits for Rails or for the turn decider:
+reports, heartbeats and the finish join one ordered queue that a single background task delivers
+through the reporter, each decision runs as its own background task, and receipts, heartbeat
+replies and decisions come back as events. So a slow Rails (a call can take about 25 seconds plus
+one retry) or a slow decider never holds up a room choice, the clock or a transcript. Leaving
+waits up to 30 seconds (`DELIVERY_WAIT_SECONDS`) for that queue, so the finish still reaches Rails
+after everything reported before it, and End interview's RPC answers once its finish was
+delivered. An answer still waiting for its prompt's receipt is reported when the receipt arrives,
+even after the finish was decided.
+
+**Turns and talking over the interviewer.** LiveKit takes the candidate's turns on the worker
+(client-side turn-taking, livekit-agents 1.9). OpenAI's server turn detection is off
+(`turn_detection=None` on the realtime model), so OpenAI never ends a turn, replies or cancels the
+interviewer on its own. A Silero voice activity detector hears the candidate speak: it is bundled
+with LiveKit in its native `livekit-local-inference` package (no model download), built once per
+worker process at prewarm (`live_vad`, kept in `proc.userdata`) and runs on the worker's CPU. The
+session uses VAD turn detection (`turn_detection="vad"`), not LiveKit's turn-detector model, so the
+candidate's "Silence length" keeps its meaning: LiveKit ends the turn exactly that long after their
+last speech (`endpointing` `min_delay`, fixed mode; `voice/audio_recognition.py`,
+`_run_eou_detection`), and a new setting reaches the running session through
+`AgentSession.update_options(endpointing_opts=...)`. When the turn ends LiveKit commits its audio
+to the realtime model, which transcribes it (`gpt-transcribe`; the transcript arrives as a
+conversation item, as before), and calls `Agent.on_user_turn_completed`; ours raises
+`StopResponse`, LiveKit's supported way to skip its own reply (`voice/agent_activity.py`,
+`_user_turn_completed_impl`). The controller hears one candidate turn per turn LiveKit takes: the
+candidate is "speaking" from the first sound the VAD hears until LiveKit ends the turn, even across
+shorter pauses, so the turn timing, the transcript wait and the watchdog work as before.
+
+Talking over the interviewer is LiveKit's own handling too (`turn_handling["interruption"]`). Every
+interviewer turn except the closing can be interrupted. Sound from the candidate lasting
+`min_duration` (0.5 s) pauses the interviewer's audio; with no real turn after it (noise, a cough)
+the interviewer resumes where it paused 2 seconds after they go quiet
+(`resume_false_interruption`, `false_interruption_timeout`). Adaptive interruption
+(`mode: "adaptive"`, set explicitly because LiveKit leaves it off by default on a self-hosted
+worker) runs LiveKit's interruption model on the overlapping audio: a listener's "mm-hm" or
+"okay" neither pauses nor stops the interviewer, and LiveKit drops that turn and clears its audio,
+so no transcript comes (the adapter then closes the turn itself with nothing said). A real cut-in
+stops the interviewer: LiveKit commits the candidate's turn, interrupts the speech
+(`interrupt(source="user_turn")`), adds the words heard so far as an interrupted message, and only
+then calls `on_user_turn_completed`, so the controller hears the interviewer's turn as
+interrupted before it hears the candidate. An interruptible reply also waits to start until the
+candidate is quiet. The closing is the goodbye after the interview has ended and the candidate is
+no longer heard, so it is never cut off by them. A room choice, End, or Rails ending the
+connection still cut any turn off at once (`session.interrupt(force=True)`).
+
+Adaptive interruption runs on LiveKit Cloud, signed with `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET` (the
+self-hosted worker connects to LiveKit Cloud in production). It is free for up to 40,000 checks a
+month per LiveKit Cloud project. When it is unavailable (the local LiveKit server, missing keys, or
+that quota used up) LiveKit logs it and falls back to VAD interruption without failing the session
+(`_resolve_interruption_detection`, `_fallback_to_vad_interruption`). With VAD alone any candidate
+turn spoken over the interviewer stops it once the turn ends, even a lone "mm-hm" or a cough heard as
+speech; the controller still ignores a turn that is not speech (`is_candidate_speech`) and gives the
+cut-off prompt or feedback again (bounded by `ASKS_AGAIN`). LiveKit commits everything the
+microphone sent since the last turn, so when the interviewer stops and the candidate is not mid-turn
+the adapter clears the realtime model's input buffer: the quiet (and any echo) from while the
+interviewer spoke is never transcribed, billed or read again as the candidate's audio.
+
+**The interviewer only speaks the turn it is asked for.** The realtime model has no tools and
+never replies on its own (above). Every interviewer turn is a `GenerateReply` the controller returns, with turn instructions
+(`prompts/live_interviewer_turns.py`) saying exactly what that one turn is, `tool_choice="none"`,
+and a **purpose**: `prompt_opening`, `prompt_follow_up`, `feedback`, `closing` or `chatter`
+(answers to the candidate's questions, hints, repeats, nudges, warnings, the choices asked
+again). The adapter remembers each reply's `SpeechHandle` with its purpose, so the turn it speaks
+reaches the controller as `InterviewerTurnFinished(purpose=...)`, once, when that speech ends: the
+model sometimes speaks one reply as two messages (a remark, then the question), so their words are
+joined, and a reply the candidate cut off before it said a word counts as cut off, not lost. LiveKit's agent state
+becoming `speaking` reaches it as `InterviewerTurnStarted(purpose)`. What is saved follows the
+purpose alone: a prompt turn while asking is the prompt, a feedback turn while giving feedback is
+the feedback, and chatter or a turn on no reply of ours is never saved. LiveKit's realtime plugin
+sends a reply's instructions after the session instructions (OpenAI replaces a response's
+instructions otherwise), so the interviewer's framing still applies (livekit-agents
+`llm/_realtime/openai.py`, `RealtimeSession.generate_reply`). The interviewer's own echo can
+still pause it; its transcript then counts like any words. Every instruction that asks something says
+to ask it now, in the same turn, never later. A prompt turn that asks nothing (no "?", no asking
+phrase such as "Tell me about", and few of the expected question's words; `asks_something`), such
+as "Whenever you're ready, I'll bring up a new question.", is not the prompt: nothing is saved and
+it is asked again, like a prompt never spoken. Feedback the candidate really cut off is not restarted: the
+interviewer briefly picks up where it stopped without repeating itself, and the saved feedback is
+the words heard before each cut-off followed by the turn that finished it. The interviewer never
+gives the answer to an interview question, even when asked: answers to the candidate's questions
+only clarify terms or what is wanted, the decider treats a request for the answer ("I don't know,
+can you tell me?") as a hint request, and moving on never discusses the previous question. A prompt or feedback the candidate cut off
+(`interrupted`) is not saved: it is given again once the room is quiet and the candidate's turn is
+decided (at most `ASKS_AGAIN` times; after that the words heard stand). When the candidate cut a
+question off because they had already started answering it, the words heard of the question
+stand as the prompt and their turn is the answer.
+
+**One requested turn at a time.** Each `GenerateReply` has a `request_id`. Before the adapter
+carries out a request it cuts off (forced) any earlier reply of ours still unfinished and drops its
+words, and the controller ignores a turn spoken for any request but the newest: it is not saved,
+not judged and never asks again. A watchdog resend keeps the request's id. When the realtime
+connection drops, LiveKit fails every reply still waiting to be created and discards the one
+being generated, and sends neither again (livekit-agents `llm/_realtime/openai.py`, `_reconnect`).
+The adapter listens for the realtime session's `session_reconnected`, drops the lost reply's words
+and reports `RequestDiscarded` when its speech ends (so does a reply of ours that ends with nothing
+said). The controller asks for that turn once more as if it was never heard, with a short "Sorry,
+let me start that again" and no thanks; lost again, it goes the way of a turn that never started.
+A speech LiveKit plays that we never asked for (OpenAI answering a request LiveKit had already
+failed) is cut off at once. A question is asked again with a brief acknowledgement only when the
+candidate's real words cut it off; after a turn that asked nothing or never started, the
+interviewer asks plainly and is told the candidate has said nothing to thank them for. At INFO the
+adapter and controller log each request's id, purpose and outcome (requested, started, finished,
+interrupted, superseded, discarded, saved, rejected, ignored) and each candidate turn's word count
+and whether it resumed or cut off the interviewer, never any words.
+
+**The turn decider judges what the candidate meant.** After each candidate turn that counts as
+speech, once the candidate is quiet and every ended turn's final transcript is in, the controller
+returns `DecideTurn(decision_id, context_text)`. The adapter runs the turn decider
+(`agents/live_turn_decider_agent.py`, a Pydantic AI agent with no tools on `gpt-6-luna`, minimal
+thinking, one request, no fallback, a 4-second limit, `DECIDE_TIMEOUT_SECONDS`) and hands back
+`TurnDecided(decision_id, decision)`, or no decision when it failed or timed out. Its input
+(`prompts/live_turn_decider.py`) is readable prose: where the interview is (answering, the menu,
+or the candidate spoke over a question or feedback), the current question, each prompt and answer
+so far for that question, the interviewer's last words, the candidate's newest turn(s) and, when
+the watchdog asks again, how long they have been silent; every spoken text is an escaped data
+section and known contact details are masked on the request. It answers one intent
+(`schemas/live_turn_decision.py`): `still_answering`, `answer_done`, `asks_interviewer`,
+`wants_hint`, `wants_repeat`, `wants_feedback`, `wants_skip`, `choose_retry`, `choose_next` or
+`other`, plus an optional follow-up of at most about 25 words with `answer_done`. A decision that
+is no longer current (a newer turn arrived, or the interview moved on, as after a room button) is
+ignored. Spoken interview turns are an approved no-classifier exception to injection screening
+(`services/ai/screening/AGENTS.md`); the decider's input guard only checks that the exact rendered
+prompt is sent and is within the prompt limit. Each decision costs about US$0.00012 (about 1,100
+input and 25 output tokens in the eval) and takes about 1.1 to 1.5 seconds on a warm connection.
+A fresh connection added about 2.5 seconds and timed the first decision out, so the decider's
+OpenAI model is built once per process (`live_turn_decider_model`, in the worker's prewarm, which
+also imports its module) and each job opens its connection in the background with a free request
+for the model's details (`warm_live_turn_decider`; a failure is only logged). The adapter logs each
+decision's time and intent, never any words. The controller then picks the step
+in code from the intent and the interview's state (answer cap, retries left, last question):
+
+| Where | Intent | Step |
+| --- | --- | --- |
+| Answering | `still_answering`, `other` | Say nothing; the silence watchdog notices a real pause |
+| Answering | `answer_done` | Save the answer; ask the decider's follow-up while the cap allows one ("ask this follow-up in your own words"), otherwise give end-of-question feedback and the choices |
+| Answering | `asks_interviewer` | Answer their question in a sentence or two, then let them carry on |
+| Answering | `wants_hint` / `wants_repeat` | A hint that points to an approach, or the question (or latest follow-up) again |
+| Answering | `wants_feedback` | Feedback on the answer so far, then back to the answer |
+| Answering | `wants_skip`, `choose_next` | Feedback and the choices if the question has an answer, otherwise move on |
+| Answering | `choose_retry` | Restart the question (a retry) |
+| Menu | `choose_retry` / `choose_next`, `wants_skip` | Try again, or move on (finish after the last question) |
+| Menu | `wants_feedback` | Sum the feedback up in one sentence, then ask for the choice |
+| Menu | anything else | Answer briefly (a question directly), then ask for the choice again |
+| Over a question | `still_answering`, `answer_done` | The words heard stand as the prompt; the turn is the answer |
+| Over a question or feedback | `asks_interviewer` | Answer it, then ask the question or give the feedback again |
+| Over feedback | a choice | Carry it out; anything else gives the feedback again |
+
+**The candidate can ask the interviewer something at any point**: while answering, at the menu,
+or by cutting into a question or feedback. A question never uses anything up. The phase stays
+the same, the answer is a `chatter` turn (never saved as a prompt or feedback), it never counts
+toward the answer cap, follow-ups or retries, and the question turn is left out of the saved
+answer: a turn judged a question or request is left out when every sentence in it ends with "?"
+(`asks_the_interviewer`), and a turn judged a request for a hint, a repeat, feedback, a skip or a
+choice is left out when it is that short (at most 12 words, `REQUEST_MAX_WORDS`). A turn that
+mixes a question with an answer ("Do you mean at work? At FinSync I...") is kept whole.
+
+**The watchdog keeps a quiet room moving.** The controller records what it is waiting for and a
+deadline, checked on each clock tick (a wait starts at its first tick); past it, it takes a safe
+step and logs `Live watchdog: <reason>` with no words:
+
+| Waiting for | Deadline | Step |
+| --- | --- | --- |
+| A decision | 4 s (`DECISION_WAIT_SECONDS`) | The fallback (also taken at once when the decider fails): at the menu, ask for the choice again; while answering, the candidate goes on (`still_answering`), so feedback never starts over someone who only paused; only a decision asked for by the silence watchdog finishes an answer of 20 or more words (`FALLBACK_DONE_WORDS`) as `answer_done` with no follow-up |
+| A requested interviewer turn to start | 6 s (`TURN_START_WAIT_SECONDS`), paused while another turn plays or the candidate talks | Ask once more; then a prompt is asked again (bounded; with nothing ever spoken the interview finishes as `failed`), feedback leads to where it was going (the menu asks for the choice), a closing finishes |
+| The transcript of an ended candidate turn | 8 s (`TRANSCRIPT_WAIT_SECONDS`) | Decide without it |
+| The candidate, after a mid-answer pause | 7 s of quiet (`SILENCE_SECONDS`) | Decide again, noting the silence (a finished answer is then `answer_done`); 7 s more: the interviewer checks in ("anything to add?"); 7 s more: the answer counts as finished |
+| The closing | 20 s (`CLOSING_WAIT_SECONDS`) | Finish |
+
+So a finished last answer followed by silence always reaches feedback, the menu and then the
+closing (by choice, or the menu's 3-minute idle goodbye).
+
+**Room buttons** go straight to the same steps. A button's reply names the press ("The candidate
+pressed the "Move on" button.") and the same words, in square brackets, join the model's
+conversation as the candidate's message just before that reply (LiveKit's `user_input`), as a
+spoken choice would. With only the reply's instructions, the conversation still ended with the
+model's own "try again, or move on?", and it asked that again instead of the next question.
+LiveKit adds the note only once that reply's speech may start (`AgentActivity._realtime_reply_task`),
+so a reply cut off before it starts adds neither. LiveKit announces the note like a final
 transcript (`conversation_item_added`), so the adapter matches it to its still-running reply and
 never hands it to the controller: it is never an answer or a spoken choice. It is an ordinary
 conversation item, so the next opening forgets it with the rest of the question (Move on, Try
-again); "How was that?" keeps it with the current question. The reply to a candidate turn
-starts only after its final transcript, but a reply asked for at the same time for another reason
-(a time warning, a room button) can still call a tool first, and LiveKit runs tools while a reply
-is generating. So the adapter holds a tool call until every
-candidate turn that has ended (`user_state_changed` from `speaking`) has its final transcript, for
-at most 8 seconds (`TRANSCRIPT_WAIT_SECONDS`; the batch transcription model starts on a turn
-only once it has ended, so a long answer's transcript can take a few seconds); the decision (save, follow up, move on) then sees the answer the candidate
-gave (livekit-agents `voice/agent_activity.py`, `_on_input_audio_transcription_completed` and
-`_realtime_generation_task_impl`). A transcript that arrives later joins the open answer, or is dropped while the next prompt
-is being asked, never saved to it. A failed transcription adds no text at all (the batch model
-sends no partial text that LiveKit could keep), so the tool call goes on after the full wait
-without that turn's words, and that turn gets no reply. The interviewer's instructions say to
-call a tool as soon as it needs one, without a filler line first, and to speak in its reply to the
-result: a spoken filler ("Thanks for laying that out; let me think through a quick follow-up.")
-before each follow-up or move-on doubled the spoken turns. Nothing in code can stop it: OpenAI
-streams a response's audio before a function call in the same response and LiveKit plays it as
-it arrives, and forcing a tool call (`tool_choice="required"`) would also stop the spoken "Mm-hm"
-and answers. So the model may still speak a short preamble ("Sure, let's move
-on.") in the same response as a tool call; LiveKit adds that message only after it has played,
-after the tool ran, and speaks the reply to the tool's result on the same `SpeechHandle` one step
-later. The adapter marks a message recorded on a tool call's speech at the tool call's step as a
-preamble (same LiveKit source, `_realtime_generation_task_impl`), and the controller ignores it, so only the reply counts as the follow-up, feedback or
-closing the result asked for. The browser shows a button until the agent's next attribute update
-arrives, so a click can land after the interview already moved on by voice (the candidate said
-"move on" and clicked Move on). Each button therefore echoes the room state counter
-`cd.state_seq` the room showed. The controller raises it whenever the question or phase it
-publishes changes (never for a clock refresh), so a click from question 1's first menu does not
-apply to its menu after Try again, and "How was that?" pressed for the opening's answer does not
-land on the follow-up's answer: both pass through `asking` in between. It ignores a choice from an
-older room state, or one the current phase does not offer (menu buttons only at `menu`, "How was
-that?" only while `answering`), and the adapter decides this
-before it interrupts anything: a stale click answers `ignored`, is not carried out a second time
-and leaves the interviewer talking. A choice that applies interrupts the speech that is playing
-(`AgentSession.current_speech`) and any response whose tool call is still running (LiveKit's
-background speeches, `AgentActivity.interrupt`). LiveKit adds a cut-off speech's message only
-after the choice has moved the interview on; the adapter drops every message recorded on it, so
-cut-off words never count as the feedback, goodbye or next question the choice asked for. LiveKit
-also lets a tool call that had already started finish after its response was interrupted
-(`voice/generation.py`, `_execute_tools_task`), so a tool call from a response a choice cut off
-does nothing and returns a result saying so. On start it publishes room state and asks the model to greet
-and ask the current question. Each question then runs like this:
+again); "How was that?" keeps it with the current question. The browser shows a button until the
+agent's next attribute update arrives, so a click can land after the interview already moved on
+by voice (the candidate said "move on" and clicked Move on). Each button therefore echoes the
+room state counter `cd.state_seq` the room showed. The controller raises it whenever the question
+or phase it publishes changes (never for a clock refresh), so a click from question 1's first menu
+does not apply to its menu after Try again, and "How was that?" pressed for the opening's answer
+does not land on the follow-up's answer: both pass through `asking` in between. It ignores a
+choice from an older room state, or one the current phase does not offer (menu buttons only at
+`menu`, "How was that?" only while `answering`), and the adapter decides this before it
+interrupts anything: a stale click answers `ignored`, is not carried out a second time and leaves
+the interviewer talking. A choice that applies interrupts the speech that is playing
+(`AgentSession.current_speech`) and every reply still waiting to play (`AgentActivity.interrupt`).
+LiveKit adds a cut-off speech's message only after the choice has moved the interview on; the
+adapter drops every message recorded on it, so cut-off words never count as the feedback, goodbye
+or next question the choice asked for. A decision still on its way is no longer current.
+
+**Hearing the candidate.** A candidate turn transcribed as nothing, or only punctuation, is not
+decided or answered: room noise once taken for a turn got a spoken, paid "Go on. Take your time"
+before the candidate had said anything. Nor is a turn of at most 3
+words that began within 0.6 s of the interviewer finishing speaking (`ECHO_MAX_WORDS`,
+`ECHO_WINDOW_SECONDS`): the transcription makes up short phrases ("Thank you.", "Bye.") from the
+interviewer's echo or room noise right after it stops. The gap runs from LiveKit's interviewer
+state leaving `speaking` to its candidate state becoming `speaking` (set when the worker's VAD
+hears speech; the runner's clock times it). A turn LiveKit drops (a backchannel over the
+interviewer) is heard as a turn with nothing said. A candidate
+who cuts in while the interviewer is speaking has no gap, and only their words count. Either kind
+of turn is deleted from the model's conversation (`_forget_empty_turn`). Before the first question
+the model has no question to ask and would make one up, so the agent holds the candidate's
+microphone back from the model (`session.input.set_audio_enabled(False)`, set before the session
+starts) until the first room state past `asking`: the opening has been asked, or a resumed
+interview is already past it. What the candidate says until then is dropped, and they can't talk
+over the opening. On start it publishes room state and asks the model to greet and ask the current
+question. Each question then runs like this:
 
 1. The first final interviewer turn after a question or accepted follow-up is reported through
    `POST /internal/interviews/live_connections/:id/prompt_asked` (`question_position`, `kind`,
@@ -515,109 +646,37 @@ and ask the current question. Each question then runs like this:
    still heard (feedback and the cap see them) but never reported, so the next follow-up is keyed
    from Rails' count of saved answers.
 2. The candidate's final transcripts for the current prompt are joined and reported through
-   `answer_finished` (`prompt_message_id`, `transcript`) when the interviewer moves on (an
-   accepted follow-up, the next question, `finish_answer` or End interview). Rails accepts at most
-   4,000 characters (`TextLimits::PROSE`), so the controller reports a longer answer cut at a
-   word boundary, keeping its beginning (`ANSWER_LIMIT`; a test on each side pins the number).
-   `RecordLiveAnswerService` saves the prompt's answer (semantic key `live_answer:<prompt id>`)
-   and increments `accepted_answer_count`; a later report for the same prompt replaces the text
-   (only the latest is kept) without counting again. New answers go only to the latest prompt of
-   the current question. The controller also refuses `ask_follow_up` before an answer; at the
-   cap it goes to quick feedback instead (step 3). A spoken answer often arrives in pieces, so
-   the first `ask_follow_up` or `finish_answer` on a short answer (under 20 words for the
-   opening prompt, 6 for a follow-up; `SHORT_ANSWER_WORDS`) is answered with "go on" instead,
-   once per prompt. A pause can't spend a follow-up or end the question, and a short complete
-   answer is held back only once.
-   The candidate's own questions are not tracked: the model answers them in conversation, and
-   nothing in a tool result tells it to do something else instead. A question asked before
-   answering is not part of the answer, though: the first final transcript for a prompt is
-   dropped from the answer when every sentence in it ends with "?" (`asks_the_interviewer`),
-   such as "Can you tell me more about the role?" before the real answer. Rails once saved that
-   question at the start of the candidate's answer. A turn with any statement in it is kept
-   whole, and once the answer has begun every turn joins it, so "I would cache the reads. Can
-   you give an example?" stays an answer. A candidate whose whole first turn is a rhetorical
-   question loses only that turn.
-   Only an interviewer turn we asked for is saved as the prompt being asked: the reply to a turn
-   instruction (`generate_reply`) or to an interview tool's result. OpenAI's server turn detection
-   only ends the candidate's turn (`create_response=False`); the adapter asks for the reply to it
-   itself (`_reply_to_candidate`, a `generate_reply` with no instructions), once the turn's final
-   transcript counts as speech (`controller.is_candidate_speech`). A turn transcribed as nothing,
-   or only punctuation, gets no reply: room noise that OpenAI's voice detection took for a turn
-   once got a spoken, paid "Go on. Take your time" before the candidate had said anything. Nor
-   does a turn of at most 3 words that began within 1.5 s of the interviewer finishing speaking
-   (`ECHO_MAX_WORDS`, `ECHO_WINDOW_SECONDS`): the transcription makes up short phrases ("Thank
-   you.", "Bye.") from the interviewer's echo or room noise right after it stops, and one such
-   phrase once got a reply to an answer nobody gave. The gap runs from LiveKit's interviewer state
-   leaving `speaking` to its candidate state becoming `speaking` (set on OpenAI's speech-started
-   event, which carries no timestamp, so the runner's clock times it). A candidate who cuts in
-   while the interviewer is speaking has no gap, and only their words count. Either kind of turn
-   is also never an answer piece or a menu choice, and is deleted from the model's conversation
-   (`_forget_empty_turn`). The price is latency: the reply starts only once
-   the batch transcription is back, roughly half a second to a couple of seconds after the
-   silence setting ended the turn (a tool call already waited for that transcript, so moving on is
-   barely slower). No reply is asked for while the candidate is speaking again or a later turn's
-   transcript is still coming (that turn gets the reply), or while a reply, tool call or room
-   choice of ours is under way. Waiting words are reconsidered after the busy speech finishes;
-   a tool result or new instructed reply that already uses those words clears the wait, so there
-   is no duplicate reply. A later wordless transcript does not discard earlier waiting words.
-   With `create_response=False` LiveKit
-   treats the model as having no server turn detection and would run its default VAD and turn
-   detector and commit turns and reply itself, so the session has neither (`vad=None`,
-   `turn_detection=None`; livekit-agents `llm/_realtime/openai.py`, `_server_turn_taking_enabled`;
-   `voice/agent_activity.py`, `_resolve_rt_turn_detection_enabled` and `on_end_of_turn`). The
-   candidate's speech still cuts the interviewer off (`interrupt_response=True`, and LiveKit
-   interrupts on OpenAI's `input_speech_started` too); LiveKit logs a warning for that pair, meant
-   for apps with uninterruptible speeches, which this one has none of. A reply to the candidate
-   never saw our instruction, so it is never saved as the prompt. Before the
-   first question the model has no question to ask and makes one up, so the agent holds the candidate's
-   microphone back from the model (`session.input.set_audio_enabled(False)`, set before the
-   session starts) until the first room state past `asking`: the opening has been asked, or a
-   resumed interview is already past it. What the candidate says until then is dropped, and they
-   can't talk over the opening. Later, an unprompted reply, and a question the candidate cut off
-   (`interrupted`), is not saved. Once the room is quiet the interviewer acknowledges them and
-   asks the question or follow-up again (at most `ASKS_AGAIN` times).
-3. When a question with at least one answer is done (`next_question`, `offer_menu` or the
-   model's own `give_feedback`, or no follow-up is left at the cap), the controller does not
-   advance. It runs the coaching loop:
-   - **Quick feedback.** The tool result asks the interviewer to step out of role with "Quick
+   `answer_finished` (`prompt_message_id`, `transcript`) when the answer is done (the decider's
+   `answer_done`, a follow-up, feedback, a move, a retry's start over, a wrap-up or End
+   interview). Rails accepts at most 4,000 characters (`TextLimits::PROSE`), so the controller
+   reports a longer answer cut at a word boundary, keeping its beginning (`ANSWER_LIMIT`; a test
+   on each side pins the number). `RecordLiveAnswerService` saves the prompt's answer (semantic
+   key `live_answer:<prompt id>`) and increments `accepted_answer_count`; a later report for the
+   same prompt replaces the text (only the latest is kept) without counting again. New answers go
+   only to the latest prompt of the current question. A pause can't spend a follow-up or end the
+   question, because the decider tells a pause (`still_answering`) from a finished answer.
+   Questions and short requests to the interviewer are left out of the answer (above).
+3. When a question with at least one answer is done (the decider's `answer_done` with no
+   follow-up left or none given, a skip, or the cap reached), the controller does not advance. It
+   runs the coaching loop:
+   - **Quick feedback.** A `feedback` turn asks the interviewer to step out of role with "Quick
      feedback:", give one strength and one fix in about 20 seconds and then, in the same turn,
      ask in one short sentence whether the candidate wants to try the question again or move on.
-     The next final interviewer turn is that feedback: its spoken words (including that closing
-     question) (cut to 1,500 characters, the
+     Its spoken words (including that closing question, cut to 1,500 characters, the
      controller's `FEEDBACK_LIMIT`; a test on each side pins it to `InterviewSessionQuestion::LIVE_FEEDBACK_LIMIT`)
      are reported through `feedback_given` (`question_position`, `text`).
      `RecordLiveFeedbackService` saves them on the current question's nullable `live_feedback`
      (check constraint 1–1,500 characters); later feedback replaces it and a repeat of the same
-     words changes nothing. Saving what was spoken, rather than a text the model passes to a
-     tool, keeps the review true to what the candidate heard.
-   - **Feedback in the model's own reply.** The persona tells the model to give feedback only in
-     reply to a tool result, but its reply to a candidate turn carries no instruction of ours
-     and has given the feedback anyway, without offering the choices. The question then stayed
-     in `answering`: the candidate's "Okay." joined the answer, and the model's later
-     `give_feedback` gave the same feedback again. So an unprompted interviewer turn while the
-     candidate is answering, with an answer heard, that says "Quick feedback:" (the phrase every
-     feedback instruction requires, matched with its colon; `own_feedback_start`) counts as the
-     end-of-question feedback: the controller saves the answer, reports the turn from "Quick
-     feedback:" on through `feedback_given`, goes to the menu and asks for one short turn that
-     only offers the choices (`OWN_FEEDBACK_CHOICES`; none while the candidate is speaking, as
-     the room shows the buttons). At that menu a `give_feedback` call gives no second feedback
-     (`FEEDBACK_ALREADY_GIVEN`) until the question is retried or left. Plain reactions ("Nice,
-     let me think about that") never end a question.
+     words changes nothing. Saving what was spoken keeps the review true to what the candidate
+     heard. Feedback is given only when the controller asks for it, so it is given once.
    - **The menu.** Once the feedback turn is heard the controller goes straight to the menu with
      the two choices left, Try again or Move on (after the last question, Try again or Finish
      interview: the texts name the second choice through `with_choices`), and publishes
-     `cd.menu_offered` `true`. The menu takes no turn of its own: the feedback already asked, so
-     there is no extra model reply, and no menu prompt to race with the candidate's answer.
-     Hearing the question again or getting a hint is no use once the question's feedback is
-     given, so neither is offered there. From the menu it never moves on without a choice: the
-     room buttons send the RPC options `retry` and `next`, which map to the same controller
-     events, and by voice the model calls `retry_question` or `next_question`. The model's calls
-     count only if the candidate has said something since the choices were offered (in the
-     feedback turn, or again after `offer_menu` or a welcome-back); otherwise the
-     result says the candidate has not chosen yet and to wait. (The model has called
-     `next_question` straight after its own feedback.) What the candidate says during feedback
-     or at the menu is never added to the answer. Other tools (follow-ups, `finish_answer`,
-     `repeat_question`, `give_hint`) are refused with "only two choices… wait for their choice".
+     `cd.menu_offered` `true`. The menu takes no turn of its own: the feedback already asked.
+     From the menu it never moves on without a choice: the room buttons send the RPC options
+     `retry` and `next`, and by voice the decider's `choose_retry` or `choose_next`. Anything
+     else said there is answered briefly and the choice asked for again; nothing said during
+     feedback or at the menu is added to the answer.
    - **Hints** are offered only while answering: one points to an approach (a structure, the kind
      of example), never a finished answer or wording to recite. They save nothing.
    - **Try again** restarts the whole question: the controller drops unsaved words, reports
@@ -631,17 +690,16 @@ and ask the current question. Each question then runs like this:
      retried request never clears the new attempt; a third retry or a skipped number is
      refused, and the controller also refuses a third and has the interviewer say so and
      re-offer the other choices.
-   - **"How was that?"** The room's `feedback` button while answering saves the answer so far,
-     gives quick feedback on it (saved the same way) and returns to the answer. The model's own
-     `give_feedback` while answering is the question's end-of-question feedback above, because
-     the model uses it to wrap a question up. From the menu either gives feedback again, ending
-     with the choices again, except after feedback the model gave in its own reply (above).
+   - **"How was that?"** The room's `feedback` button while answering (or the candidate asking
+     how they are doing) saves the answer so far, gives quick feedback on it (saved the same way)
+     and returns to the answer.
    - **Clock.** The adapter sends `Tick(now)` (monotonic seconds) about once a second. Once per
      prompt, after about three minutes of answering, the interviewer politely cuts in to ask
      the candidate to wrap up. A menu that waits three minutes without any choice has the
-     interviewer say a short goodbye through its own speech handle and then finishes with reason
-     `idle` once that goodbye is heard as a turn or has played. Every choice at the menu
-     restarts that wait, though a `next_question` or `retry_question` refused for want of a choice does not (the 45-minute connection cap below still bounds it). The model is told not to time the candidate itself.
+     interviewer say a short goodbye (a `closing` turn) and then finishes with reason `idle` once
+     that goodbye is heard as a turn or has played. Anything the candidate says at the menu
+     restarts that wait (the 45-minute connection cap below still bounds it). The model is told
+     not to time the candidate itself.
    A question with no answer at all moves on directly, as before.
 4. Move on (`next`) from the menu reports `question_advanced` (`question_position`). `AdvanceLiveQuestionService`
    uses `Interviews::QuestionProgression`, shared with `AcceptTurnService` and
@@ -652,8 +710,8 @@ and ask the current question. Each question then runs like this:
 5. After the last question the model says one short thank-you and goodbye and nothing else (no
    feedback, summary or advice, which would only add speech and cost); once that turn is spoken
    the agent finishes. From the first `closing` (or `ended`) room state the agent stops passing
-   the candidate's microphone to the model, so a "thanks, bye" back gets no further reply. The closing may never come back as a finished turn (it was spoken only as a
-   preamble, or cut off with nothing forwarded), so any closing (this one, the idle goodbye or a
+   the candidate's microphone to the model, so a "thanks, bye" back gets no further reply. The
+   closing may never come back as a finished turn (cut off with nothing forwarded), so any closing (this one, the idle goodbye or a
    wrap-up) also finishes 20 seconds after its first clock tick (`CLOSING_WAIT_SECONDS`). The
    agent calls `finish` (`reason`: `completed`, `ended_by_candidate`, `idle`, `time_limit`, `allowance`,
    `disconnected` or `failed`) and leaves. `idle` was added to the connection's end-reason check constraint; it follows the
@@ -675,7 +733,7 @@ browser as the agent participant's attributes
 `feedback`, `menu`, `closing`, `ended`), `cd.state_seq` (the room state counter a button echoes)
 and `cd.menu_offered` (`true` only in `menu`). LiveKit's `set_attributes` waits for its reply
 with no timeout, so one background task publishes these, never under the controller's lock: it
-sends one state at a time, always the newest waiting, so a slow LiveKit holds up no tool, choice,
+sends one state at a time, always the newest waiting, so a slow LiveKit holds up no decision, choice,
 tick or heartbeat, and the room never sees an older state after a newer one. The claim
 response also carries `answer_cap`. The GraphQL question type exposes `liveFeedback` (null for
 turn-based questions), and seven-day expiry clears it with the rest of the dialogue.
@@ -687,15 +745,15 @@ reply costs more than the one before: a real 10.5-minute interview used about 27
 tokens. The model needs only the current question, so it remembers only that. Once a new
 question's opening (or a retried question's) has been asked, the controller returns
 `ForgetEarlierTurns` with that opening's conversation item, and the adapter deletes every item
-before it: earlier questions' turns and tool calls, or the attempt a retry restarted. Within a
+before it: earlier questions' turns, or the attempt a retry restarted. Within a
 question nothing is dropped, so follow-ups, hints, feedback and the menu still see its answers.
 Rails keeps every saved turn, and session feedback reads Rails' transcripts, not the model's
 memory. A candidate turn transcribed as no words (room noise) is deleted the same way, at the
 next quiet moment, so its audio is not re-read on every later reply.
 
 The adapter waits until the interviewer is quiet (no reply being thought of or spoken, no
-speech or tool call still running, at most 60 seconds, `FORGET_WAIT_SECONDS`), because LiveKit
-changes the conversation itself only inside a speech (adding a tool's output, removing words an
+speech still running, at most 60 seconds, `FORGET_WAIT_SECONDS`), because LiveKit
+changes the conversation itself only inside a speech (removing words an
 interruption cut off). It then hands `Agent.update_chat_ctx` the realtime session's own copy of
 OpenAI's conversation (`RealtimeSession.chat_ctx`) minus the earlier items. Since every item it
 keeps is the server's own, LiveKit's sync only sends `conversation.item.delete` for the dropped
@@ -729,7 +787,7 @@ dispatches the agent by name; `JoinLiveService` and the agent's settings are pin
 | `cd.seconds_left` | agent attribute → browser | counted seconds left, integer as a string |
 | `cd.time_warning` | agent attribute → browser | `true` / `false` |
 | `cd.answer_heard` | agent attribute → browser | `true` once the candidate has said something for the current prompt; the room offers "How was that?" only then |
-| `cd.silence_seconds` | browser attribute → agent | the candidate's "Silence length" answer setting: `1.5`, `2.5` or `4` seconds of quiet end their turn (OpenAI server VAD `silence_duration_ms`). Published on connect and on every change; the agent applies it to the open realtime session and ignores other values. Normal (2.5) until it arrives |
+| `cd.silence_seconds` | browser attribute → agent | the candidate's "Silence length" answer setting: `1.5`, `2.5` or `4` seconds of quiet end their turn (LiveKit endpointing `min_delay`). Published on connect and on every change; the agent applies it to the running session and ignores other values. Normal (2.5) until it arrives |
 | RPC `interview.choose` | browser → agent | `{"option", "state_seq"}` for a button: `retry`, `next` (shown in `menu`) or `feedback` ("How was that?", shown in `answering`), with the `cd.state_seq` (an integer) the room showed. Answers `accepted`, or `ignored` when the room state has changed since. `{"option": "end"}` answers `ended`. Anything else is an RPC error |
 
 #### Ending the interview
@@ -876,10 +934,11 @@ next quiet moment at the menu. The nudge is only said while answering and a repe
 menu, where nothing is saved; a welcome-back in those saved phases is itself the turn (it asks
 the question or gives the feedback), so it is saved as intended. When the session clock reaches
 zero, or a heartbeat answer says `wrap_up`, it wraps up:
-tools are refused ("time is up"), menu buttons are ignored, and once neither side is speaking
+nothing new is decided, menu buttons are ignored, and once neither side is speaking and the
+candidate's last transcript is in (its words join the answer)
 (the adapter reports LiveKit's `agent_state_changed`, where `thinking` and `speaking` count as
 busy, and `user_state_changed`) it saves the pending answer, publishes `closing` and asks for a
-short closing through its own speech handle. When that closing has played (or was cut off) the
+short closing (a `closing` turn). When that closing has played (or was cut off) the
 agent finishes with `time_limit`. So the current sentence always finishes first.
 
 **Heartbeat.** About every 30 seconds the agent posts
@@ -949,7 +1008,11 @@ tool names, LiveKit and our IDs, states, error types; `LIVEKIT_SAFE_ATTRIBUTES` 
 `LIVEKIT_SAFE_PREFIXES`) on the span and its events, so a content key a LiveKit upgrade adds is
 dropped by default. Our own spans keep the blocklist behaviour above. The interview ID key avoids
 the word `session`, because Logfire's default scrubbing masks values whose key mentions it. At shutdown the root records the session's known provider cost
-(`provider_cost_microdollars`, and `operation.cost` in US dollars) and the worker flushes.
+(`provider_cost_microdollars`, and `operation.cost` in US dollars: the realtime model and
+transcription) and the worker flushes. Each turn decision is a Pydantic AI agent span under the
+session span, labelled with `LIVE_TURN_DECIDER_PROMPT_VERSION`; it carries its own model cost
+(so the root leaves it out, rather than count it twice) and no content (`include_content=False`
+on the decider agent).
 
 ### Begin and active-turn interfaces
 

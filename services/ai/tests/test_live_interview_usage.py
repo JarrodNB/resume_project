@@ -1,6 +1,7 @@
 """Turn LiveKit's running live-session usage into priced heartbeat deltas (no LiveKit session)."""
 
 from livekit.agents.metrics import LLMModelUsage, STTModelUsage
+from pydantic_ai.usage import RunUsage
 
 from live_interviews.usage import LiveUsageTotals, heartbeat_usage
 
@@ -55,3 +56,38 @@ def test_totals_add_up_and_a_cost_is_reported_for_the_trace():
     usage = totals(realtime(input_tokens=1_000, input_audio_tokens=1_000))
     assert usage.cost_microdollars() == 10_000
     assert LiveUsageTotals().cost_microdollars() == 0
+
+
+def test_the_turn_deciders_runs_are_a_third_priced_entry():
+    from pydantic_ai.usage import RunUsage
+
+    from live_interviews.usage import LiveDeciderUsage
+
+    decider = LiveDeciderUsage("gpt-6-luna")
+    decider.add(RunUsage(input_tokens=2_000, cache_read_tokens=1_000, output_tokens=60))
+    usage = LiveUsageTotals.from_model_usage([], realtime_model=REALTIME, transcription_model=TRANSCRIBE, decider=decider)
+    # 1,000 uncached x $0.10 + 1,000 cached x $0.01 + 60 out x $0.50, per million tokens
+    assert heartbeat_usage(usage, LiveUsageTotals()) == [
+        {"model": "gpt-6-luna", "input_tokens": 2_000, "cached_input_tokens": 1_000, "output_tokens": 60,
+         "cost_microdollars": 140}]
+    assert usage.cost_microdollars() == 0  # the decider's own spans already carry its cost in the trace
+    later = LiveUsageTotals.from_model_usage([], realtime_model=REALTIME, transcription_model=TRANSCRIBE,
+                                             decider=decider)
+    assert heartbeat_usage(later, usage) == []
+
+
+def test_a_failed_decider_run_is_priced_as_a_costly_run_never_free_or_unknown():
+    """An unknown decider cost made Rails count the whole session at its per-second rate, so one
+    timed-out decision (a fraction of a cent) used most of the day's live limit."""
+    from live_interviews.usage import LiveDeciderUsage
+
+    decider = LiveDeciderUsage("gpt-6-luna")
+    decider.add_failed()  # 8,000 input tokens at US$0.10/M and 400 output at US$0.50/M
+    usage = LiveUsageTotals.from_model_usage([], realtime_model=REALTIME, transcription_model=TRANSCRIBE, decider=decider)
+    assert heartbeat_usage(usage, LiveUsageTotals()) == [
+        {"model": "gpt-6-luna", "input_tokens": 0, "cached_input_tokens": 0, "output_tokens": 0,
+         "cost_microdollars": 1_000}]
+    decider.add(RunUsage(input_tokens=20_000, output_tokens=400))  # a pricier run than the floor
+    decider.add_failed()
+    assert decider.cost_microdollars == 1_000 + 2_200 + 2_200
+    assert decider.unpriced_runs == 0

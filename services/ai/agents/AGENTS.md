@@ -96,6 +96,16 @@ instructions from `prompts/`.
   the configured prompt-injection screening fallback remains. Offline eval fixture checks are in
   `evals/run_spoken_interviewer_evals.py`; paid quality checks are deferred.
 
+- `live_turn_decider_agent.py` — after each live-interview candidate turn, judges what they meant
+  (`LiveTurnDecision`: still answering, done, asking the interviewer, a hint, repeat, feedback,
+  skip or menu choice, plus an optional short follow-up). A fresh single-run agent with no tools:
+  `gpt-6-luna`, minimal thinking, one request, no fallback, a 4-second limit; the live controller
+  falls back to a safe step on any failure. Its input guard checks only the exact rendered prompt
+  and size (spoken turns are the approved no-classifier exception); contact masking hooks as in
+  the spoken interviewer; traces keep usage and cost but no content (`include_content=False`).
+  Usage is added up by the live adapter and billed in heartbeats. Evals:
+  `evals/run_live_turn_decider_evals.py`.
+
 - `library_review_agent.py` — section-scoped red/yellow/green assessments with short reasons and up to three
   distinct focused questions per detail about missing evidence;
   validates complete short-label coverage. It does not rewrite text or rate employability.

@@ -97,11 +97,13 @@ Jev, local Llama, or a configurable LLM. Screening owns recovery and returns a s
 
 - Interview dialogue and the live interviewer's instructions are deliberately not screened
   (a product decision). The interview agents' only actions are moving, restarting or ending
-  the owner's current interview through Rails-checked callbacks (the live interviewer's
-  tools; the feedback agent has none), and they read nothing beyond the owner-scoped inputs
+  the owner's current interview through Rails-checked callbacks (the live controller's steps,
+  chosen from the live turn decider's judgement of each candidate turn; the live interviewer
+  and the feedback agent have no tools), and they read nothing beyond the owner-scoped inputs
   dispatched for that interview. So injected text can only change what the same user hears
   or reads, or steer that user's own current interview, which Rails still checks. This
-  covers live speech (saved as it is spoken), session feedback over turn-based or live
+  covers live speech (saved as it is spoken), the live turn decider's input (the current
+  question and this question's spoken turns), session feedback over turn-based or live
   answers, and the saved job or role text the live agent reads into its instructions at
   start. Contact masking, context bounds and owner scoping still apply. Do not flag these
   paths for missing screening. The exception ends if an interview agent gains a tool that

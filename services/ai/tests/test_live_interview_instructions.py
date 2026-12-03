@@ -65,22 +65,21 @@ def test_masks_known_contact_and_escapes_supplied_text():
     assert "&lt;/question&gt;" in text
 
 
-def test_explains_when_to_use_each_interview_tool_in_prose():
-    text = build_live_instructions(inputs())
-    for tool in ("ask_follow_up", "finish_answer", "repeat_question", "next_question"):
-        assert tool in text
-    assert "never\ninvent new core questions" in text.lower()
-
-
-def test_describes_the_coaching_loop_in_prose():
+def test_the_interviewer_has_no_tools_and_speaks_only_the_turn_it_is_given():
+    """The controller decides every step; the interviewer never moves the interview itself."""
     text = build_live_instructions(inputs())
     lower = " ".join(text.split()).lower()
-    for tool in ("give_feedback", "offer_menu", "give_hint", "retry_question"):
-        assert tool in text
-    assert "one strength and one fix" in lower
-    assert "try the question again or move on (after the last question, finish the interview instead); those are the only two choices" in lower
-    assert "never move on from the choices" in lower
-    assert "never a finished answer" in lower
+    for tool in ("ask_follow_up", "finish_answer", "repeat_question", "next_question", "give_feedback", "offer_menu",
+                 "give_hint", "retry_question", "tool"):
+        assert tool not in lower
+    assert "you only ever speak when the interview system asks you to" in lower
+    assert "never add another step of your own" in lower
+    assert "never give feedback or coaching unless the turn asks for it" in lower
+
+
+def test_describes_coaching_in_prose():
+    lower = " ".join(build_live_instructions(inputs()).split()).lower()
+    assert "one specific strength and one specific fix" in lower
     assert "do not time the candidate yourself" in lower
 
 
@@ -103,13 +102,18 @@ def test_each_persona_talks_probes_and_coaches_differently():
 
 def test_tells_the_interviewer_to_answer_the_candidates_own_questions():
     lower = " ".join(build_live_instructions(inputs()).split()).lower()
-    assert "when the candidate asks you something" in lower
+    assert "answer something the candidate asked" in lower
+    assert "never give the answer to an interview question" in lower
+    assert "clarify terms or what you are looking for, or give a small hint" in lower
     assert "never ignore their question or turn it back on them" in lower
 
 
 def test_follow_ups_fit_the_kind_of_question():
-    """A follow-up about "your part" made no sense after a hypothetical design question."""
-    lower = " ".join(build_live_instructions(inputs()).split()).lower()
+    """A follow-up about "your part" made no sense after a hypothetical design question. The turn
+    decider chooses follow-ups now, so its instructions carry the rule."""
+    from prompts.live_turn_decider import LIVE_TURN_DECIDER_INSTRUCTIONS
+
+    lower = " ".join(LIVE_TURN_DECIDER_INSTRUCTIONS.split()).lower()
     assert "for a hypothetical, technical or knowledge question, ask about their approach" in lower
     assert "unless they described their own past work" in lower
 
@@ -117,13 +121,3 @@ def test_follow_ups_fit_the_kind_of_question():
 def test_the_first_greeting_never_thanks_the_candidate_for_something_they_did_not_say():
     first = opening_instructions(0, "<question>\nHow would you design it?\n</question>")
     assert "have not said anything yet" in first and "do not thank them" in first
-
-
-def test_the_interviewer_converses_itself_and_its_tools_only_record_or_fetch():
-    """Telling the model to call ask_follow_up first, and to say only what a result said, made it ask
-    a follow-up instead of answering "Can you provide an example?"."""
-    lower = " ".join(build_live_instructions(inputs()).split()).lower()
-    assert "answering needs no tool" in lower and "never let a tool call take the place of that answer" in lower
-    assert "your tools record what happens" in lower and "they do not decide what you say" in lower
-    assert "call ask_follow_up first" not in lower and "the tool result tells you what to say" not in lower
-    assert "each tool result tells you what to say" not in lower

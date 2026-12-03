@@ -1,24 +1,38 @@
-"""Turn instructions and tool results for the live (real-time voice) practice interviewer.
+"""Turn instructions for the live (real-time voice) practice interviewer.
 
 Input: the live interview controller (live_interviews/controller.py) picks one of these for each
 step and fills in the zero-based question position where a builder takes one. Output: the words
-the realtime model is told to follow, either as a `generate_reply` turn instruction or as the
-result of one of its interview tools (ask_follow_up, finish_answer, repeat_question,
-next_question, give_feedback, offer_menu, give_hint, retry_question). Tool results state what was
-recorded or what changed, plus facts the model lacks (the next question, the coaching format, the
-choices left); they never script its conversation, so it still answers what the candidate asks. Questions are numbered from
-1 for the model. The session instructions hold no questions: a builder that asks one is given
-that question's escaped data section (`live_question_blocks` in live_interviews/instructions.py).
+the realtime model is told to follow as a `generate_reply` turn instruction. The interviewer has no
+tools: every turn it speaks is one the controller asked for, and each instruction says exactly what
+that one turn is (ask this question, answer the candidate's question, give quick feedback, say
+goodbye). Questions are numbered from 1 for the model. The session instructions hold no questions:
+a builder that asks one is given that question's escaped data section (`live_question_blocks` in
+live_interviews/instructions.py).
 
 These texts and the framing in prompts/live_interviewer_instructions.py are one prompt, labelled
 by LIVE_INTERVIEWER_PROMPT_VERSION there: bump it when either file changes what the model is told.
 """
 
+from html import escape
+
+# Every turn that asks something must ask it in that same turn. The model once answered "move on"
+# with "Whenever you're ready, I'll bring up a new question." and then waited, so the interview
+# stalled; the controller also refuses a prompt turn with no question mark in it.
+ASK_NOW = ("Ask it now, in this same turn, as a spoken question that ends with a question mark. Never say you will "
+           "ask it later, that a question is coming, or that you will wait until they are ready.")
+
 
 def ask_question_instructions(question_position: int, question: str) -> str:
     """The end of an instruction to ask one prepared question ("...then ask question 2: ...")."""
     return (f"question {question_position + 1}, which is:\n{question}\nKeep its meaning and ask it as one clear "
-            "question in your own natural spoken words. Then stop and let the candidate answer.")
+            f"question in your own natural spoken words. {ASK_NOW} Then stop and let the candidate answer.")
+
+
+def next_question_instructions(question_position: int, question: str) -> str:
+    """The candidate chose to move on: acknowledge briefly and ask the next question in the same turn."""
+    return ("The candidate chose to move on. In this same turn, acknowledge that in at most a few words, then ask "
+            + ask_question_instructions(question_position, question)
+            + " Do not answer, explain or discuss the previous question.")
 
 
 def resume_instructions(question_position: int, question: str) -> str:
@@ -27,14 +41,28 @@ def resume_instructions(question_position: int, question: str) -> str:
             + ask_question_instructions(question_position, question))
 
 
-def ask_again_instructions(kind: str, question_position: int, question: str) -> str:
-    """Ask the current prompt after the candidate cut it off, or after a reply the model made on
-    its own instead of asking it."""
+# Why a prompt is asked again decides how it starts. Only words the candidate really said are
+# acknowledged; after a dropped connection or a turn that asked nothing, thanking them for
+# "sharing" something they never said confused a real candidate.
+ASK_AGAIN_LEAD = {
+    "candidate": "Acknowledge what the candidate just said in a few words, then ",
+    "plain": ("The candidate has not said anything to acknowledge, so do not thank them or refer to anything they "
+              "said. "),
+    "system": ("Your last turn did not come through because of a connection problem. Start with a very short "
+               "lead-in such as \"Sorry, let me start that again.\" Do not thank the candidate or refer to anything "
+               "they said. Then "),
+}
+
+
+def ask_again_instructions(kind: str, question_position: int, question: str, *, reason: str = "candidate") -> str:
+    """Ask the current prompt again. `reason` is "candidate" (they cut it off with real words),
+    "plain" (it asked nothing, or never started) or "system" (the connection lost it)."""
+    lead = ASK_AGAIN_LEAD[reason]
+    ask = "ask" if lead.endswith(("then ", "Then ")) else "Ask"
     if kind == "follow_up":
-        return ("Acknowledge what the candidate just said in a few words, then ask your follow-up question now in "
-                "one short, natural spoken question. Then stop and let the candidate answer.")
-    return ("Acknowledge what the candidate just said in a few words, then ask "
-            + ask_question_instructions(question_position, question))
+        return (f"{lead}{ask} your follow-up question now in one short, natural spoken question. {ASK_NOW} Then stop "
+                "and let the candidate answer.")
+    return f"{lead}{ask} " + ask_question_instructions(question_position, question)
 
 
 def opening_instructions(question_position: int, question: str) -> str:
@@ -46,17 +74,37 @@ def opening_instructions(question_position: int, question: str) -> str:
     return greeting + ask_question_instructions(question_position, question)
 
 
-NOT_STARTED = "The interview has not started yet, so nothing was recorded."
-ENDED = "The interview has ended, so nothing was recorded. Do not ask anything else."
-NOT_ANSWERED = "Nothing was recorded: the candidate has not answered the current question yet."
-ANSWER_SAVED = ("The answer is saved; nothing else changed. A follow-up (ask_follow_up) is still possible, and "
-                "next_question moves on when you are done with this question.")
-# ask_follow_up is called before the follow-up is spoken: its reply is the follow-up Rails saves.
-ASK_FOLLOW_UP = ("Recorded as your next follow-up. Ask it in your reply, in your own words (if the candidate has "
-                 "just asked you something, answer that first).")
-LAST_FOLLOW_UP = " It is the last follow-up this question allows."
-REPEAT_FOLLOW_UP = ("Nothing changed. The current prompt is the follow-up you asked most recently; say it again with "
-                    "the same meaning.")
+def ask_follow_up_instructions(follow_up: str) -> str:
+    """Ask the follow-up the turn decider chose, in the interviewer's own words. The follow-up was
+    written by a model from the candidate's speech, so it is passed as data."""
+    return ("Ask this follow-up about the candidate's answer now, in your own words, as one short, natural spoken "
+            f"question:\n<follow_up>\n{escape(follow_up, quote=False)}\n</follow_up>\nKeep its meaning. {ASK_NOW} Do not give "
+            "feedback or ask anything else. Then stop and let the candidate answer.")
+
+
+def repeat_question_instructions(question_position: int, question: str) -> str:
+    """The candidate asked to hear the prepared question again."""
+    return "The candidate asked to hear the question again. Repeat " + ask_question_instructions(question_position,
+                                                                                                 question)
+
+
+REPEAT_FOLLOW_UP = ("The candidate asked to hear the question again. Say your most recent follow-up question again "
+                    "with the same meaning, in one short sentence, and let them answer.")
+# The candidate can ask the interviewer something at any point. The answer is never saved and never
+# moves the interview; the controller then carries on where it was.
+# Practice is wasted if the interviewer answers its own question, so an answer to the candidate's
+# question only clarifies terms or what is wanted; asking for the answer itself gets a hint instead.
+NO_ANSWER_GIVEN = ("Never give the answer to the interview question, a model answer or the steps of one: only clarify "
+                   "terms or what you are looking for, or give a small hint.")
+ANSWER_QUESTION = ("The candidate asked you something. Answer their question directly in a sentence or two, then let "
+                   "them carry on with their answer. " + NO_ANSWER_GIVEN + " Do not ask anything new.")
+# While a prompt or feedback was being spoken: the prompt or feedback is given again in the next turn.
+ANSWER_QUESTION_FIRST = ("The candidate asked you something. Answer their question directly in a sentence or two. "
+                         + NO_ANSWER_GIVEN + " Say nothing else in this turn: do not ask the interview question or "
+                         "give feedback yet.")
+ANSWER_QUESTION_AT_MENU = ("The candidate asked you something. Answer their question directly in a sentence or two "
+                           "(about this question, you may now explain what a strong answer would include), then ask in one short sentence whether they want to try the question again or {move_on}. "
+                           "Do not ask the next question.")
 # End-of-question feedback offers the choices in the same turn; the controller then waits at the
 # menu without another turn.
 CHOICE_AFTER_FEEDBACK = ("Then, in the same turn, ask in one short sentence whether they want to try the question "
@@ -67,41 +115,36 @@ FEEDBACK_AT_END = ("This question is done. Step out of the interviewer role now:
 FEEDBACK_SO_FAR = ("Step out of the interviewer role now: start with \"Quick feedback:\" and, in about 20 seconds, "
                    "give one specific strength and one specific fix for the candidate's answer so far. Then invite "
                    "them to carry on with their answer. Do not ask anything new.")
+# The candidate cut the feedback off with something real: pick up where it stopped, never restart.
+FEEDBACK_CONTINUE = ("Your quick feedback was cut off. Briefly pick up where you left off and finish it, without "
+                     "repeating what you already said or starting over.")
 FEEDBACK_AGAIN = ("Start with \"Quick feedback:\" and, in about 20 seconds, give the candidate one specific strength "
                   "and one specific fix for their answers to this question. " + CHOICE_AFTER_FEEDBACK)
-NOTHING_TO_COACH = "The candidate has not answered yet, so there is nothing to give feedback on. Let them answer."
+FEEDBACK_CONTINUE_AT_END = FEEDBACK_CONTINUE + " " + CHOICE_AFTER_FEEDBACK
+FEEDBACK_CONTINUE_SO_FAR = FEEDBACK_CONTINUE + " Then invite them to carry on with their answer. Do not ask anything new."
+FEEDBACK_REPEAT = ("The candidate asked about your quick feedback. Sum it up again in one sentence without adding new "
+                   "points, then ask in one short sentence whether they want to try the question again or {move_on}.")
+NOTHING_TO_COACH = ("The candidate asked for feedback but has not answered yet. Say in one short sentence that you can "
+                    "give feedback once they have answered, and let them answer.")
 NO_FEEDBACK_AFTER_RECONNECT = (
     "You reconnected partway through this question and did not hear the candidate's earlier answers. Say briefly "
     "that you can't give feedback on that part after the reconnect, then ask in one short sentence whether they "
     "want to try the question again or {move_on}. Wait for their choice.")
-# The model sometimes gives a question's feedback in its own reply to the candidate, with no tool
-# call. The controller then counts that turn as the feedback, asks for the choices with
-# OWN_FEEDBACK_CHOICES, and answers a give_feedback at that menu with FEEDBACK_ALREADY_GIVEN.
-OWN_FEEDBACK_CHOICES = ("Your quick feedback for this question is recorded and the question is done. Do not repeat "
-                        "the feedback or ask the next question. In one short sentence, ask whether they want to try "
-                        "the question again or {move_on}, and wait for their choice.")
-FEEDBACK_ALREADY_GIVEN = ("Nothing changed: you have already given this question's quick feedback, so do not give it "
-                          "again. If the candidate asked to hear it, sum it up in a sentence. The only two choices now "
-                          "are to try the question again or {move_on}; wait for their choice.")
-FEEDBACK_FIRST = ("You are already giving this question's quick feedback. Do not start it again and do not add "
-                  "anything else now.")
-STILL_ANSWERING = ("Nothing was recorded: the answer so far is very short, so the candidate has probably only paused "
-                   "to think. A follow-up or moving on can come once they have said more. Let them carry on (a brief "
-                   "\"Mm-hm, go on.\" is enough), or answer them if they asked you something.")
-CHOOSING = ("Nothing changed: after feedback the only two choices are to try the question again or {move_on}, and "
-            "the candidate has not picked one. Answer anything they ask you, but do not ask anything new; wait for "
-            "their choice.")
+CHOOSING = ("Acknowledge what the candidate said in a few words, then ask in one short sentence whether they want to "
+            "try the question again or {move_on}. Do not ask the next question.")
 MENU_AGAIN = ("Ask the candidate again in one short sentence whether they want to try the question again or {move_on}. "
               "Then wait for their choice.")
-NOT_CHOSEN = ("Nothing changed: the candidate has not chosen yet whether to try the question again or {move_on}, and "
-              "only their choice moves the interview on. Do not offer the choices again; wait for their choice.")
-NOT_ASKED = "Nothing was recorded: the question has not been asked yet."
-RETRY = ("Recorded: the candidate chose to try this question again, and it starts over now. Do not offer the choices "
-         "again. Ask {question}")
-NO_RETRIES_AT_MENU = ("Nothing changed: the candidate has already used both retries for this question, so the only "
-                      "choice left is to {move_on}. Tell them politely and wait until they choose it.")
-NO_RETRIES_ANSWERING = ("Nothing changed: the candidate has already used both retries for this question. Tell them "
-                        "politely; they can carry on with their answer, ask for a hint or move on.")
+# The candidate went quiet after what sounded like an unfinished answer.
+CHECK_IN = ("The candidate has gone quiet. In one short sentence, ask whether they would like to add anything or "
+            "whether that is their answer. Do not give feedback or ask anything new.")
+RETRY = ("The candidate chose to try this question again, and it starts over now. Do not offer the choices again. "
+         "In this same turn, acknowledge that in at most a few words, then ask {question}")
+NO_RETRIES_AT_MENU = ("The candidate asked to try the question again, but they have already used both retries for this "
+                      "question, so the only choice left is to {move_on}. Tell them politely and wait until they "
+                      "choose it.")
+NO_RETRIES_ANSWERING = ("The candidate asked to start the question over, but they have already used both retries for "
+                        "this question. Tell them politely; they can carry on with their answer, ask for a hint or move "
+                        "on.")
 HINT_RULE = ("Give one short hint that points to an approach, such as a structure to follow or the kind of example "
              "to pick. Never give a finished answer or words for them to recite.")
 HINT = HINT_RULE + " Then let them answer."
@@ -109,7 +152,7 @@ NUDGE = ("The candidate has been answering this for about three minutes. Politel
          "sentence, and ask them to wrap that answer up in a sentence or two.")
 IDLE_GOODBYE = ("The candidate has not chosen anything for three minutes. Say in one or two short sentences that you "
                 "will stop here for now, thank them and say goodbye. Do not ask anything else.")
-CLOSING = ("Recorded: that was the last question, and the interview is over. In one short sentence, thank the candidate "
+CLOSING = ("That was the last question, and the interview is over. In one short sentence, thank the candidate "
            "and say goodbye. Say nothing else: no feedback, summary, advice or questions.")
 RESUME_AT_MENU = ("Greet the candidate briefly and say you will pick up where you left off. Then ask in one short "
                   "sentence whether they want to try the question again or {move_on}. Wait for their choice.")
@@ -125,9 +168,6 @@ WELCOME_BACK_TO = {
 }
 TIME_WARNING = ("In one short sentence, tell the candidate there are about two minutes left, so they can start to "
                 "wrap up. Then carry on where you were.")
-TIME_UP = "Nothing was recorded: time is up and the interview is closing. Do not ask anything new."
-CHOSEN_IN_ROOM = ("This call was not done: the candidate pressed a button in the room while it was running, and "
-                  "their choice is followed instead. Do not mention this call.")
 WRAP_UP = {
     "time_limit": ("We are out of time for this practice interview. In one or two short sentences, say that time is "
                    "up, thank the candidate warmly and say goodbye. Do not ask anything else."),
@@ -148,7 +188,7 @@ def with_choices(text: str, *, last_question: bool) -> str:
     return text.replace("{move_on}", words).replace("{move_on_button}", button)
 
 
-# A room button has no tool call, so the model learns of it from the reply the controller asks for.
+# The model learns of a room button from the reply the controller asks for.
 # The press joins the model's conversation as the candidate's message, in brackets ("[The candidate
 # pressed the "Move on" button.]"), and the turn instruction starts with the same words. Without the
 # message the conversation ended with the model's own offer of the choices, and it offered them

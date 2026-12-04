@@ -131,7 +131,7 @@ skip it. Export indexes are not required.
   labels and bounded export flushing
 - `agents/` — Pydantic AI agents (`resume_parsing_agent.py`, `parse_job_posting_agent.py`,
   `gap_analysis_agent.py`, `user_text_screen_agent.py`, `resume_tailoring_agent.py`,
-  `interview_questions_agent.py`, `interview_feedback_agent.py`, `live_turn_decider_agent.py`)
+  `interview_questions_agent.py`, `interview_feedback_agent.py`)
 - `prompts/` — agent instructions
 - `model_inputs/` — deterministic workflow-specific user-text rendering from selected, screened sources
 - `schemas/` — structured output models (`ParsedResume`, `ParsedJobPosting`, `ScrapedJobPosting`,
@@ -164,17 +164,30 @@ skip it. Export indexes are not required.
 - `.env.example` — secrets template
 
 - `chat/` — authenticated accepted-history chat adapter on the same shared execution runner; fixed Jev newest-message screening, general AI allowance/accounting, bounded text replies and optional public streaming. The local `save_career_context` tool stages distinct user-requested creations for fenced atomic Rails acceptance; MCP stays read-only. Replies can call read-only tools (career library, saved jobs, practice questions) on the `ai-mcp` server, with a signed token for the claim's user. `CHAT_MODEL` and the configured generative fallback support Luna/Nano.
-- `live_interviews/` — the `ai-live` LiveKit Agents worker for live interviews: a pure
-  event → actions controller that leads the interview (every interviewer turn is one it asks for,
-  with a purpose that decides what is saved, plus a watchdog so a quiet room always moves on),
-  prose instruction builder, Rails client for the internal live connection callbacks, an ordered
-  LiveKit-free reporter (`reporter.py`: report order, resends and heartbeat usage) and the
-  LiveKit adapter (`worker.py` is the entrypoint). The realtime speech uses the LiveKit OpenAI
-  realtime plugin rather than Pydantic AI and has no tools; this is the approved live speech
-  exception. LiveKit takes the candidate's turns on the worker (Silero VAD, the candidate's
-  silence length, adaptive interruption) with OpenAI's turn detection off, and never replies by
-  itself (`StopResponse`). What each candidate turn meant is judged by the Pydantic AI turn decider
-  (`agents/live_turn_decider_agent.py`), billed as a third heartbeat entry (see
+- `live_interviews/` — the `ai-live` LiveKit Agents worker for live interviews, model-led: the
+  realtime interviewer runs the conversation and code only records what it does and enforces hard
+  limits. `agent.py` runs one agent for the whole interview, replacing its instructions (and
+  emptying its conversation) at each question. Its tools (`keep_listening`, `ask_follow_up`,
+  `give_feedback`, `retry_question`, `next_question`, `end_interview`) record what the model decided
+  and ask for no reply of their own; code then has the model speak the follow-up, the feedback, the
+  next opening or the goodbye (`tool_choice="none"`), strictly in order and each with a bounded start;
+  a follow-up is saved, and feedback reported, only once spoken. Transcripts are matched to prompts by
+  conversation item id. Tests fake the realtime ordering (late transcripts, item ids, two tools in
+  one response) on a text-mode session; the realtime-only paths (VAD silence waits, the realtime chat
+  sync) need a live voice check.
+  The room has no coaching buttons (the candidate asks out loud); the clock, live budget, a quiet
+  room (a check-in after 20 s), a candidate who stays away and End interview (the only room RPC) end
+  it from code.
+  `question_state.py` is the small pure place-keeper (positions, answer cap, retries, prompt
+  receipts, answers captured by order); it checks structure and limits only and never judges what
+  the candidate meant. Also: prose instruction builder, Rails client, report types (`reports.py`),
+  an ordered LiveKit-free reporter (`reporter.py`: order, resends, heartbeat usage), usage pricing
+  and content-free tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
+  OpenAI realtime plugin rather than Pydantic AI, with LiveKit function tools; this is the
+  approved live speech exception. LiveKit takes the candidate's turns on the worker (Silero VAD,
+  the candidate's silence length, adaptive interruption) with OpenAI's turn detection off. Tests
+  drive a real `AgentSession` in text mode with a scripted model (`tests/live_interview_fakes.py`);
+  `evals/run_live_interviewer_evals.py` checks real tool choice (see
   docs/architecture/interview-sessions.md, "Live conversation mode").
 - `mcp_tools/` — the standalone `ai-mcp` MCP tool server (streamable HTTP, token auth, read-only) and the generic client agents use to call it; each tool's server and client halves share one file (see `mcp_tools/AGENTS.md`)
 

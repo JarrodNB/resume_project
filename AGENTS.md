@@ -146,8 +146,9 @@ keep headers accurate as behavior changes, and avoid a repository-wide header re
   model execution. Chat and interview answer turns opt into the shared streaming layer;
   Rails still accepts only the final result. See docs/architecture/interview-sessions.md and docs/architecture/chat.md.
 - Live interviews are a second interview exception. The `ai-live` LiveKit Agents worker talks to
-  the realtime model directly while the candidate speaks, and records what happened (prompts,
-  answers, feedback, progress, heartbeats, finish) to Rails over the authenticated internal
+  the realtime model directly while the candidate speaks. The model runs the conversation; its tools
+  and the agent record what happened (prompts, answers, feedback, progress, heartbeats, finish) to
+  Rails over the authenticated internal
   `live_connections` endpoints as it goes. Rails does not approve each turn, but it stays the
   source of truth: it saves every record, refuses stale or ended connections, and enforces the
   time limits. See [live conversation mode](docs/architecture/interview-sessions.md#live-conversation-mode).

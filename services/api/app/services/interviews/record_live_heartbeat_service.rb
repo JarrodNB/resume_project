@@ -1,10 +1,10 @@
 # The live agent's heartbeat, about every 30 seconds: counted seconds since the last heartbeat
-# (coaching menu waits excluded) and provider usage deltas. Each sequence number is applied once;
+# (time the candidate was away excluded) and provider usage deltas. Each sequence number is applied once;
 # repeating the latest one replays its answer without changes and an older one is refused.
 # The answer tells the agent to carry on, or to wrap up now: with `allowance` because the user's
 # hidden live budget is spent (LiveAllowance; this heartbeat's own cost already counts), or with
 # `time_limit` because the session's 25 counted minutes are used or the connection reached its
-# 45-minute wall-clock cap (LiveAllowance::CONNECTION_WALL_CLOCK; menu waits are free, so counted
+# 45-minute wall-clock cap (LiveAllowance::CONNECTION_WALL_CLOCK; time away is free, so counted
 # time alone has no end). Nothing warns about the budget first, and no amount is sent. Usage for a model the
 # live bill does not know is refused with the code `unknown_usage_model` (and logged), because
 # it means the agent and Rails disagree on the live models.

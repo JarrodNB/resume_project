@@ -104,7 +104,7 @@ class RailsLiveInterviewClient(RailsCallbackTransport):
                            prompt_key: str | None = None) -> dict:
         """Save what the interviewer asked; returns Rails' `{message_id, question_position, revision}`.
 
-        Rails keeps the prepared text for an opening. A follow-up carries the controller's
+        Rails keeps the prepared text for an opening. A follow-up carries the agent's
         `prompt_key` (named by question, retry and answers so far), so a repeat of the same
         follow-up, even from an agent that took over after a crash, returns the saved one.
         """

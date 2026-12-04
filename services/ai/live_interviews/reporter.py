@@ -1,7 +1,7 @@
 """Deliver one live connection's reports and heartbeats to Rails, in order and at most once in effect.
 
-The controller decides what happened; this module decides how it reaches Rails, and knows nothing
-about LiveKit. Reports go in order and one whose answer was lost is resent unchanged before
+The interviewer's tools and the agent decide what happened (live_interviews/question_state.py builds
+the reports); this module decides how it reaches Rails, and knows nothing about LiveKit. Reports go in order and one whose answer was lost is resent unchanged before
 anything newer; a lost heartbeat is resent unchanged before the next one. A Rails server error
 (5xx) is retried twice after a short wait (bounded, so it cannot hold up the finish for long), so
 Rails sees a call that keeps failing three times per delivery round; this is the only layer that
@@ -10,14 +10,14 @@ Only a 503 (Rails' answer after a database wait: "rolled back, retry the same re
 counts as lost; any other 5xx is an unhandled error that would fail every time, so it is logged as
 an error and dropped like a refusal. A prompt, answer, feedback or heartbeat on 503s is resent for
 a few delivery rounds and then dropped with an error, so it never blocks the reports behind it for
-long (the controller hears about a lost prompt or answer; lost feedback only loses its words).
+long (an answer whose prompt was never saved is dropped with it; lost feedback only loses its words).
 An advance or retry is never dropped on 503s: until Rails saves it, every later report would be
 refused as no longer current, so it stays first (heartbeats still go). If Rails refuses one (it
 answers a replay of a move it made with success, so this is a real disagreement) or fails on it,
-nothing more is reported and the controller finishes the interview as `failed`.
-Rails' answers that matter to the controller (a prompt's receipt, a refused prompt, answer,
-advance or retry, the connection ending) go back to it as events. Only counts and the
-controller's report fields are sent, and spoken text is never logged. The rules are in docs/architecture/interview-sessions.md, "Questions, answers and
+nothing more is reported and the agent finishes the interview as `failed`.
+A prompt's receipt is written into its `PromptReceipt`, which the answers behind it read when they
+are sent. A refused advance or retry and the connection ending go back to the agent as events. Only
+counts and the report fields are sent, and spoken text is never logged. The rules are in docs/architecture/interview-sessions.md, "Questions, answers and
 coaching" and "Time, live budget and heartbeats".
 """
 
@@ -32,14 +32,11 @@ from live_interviews.client import (
     RailsClientError,
     RailsTransportError,
 )
-from live_interviews.controller import (
-    AnswerNotSaved,
+from live_interviews.reports import (
     ConnectionEnded,
-    LiveEvent,
     ProgressNotSaved,
-    PromptNotSaved,
-    PromptRecorded,
     ReportAnswerFinished,
+    ReporterEvent,
     ReportFeedbackGiven,
     ReportFinish,
     ReportPromptAsked,
@@ -51,8 +48,6 @@ from live_interviews.usage import LiveUsageTotals, heartbeat_usage
 
 logger = logging.getLogger(__name__)
 
-InterviewReport = (ReportPromptAsked | ReportAnswerFinished | ReportQuestionAdvanced | ReportFeedbackGiven
-                   | ReportQuestionRetried)
 _LOST = object()  # a call sent without a trustworthy answer
 _BUSY = object()  # Rails still answered 503 (rolled back) after the retries
 _BUG_CODES = frozenset({"unknown_usage_model", "invalid_request"})  # refusals that mean the agent and Rails disagree
@@ -75,14 +70,13 @@ class _PendingHeartbeat:
 class LiveReporter:
     """Send one connection's interview reports, heartbeats and finish to Rails.
 
-    `on_event(event)` hears what Rails' answers mean for the controller (`PromptRecorded`,
-    `PromptNotSaved`, `AnswerNotSaved`, `ProgressNotSaved`, `ConnectionEnded`) and returns the
-    reports that raises, to send next.
+    `on_event(event)` hears the Rails answers the agent must act on (`ProgressNotSaved`,
+    `ConnectionEnded`).
     `usage_totals()` returns the session's running provider usage for heartbeats.
     """
 
     def __init__(self, rails, connection_id: str, *, usage_totals: Callable[[], LiveUsageTotals],
-                 on_event: Callable[[LiveEvent], Awaitable[list]],
+                 on_event: Callable[[ReporterEvent], Awaitable[None]],
                  server_error_delays: tuple[float, ...] = SERVER_ERROR_DELAYS):
         self._rails, self._connection_id = rails, connection_id
         self._server_error_delays = server_error_delays
@@ -124,11 +118,9 @@ class LiveReporter:
                     logger.error("Live report %s was not saved, so Rails stayed on its question; "
                                  "the interview ends as failed", type(report).__name__)
                     self.out_of_step, self._reports = True, []
-                event = _report_outcome(report, outcome)
-                if event is not None and not self.ended:
-                    raised = await self._on_event(event)
-                    if not self.out_of_step:
-                        self._reports[0:0] = raised
+                _record_receipt(report, outcome)
+                if isinstance(report, _PROGRESS_REPORTS) and outcome is None and not self.ended:
+                    await self._on_event(ProgressNotSaved(report.question_position))
         finally:
             self._flushing = False
 
@@ -203,12 +195,16 @@ class LiveReporter:
 
     async def _post_report(self, report):
         if isinstance(report, ReportPromptAsked):
-            return await self._call(self._rails.prompt_asked, question_position=report.question_position,
-                                    kind=report.kind, text=report.text,
-                                    **({"prompt_key": report.prompt_key} if report.prompt_key else {}))
+            receipt = report.receipt
+            return await self._call(self._rails.prompt_asked, question_position=receipt.question_position,
+                                    kind=receipt.kind, text=report.text,
+                                    **({"prompt_key": receipt.prompt_key} if receipt.prompt_key else {}))
         if isinstance(report, ReportAnswerFinished):
+            if report.receipt.message_id is None:  # its prompt was refused or dropped: nothing to attach to
+                logger.warning("Live answer dropped: its prompt was never saved")
+                return None
             return await self._call(self._rails.answer_finished,
-                                    prompt_message_id=report.prompt_message_id, transcript=report.transcript)
+                                    prompt_message_id=report.receipt.message_id, transcript=report.transcript)
         if isinstance(report, ReportQuestionAdvanced):
             return await self._call(self._rails.question_advanced,
                                     question_position=report.question_position)
@@ -239,15 +235,11 @@ class LiveReporter:
         return reply
 
 
-def _report_outcome(report, outcome) -> LiveEvent | None:
-    """The controller hears when Rails records a prompt, and when it refuses a prompt, an answer, an
-    advance or a retry. Refused feedback only loses its words (the refusal is logged), so it is not raised."""
-    if isinstance(report, ReportPromptAsked) and outcome and isinstance(outcome.get("message_id"), str):
-        return PromptRecorded(report.question_position, outcome["message_id"], prompt_key=report.prompt_key)
-    if isinstance(report, ReportPromptAsked) and outcome is None:
-        return PromptNotSaved(report.question_position, prompt_key=report.prompt_key)
-    if isinstance(report, ReportAnswerFinished) and outcome is None:
-        return AnswerNotSaved(report.prompt_message_id, report.transcript)
-    if isinstance(report, _PROGRESS_REPORTS) and outcome is None:
-        return ProgressNotSaved(report.question_position)
-    return None
+def _record_receipt(report, outcome) -> None:
+    """Write Rails' answer to a prompt into its receipt: the saved message ID, or that it was refused."""
+    if not isinstance(report, ReportPromptAsked):
+        return
+    if isinstance(outcome, dict) and isinstance(outcome.get("message_id"), str):
+        report.receipt.message_id = outcome["message_id"]
+    elif outcome is None:
+        report.receipt.refused = True

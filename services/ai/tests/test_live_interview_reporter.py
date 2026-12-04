@@ -5,12 +5,11 @@ import asyncio
 import pytest
 
 from live_interviews.client import HeartbeatReply, LiveConnectionEnded, RailsClientError
-from live_interviews.controller import (
-    AnswerNotSaved,
+from live_interviews.reporter import MAX_BUSY_ROUNDS, LiveReporter
+from live_interviews.reports import (
     ConnectionEnded,
     ProgressNotSaved,
-    PromptNotSaved,
-    PromptRecorded,
+    PromptReceipt,
     ReportAnswerFinished,
     ReportFeedbackGiven,
     ReportFinish,
@@ -19,25 +18,32 @@ from live_interviews.controller import (
     ReportQuestionRetried,
     SendHeartbeat,
 )
-from live_interviews.reporter import MAX_BUSY_ROUNDS, LiveReporter
 from live_interviews.settings import REALTIME_MODEL, TRANSCRIPTION_MODEL
 from live_interviews.usage import LiveUsageTotals
-from tests.test_live_interview_agent import FakeRails, realtime_usage
+from tests.live_interview_fakes import FakeRails, realtime_usage
 
-OPENING = ReportPromptAsked(question_position=0, kind="opening", text="Tell me about a project.")
-ANSWER = ReportAnswerFinished(prompt_message_id="opening-0", transcript="I rebuilt the scheduler.")
-FOLLOW_UP = ReportPromptAsked(question_position=0, kind="follow_up", text="What changed?", prompt_key="q0-r0-f1")
+
+def opening(position=0, text="Tell me about a project."):
+    return ReportPromptAsked(PromptReceipt(position, "opening"), text)
+
+
+def answer(message_id="opening-0"):
+    """An answer to a prompt Rails already saved as `message_id` (None: never saved)."""
+    return ReportAnswerFinished(PromptReceipt(0, "opening", message_id=message_id), "I rebuilt the scheduler.")
+
+
+def follow_up():
+    return ReportPromptAsked(PromptReceipt(0, "follow_up", prompt_key="q0-r0-f1"), "What changed?")
 
 
 class Harness:
-    """A reporter plus what it told the controller; `raise_on` maps an event to the reports it raises."""
+    """A reporter plus the events it told the agent."""
 
-    def __init__(self, rails=None, raise_on=None):
-        self.rails, self.events, self.usage, self.raise_on = rails or FakeRails(), [], [], raise_on or {}
+    def __init__(self, rails=None):
+        self.rails, self.events, self.usage = rails or FakeRails(), [], []
 
         async def on_event(event):
             self.events.append(event)
-            return list(self.raise_on.get(event, []))
 
         self.reporter = LiveReporter(self.rails, "live", on_event=on_event, usage_totals=lambda: LiveUsageTotals.from_model_usage(
             self.usage, realtime_model=REALTIME_MODEL, transcription_model=TRANSCRIPTION_MODEL),
@@ -56,54 +62,60 @@ def test_reports_are_sent_in_order_and_a_lost_one_is_resent_unchanged_before_new
     harness.rails.lose["answer_finished"] = 1
 
     async def scenario():
-        await harness.reporter.send(ANSWER)  # Rails may or may not have saved it
-        await harness.reporter.send(FOLLOW_UP)  # needs the answer first
+        await harness.reporter.send(answer())  # Rails may or may not have saved it
+        await harness.reporter.send(follow_up())  # needs the answer first
 
     run(scenario())
-    answer = ("answer_finished", "live", {"prompt_message_id": "opening-0", "transcript": "I rebuilt the scheduler."})
-    assert harness.calls() == [answer, answer, ("prompt_asked", "live", {
+    sent = ("answer_finished", "live", {"prompt_message_id": "opening-0", "transcript": "I rebuilt the scheduler."})
+    assert harness.calls() == [sent, sent, ("prompt_asked", "live", {
         "question_position": 0, "kind": "follow_up", "text": "What changed?", "prompt_key": "q0-r0-f1"})]
 
 
-def test_a_prompt_receipt_reaches_the_controller_and_the_answer_it_raises_goes_before_later_reports():
-    receipt = PromptRecorded(question_position=0, message_id="opening-0")
-    harness = Harness(raise_on={receipt: [ANSWER]})
+def test_a_prompt_receipt_is_read_by_the_answer_queued_behind_it():
+    harness = Harness()
     harness.rails.lose["prompt_asked"] = 1
+    prompt = opening()
+    reply = ReportAnswerFinished(prompt.receipt, "I rebuilt the scheduler.")
 
     async def scenario():
-        await harness.reporter.send(OPENING)  # lost: the receipt has not arrived
+        await harness.reporter.send(prompt)  # lost: the receipt has not arrived
+        await harness.reporter.send(reply)  # waits behind it
         await harness.reporter.send(ReportQuestionAdvanced(question_position=0))
 
     run(scenario())
-    assert harness.events == [receipt]
+    assert prompt.receipt.message_id == "opening-0"
     assert [call[0] for call in harness.calls()] == ["prompt_asked", "prompt_asked", "answer_finished",
                                                      "question_advanced"]
+    assert harness.calls("answer_finished")[0]["prompt_message_id"] == "opening-0"
 
 
-def test_an_answer_rails_refused_is_dropped_and_reported_back_as_not_saved():
+def test_an_answer_rails_refused_is_dropped_and_not_resent():
     harness = Harness()
     harness.rails.refuse_reports.add("answer_finished")
 
     async def scenario():
-        await harness.reporter.send(ANSWER)
+        await harness.reporter.send(answer())
         await harness.reporter.flush()
 
     run(scenario())
-    assert harness.events == [AnswerNotSaved("opening-0", "I rebuilt the scheduler.")]
+    assert harness.events == []
     assert len(harness.calls("answer_finished")) == 1  # never resent on its own
 
 
-def test_a_prompt_rails_refused_is_dropped_and_reported_back_as_not_saved():
+def test_a_prompt_rails_refused_marks_its_receipt_and_its_answer_is_never_sent():
     harness = Harness()
     harness.rails.refuse_reports.add("prompt_asked")  # e.g. "No more follow-ups for this question"
+    prompt = follow_up()
 
     async def scenario():
-        await harness.reporter.send(FOLLOW_UP)
+        await harness.reporter.send(prompt)
+        await harness.reporter.send(ReportAnswerFinished(prompt.receipt, "It doubled throughput."))
         await harness.reporter.flush()
 
     run(scenario())
-    assert harness.events == [PromptNotSaved(question_position=0, prompt_key="q0-r0-f1")]
+    assert prompt.receipt.refused and prompt.receipt.message_id is None
     assert len(harness.calls("prompt_asked")) == 1  # never resent on its own
+    assert harness.calls("answer_finished") == []
 
 
 def failing_question_advanced(harness, failures, status=503):
@@ -137,11 +149,12 @@ def test_a_report_rails_keeps_failing_on_stays_first_and_is_resent_with_the_next
 
     async def scenario():
         await harness.reporter.send(ReportQuestionAdvanced(question_position=0))  # three tries, all 503
-        await harness.reporter.send(OPENING)  # the advance goes first, then this opening
+        await harness.reporter.send(prompt)  # the advance goes first, then this opening
 
+    prompt = opening()
     run(scenario())
     assert [call[0] for call in harness.calls()] == ["question_advanced"] * 5 + ["prompt_asked"]
-    assert harness.events == [PromptRecorded(question_position=0, message_id="opening-0")]
+    assert prompt.receipt.message_id == "opening-0"
 
 
 def test_a_report_rails_refuses_as_stale_is_still_dropped_at_once():
@@ -150,11 +163,12 @@ def test_a_report_rails_refuses_as_stale_is_still_dropped_at_once():
 
     async def scenario():
         await harness.reporter.send(ReportFeedbackGiven(question_position=0, text="Good structure."))
-        await harness.reporter.send(OPENING)
+        await harness.reporter.send(prompt)
 
+    prompt = opening()
     run(scenario())
     assert len(harness.calls("feedback_given")) == 1  # lost feedback words only: logged, nothing else changes
-    assert harness.events == [PromptRecorded(question_position=0, message_id="opening-0")]
+    assert prompt.receipt.message_id == "opening-0" and harness.events == []
 
 
 @pytest.mark.parametrize("status", [422, 500])
@@ -174,7 +188,7 @@ def test_a_move_rails_refuses_puts_the_agent_out_of_step_so_nothing_after_it_is_
 
     async def scenario():
         await harness.reporter.send(report)
-        await harness.reporter.send(OPENING)
+        await harness.reporter.send(opening())
         await harness.reporter.heartbeat(SendHeartbeat(1, 30))
         return await harness.reporter.finish(ReportFinish("failed", final_sequence=2))
 
@@ -218,7 +232,7 @@ class CurrentQuestionRails(FakeRails):
 def test_an_advance_rails_keeps_answering_with_a_503_is_never_dropped_so_later_reports_stay_in_step():
     rounds = MAX_BUSY_ROUNDS + 2
     harness = Harness(rails=CurrentQuestionRails(busy=3 * rounds))
-    next_opening = ReportPromptAsked(question_position=1, kind="opening", text="Tell me about a conflict.")
+    next_opening = opening(1, "Tell me about a conflict.")
 
     async def scenario():
         await harness.reporter.send(ReportQuestionAdvanced(question_position=0))
@@ -229,7 +243,7 @@ def test_an_advance_rails_keeps_answering_with_a_503_is_never_dropped_so_later_r
     run(scenario())
     assert harness.calls("question_advanced") == [{"question_position": 0}] * (3 * rounds + 1)
     assert len(harness.calls("heartbeat")) == rounds - 1  # heartbeats are not held up by it
-    assert harness.events == [PromptRecorded(question_position=1, message_id="opening-1")]
+    assert next_opening.receipt.message_id == "opening-1" and harness.events == []
 
 
 def test_connection_ended_stops_everything_and_is_reported_once():
@@ -237,8 +251,8 @@ def test_connection_ended_stops_everything_and_is_reported_once():
     harness.rails.ended = True
 
     async def scenario():
-        await harness.reporter.send(OPENING)
-        await harness.reporter.send(ANSWER)
+        await harness.reporter.send(opening())
+        await harness.reporter.send(answer())
         assert await harness.reporter.heartbeat(SendHeartbeat(sequence=1, billed_seconds_delta=30)) is None
         assert await harness.reporter.finish(ReportFinish("completed", final_sequence=1)) is False
 
@@ -318,7 +332,7 @@ def test_a_heartbeat_waits_for_lost_reports_to_be_resent_first():
     harness.rails.lose["prompt_asked"] = 1
 
     async def scenario():
-        await harness.reporter.send(OPENING)
+        await harness.reporter.send(opening())
         await harness.reporter.heartbeat(SendHeartbeat(1, 0))
 
     run(scenario())
@@ -370,21 +384,22 @@ def test_a_report_rails_keeps_answering_with_a_500_is_dropped_as_a_bug_and_later
     harness.rails.answer_finished = answer_finished
 
     async def scenario():
-        await harness.reporter.send(ANSWER)
-        await harness.reporter.send(FOLLOW_UP)
+        await harness.reporter.send(answer())
+        await harness.reporter.send(prompt)
         await harness.reporter.heartbeat(SendHeartbeat(1, 30))
+
+    prompt = follow_up()
 
     with caplog.at_level("ERROR", logger="live_interviews.reporter"):
         run(scenario())
     assert len(harness.calls("answer_finished")) == 3  # one round: the first try and two retries
-    assert harness.events == [AnswerNotSaved("opening-0", "I rebuilt the scheduler."),
-                              PromptRecorded(question_position=0, message_id="follow_up-0", prompt_key="q0-r0-f1")]
+    assert prompt.receipt.message_id == "follow_up-0-q0-r0-f1"
     assert [call[0] for call in harness.calls()][3:] == ["prompt_asked", "heartbeat"]
     assert any(record.levelname == "ERROR" and "500" in record.getMessage() for record in caplog.records)
 
 
 def test_a_prompt_rails_keeps_answering_with_a_503_is_dropped_after_a_bounded_number_of_rounds(caplog):
-    """A prompt whose loss the controller handles (`PromptNotSaved`) may be dropped after the cap."""
+    """A prompt may be dropped after the cap; its answers then have nothing to attach to."""
     harness = Harness()
 
     async def prompt_asked(connection_id, **values):
@@ -394,15 +409,16 @@ def test_a_prompt_rails_keeps_answering_with_a_503_is_dropped_after_a_bounded_nu
     harness.rails.prompt_asked = prompt_asked
 
     async def scenario():
-        await harness.reporter.send(OPENING)
+        await harness.reporter.send(prompt)
         for _ in range(MAX_BUSY_ROUNDS - 1):
             await harness.reporter.flush()
         await harness.reporter.send(ReportQuestionAdvanced(question_position=0))
 
+    prompt = opening()
     with caplog.at_level("ERROR", logger="live_interviews.reporter"):
         run(scenario())
     assert [call[0] for call in harness.calls()] == ["prompt_asked"] * 3 * MAX_BUSY_ROUNDS + ["question_advanced"]
-    assert harness.events == [PromptNotSaved(question_position=0)]
+    assert prompt.receipt.refused
     assert any(record.levelname == "ERROR" for record in caplog.records)
 
 

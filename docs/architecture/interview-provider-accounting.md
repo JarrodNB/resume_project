@@ -153,12 +153,10 @@ attempts:
 - **Usage.** Each heartbeat carries priced deltas, at most one per model:
   `gpt-realtime-2.1-mini` (`input_tokens`, `cached_input_tokens`, `output_tokens`,
   `cost_microdollars`) and `gpt-transcribe` (`audio_milliseconds`, `cost_microdollars`, or
-  token counts with no cost), and the turn decider's `gpt-6-luna` (`input_tokens`,
-  `cached_input_tokens`, `output_tokens`, `cost_microdollars`; no cost once any decider run
-  failed or timed out, because a cut-off request may still have been billed with no usage we can
-  see). Rails also accepts the live agent's earlier transcription model,
-  `gpt-live-transcribe`, priced by the agent that reports it, so a worker still on older code
-  during a deploy is not refused. Rails adds them to the report's running entries (stage
+  token counts with no cost). The interviewer's tool calls are ordinary realtime tokens. Rails
+  also accepts models only older workers report, priced by the agent that reports them, so a
+  worker still on older code during a deploy is not refused: the earlier transcription model
+  `gpt-live-transcribe` and the retired turn decider's `gpt-6-luna`. Rails adds them to the report's running entries (stage
   `live_conversation`, one entry per model), which moves the task's known totals, so cost
   reports include a running interview. Heartbeats apply once per sequence. A
   delta without a price leaves that model's cost unknown for the rest of the connection. The
@@ -173,15 +171,12 @@ attempts:
   so LiveKit Inference's per-minute rates do not apply. Transcription uses the
   `gpt-transcribe` rate (US$0.0045/minute, 75 microdollars per second rounded up per heartbeat
   delta, `TRANSCRIPTION_MICRODOLLARS_PER_MINUTE` in `live_interviews/settings.py`); token-billed
-  transcription stays unknown. The turn decider runs outside LiveKit, so the agent adds up each
-  Pydantic AI run's usage itself (`LiveDeciderUsage` in `live_interviews/usage.py`) and prices it
-  per run with the ordinary `gpt-6-luna` rates (about US$0.00012 a decision in the eval, under one
-  cent an interview). A run that failed or timed out reports no usage but may still be billed, so
-  it is priced as a costly run (8,000 input and 400 output tokens, `FAILED_RUN_USAGE`, or the
-  priciest run so far), never left unknown: an unknown entry makes the live limit count the whole
-  session at its per-second rate (`UNPRICED_MICRODOLLARS_PER_SECOND`), and one timed-out decision
-  once counted a US$0.33 interview as US$0.81.
-- **Deploys.** The decider entry needs a Rails that knows the model, so Rails and `ai-live`
+  transcription stays unknown. An unknown entry makes the live limit count the whole session at
+  its per-second rate (`UNPRICED_MICRODOLLARS_PER_SECOND`), so every entry the agent reports is
+  priced. The model-led interviewer dropped the earlier turn decider (about US$0.00012 a decision,
+  roughly US$0.006 an interview); its tool calls add a few realtime text tokens per question
+  (a fraction of a cent an interview).
+- **Deploys.** A new billed model needs a Rails that knows it, so Rails and `ai-live`
   ship in the same release. A Rails still on the earlier code refuses the whole heartbeat with
   `unknown_usage_model` (it does not just leave the bill unknown): its seconds and usage are
   carried to the next heartbeat, so a connection that outlives the overlap reports them once

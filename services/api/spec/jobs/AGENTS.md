@@ -7,6 +7,7 @@ Non-browser Active Job checks with external providers stubbed.
 ## Contents
 
 - `career_library/` — existing library sync jobs.
+- `demo/` — expired demo account cleanup and its schedule.
 - `interview_prep/` — saved Q&A background generation and provider-failure behavior.
 
 ## Local Rules

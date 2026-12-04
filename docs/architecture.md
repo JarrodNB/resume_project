@@ -20,6 +20,7 @@ when changing a contract or feature:
 | [Billing](architecture/billing.md) | Trial, paid plan, Stripe checkout and webhooks, hidden daily caps, production rollout |
 | [AI cost accounting](architecture/ai-cost-accounting.md) | Combined spend, background embedding receipts, price checks, verified reconciliation |
 | [Career library](architecture/career-library.md) | Imports, merging, retrieval, embeddings, gap analysis, tailoring, job ingestion |
+| [Demo guide](architecture/demo-guide.md) | Resume-linked demo links, temporary demo accounts with sample data, the planned voice guide |
 
 Decision rationale lives beside the behavior it explains in these guides.
 

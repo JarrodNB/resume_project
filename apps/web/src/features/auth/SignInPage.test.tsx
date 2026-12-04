@@ -119,3 +119,42 @@ it('recovers a stale signed-in cookie after a rejected logout without claiming a
   expect(screen.queryByText('Home page')).not.toBeInTheDocument()
   expect(fetch).toHaveBeenCalledTimes(3)
 })
+
+const demoSignedIn = { user: { id: '9', email: 'demo-9@demo.invalid', name: 'Maya Okafor', demoExpiresAt: '2026-12-05T12:00:00Z' }, csrfToken: 'demo-csrf' }
+function ExpiringPage() {
+  const { expireSession, signOut } = useAuth()
+  return <><p>Home page</p>
+    <button onClick={() => expireSession()}>Reload session</button>
+    <button onClick={() => { void signOut().catch(() => {}) }}>Sign out</button></>
+}
+function renderDemoApp() {
+  const router = createMemoryRouter([
+    { element: <RequireSignedOut />, children: [{ path: '/sign-in', element: <SignInPage /> }] },
+    { path: '/sign-up', element: <p>Sign up page</p> },
+    { element: <RequireAuth />, children: [{ path: '/', element: <ExpiringPage /> }] },
+  ], { initialEntries: ['/'] })
+  render(<AuthProvider><RouterProvider router={router} /></AuthProvider>)
+}
+it('says the demo has ended when a demo session runs out on its own', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(demoSignedIn)).mockResolvedValueOnce(json(signedOut)))
+  renderDemoApp()
+  await userEvent.click(await screen.findByRole('button', { name: 'Reload session' }))
+  expect(await screen.findByText(/Your demo has ended\. Thanks for taking a look\./)).toBeVisible()
+  await userEvent.click(screen.getByRole('link', { name: 'Create your own account' }))
+  expect(await screen.findByText('Sign up page')).toBeVisible()
+})
+it('says nothing about a demo after the demo visitor signs out on purpose', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(demoSignedIn)).mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(json(signedOut)))
+  renderDemoApp()
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+  expect(await screen.findByLabelText('Email')).toBeInTheDocument()
+  expect(screen.queryByText(/Your demo has ended/)).not.toBeInTheDocument()
+})
+it('says nothing about a demo when a real session runs out', async () => {
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(json(signedIn)).mockResolvedValueOnce(json(signedOut)))
+  renderDemoApp()
+  await userEvent.click(await screen.findByRole('button', { name: 'Reload session' }))
+  expect(await screen.findByLabelText('Email')).toBeInTheDocument()
+  expect(screen.queryByText(/Your demo has ended/)).not.toBeInTheDocument()
+})

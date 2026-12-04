@@ -1,7 +1,7 @@
 /** The workspace frame: a black signage band across the top, then the page and quiet legal links.
  * The band holds the brand, the few sections (see `workspaceSections.ts`), notifications and the
  * account menu. A section with several pages shows them as tabs under the band, and detail routes
- * keep their parent tab selected. On small screens the sections drop to a second band row that
+ * keep their parent tab selected. Demo accounts get a quiet banner under it. On small screens the sections drop to a second band row that
  * scrolls sideways. In focus mode (a live interview) the band shrinks to a slim bar with a way out.
  */
 import { useEffect, useRef, useState } from 'react'
@@ -9,6 +9,7 @@ import { Link, Outlet, useLocation } from 'react-router'
 import { ArrowLeft } from 'lucide-react'
 import { useAuth } from '@/features/auth/useAuth'
 import { TaskNotifications } from '@/features/ai-tasks/TaskNotifications'
+import { DemoBanner } from '@/features/demo/DemoBanner'
 import { PRODUCT_NAME } from '@/lib/productName'
 import { cn } from '@/lib/utils'
 import { AccountMenu } from './AccountMenu'
@@ -84,6 +85,7 @@ export function AppLayout() {
             ))}
           </nav>
         )}
+        <DemoBanner />
       </>}
       <div className="workspace-body">
         <main id="main-content" tabIndex={-1} className="workspace-content">

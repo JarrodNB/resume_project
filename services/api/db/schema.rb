@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_27_130000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_04_100100) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "vector"
@@ -339,8 +339,24 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_27_130000) do
     t.bigint "request_count", default: 0, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.index ["spend_date", "counts_toward_trial_budget"], name: "index_deleted_account_ai_spends_on_day_and_budget", unique: true
+    t.boolean "demo", default: false, null: false
+    t.index ["spend_date", "counts_toward_trial_budget", "demo"], name: "index_deleted_account_ai_spends_on_day_and_budget", unique: true
     t.check_constraint "cost_microdollars >= 0 AND request_count >= 0", name: "deleted_account_ai_spend_nonnegative"
+  end
+
+  create_table "demo_invites", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.string "code", null: false
+    t.string "label", null: false
+    t.boolean "active", default: true, null: false
+    t.datetime "expires_at"
+    t.integer "daily_account_limit", default: 5, null: false
+    t.integer "visits_count", default: 0, null: false
+    t.datetime "last_visited_at"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["code"], name: "index_demo_invites_on_code", unique: true
+    t.check_constraint "code::text = lower(code::text)", name: "demo_invites_code_lowercase"
+    t.check_constraint "daily_account_limit >= 0", name: "demo_invites_daily_account_limit_not_negative"
   end
 
   create_table "educations", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -1060,7 +1076,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_27_130000) do
     t.datetime "trial_ends_at"
     t.bigint "daily_ai_spend_cap_microdollars"
     t.datetime "trial_ending_email_sent_at"
+    t.datetime "demo_expires_at"
+    t.uuid "demo_invite_id"
     t.index ["confirmation_token"], name: "index_users_on_confirmation_token", unique: true
+    t.index ["demo_expires_at"], name: "index_users_on_demo_expires_at"
+    t.index ["demo_invite_id"], name: "index_users_on_demo_invite_id"
     t.index ["email"], name: "index_users_on_email", unique: true
     t.index ["reset_password_token"], name: "index_users_on_reset_password_token", unique: true
   end
@@ -1147,4 +1167,5 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_27_130000) do
   add_foreign_key "solid_queue_ready_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_recurring_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
   add_foreign_key "solid_queue_scheduled_executions", "solid_queue_jobs", column: "job_id", on_delete: :cascade
+  add_foreign_key "users", "demo_invites", on_delete: :nullify
 end

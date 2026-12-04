@@ -1,6 +1,7 @@
 # Description: Before an account is deleted, adds what its AI tasks and embedding requests cost
 # to the anonymous daily totals in DeletedAccountAiSpend. The totals keep the day (UTC) and
-# whether the spend counted toward the trial budget, and nothing that identifies the user.
+# whether the spend counted toward the trial budget, whether the account was a demo, and nothing
+# that identifies the user.
 # Runs in the same transaction as the deletion, so the spend is kept if and only if the account goes.
 module AiUsage
   class RecordDeletedAccountSpendService < ApplicationService
@@ -15,7 +16,7 @@ module AiUsage
       # Always write in the same order, so two accounts deleted at once can't wait on each other's rows.
       totals.sort_by { |(spend_date, counts_toward_trial_budget), _| [ spend_date, counts_toward_trial_budget ? 1 : 0 ] }.each do |(spend_date, counts_toward_trial_budget), amount|
         DeletedAccountAiSpend.add(spend_date: spend_date, counts_toward_trial_budget: counts_toward_trial_budget,
-                                  cost_microdollars: amount[:cost], request_count: amount[:requests])
+                                  cost_microdollars: amount[:cost], request_count: amount[:requests], demo: @user.demo?)
       end
       success(totals.size)
     end

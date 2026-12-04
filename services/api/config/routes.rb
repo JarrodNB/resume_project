@@ -5,6 +5,7 @@
 #   - POST /auth/confirmation (resend), /auth/confirmation/verify (consume token)
 #   - POST/PUT /auth/password (request/reset), PATCH /auth/password/change
 #   - DELETE /auth/account (permanent self-service deletion; requires the current password)
+#   - POST /auth/demo (start a temporary demo account from a demo link code)
 #   - POST /graphql
 #   - POST /billing/stripe/webhook: Stripe webhooks (signature-verified, no browser session)
 #   - GET /up: health check
@@ -29,6 +30,7 @@ Rails.application.routes.draw do
     put "auth/password", to: "auth/passwords#update", defaults: { format: :json }
     patch "auth/password/change", to: "auth/passwords#change", defaults: { format: :json }
     delete "auth/account", to: "auth/accounts#destroy", defaults: { format: :json }
+    post "auth/demo", to: "auth/demos#create", defaults: { format: :json }
   end
 
   namespace :internal do

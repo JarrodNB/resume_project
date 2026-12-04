@@ -30,6 +30,8 @@ the dedicated jobs process. See `docs/architecture/background-jobs.md` from the 
   see `Accounts::DeleteUnverifiedAccountsService`.
 - `accounts/send_trial_ending_emails_job.rb` — daily bounded trial-ending email (once per user, skips paid users);
   see `Accounts::SendTrialEndingEmailsService`.
+- `demo/delete_expired_demo_accounts_job.rb` — every 15 minutes, bounded removal of demo accounts past
+  `demo_expires_at`; see `Demo::DeleteExpiredDemoAccountsService`.
 - `resume_imports/purge_old_uploads_job.rb` — daily bounded purge of uploaded resume files 30 days
   after their parse finished; see `docs/architecture/privacy-and-data.md`.
 - `billing/sync_subscription_job.rb` — `perform(subscription_id)` runs `Billing::SyncSubscriptionService` (default queue; retries temporary Stripe errors); enqueued by the Stripe webhook.

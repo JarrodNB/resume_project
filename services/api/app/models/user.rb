@@ -12,6 +12,8 @@
 #   - library_embeddings: vectors of the career library entries (derived data)
 #   - trial_ends_at: end of the free trial; billing_subscription: the paid plan (see Billing::ResolvePlanService)
 #   - daily_ai_spend_cap_microdollars: operator override of the daily AI spend cap size; does not grant access
+#   - demo_expires_at / demo_invite: set only on temporary demo accounts (see Demo::StartDemoService);
+#     demo accounts never receive email and stop authenticating once demo_expires_at passes
 class User < ApplicationRecord
   include ScreenedFields
   screenable_fields %w[summary]
@@ -36,6 +38,9 @@ class User < ApplicationRecord
   has_many :ai_embedding_requests, dependent: :delete_all
   has_many :library_embeddings, dependent: :delete_all
   has_one :billing_subscription, dependent: :delete
+  belongs_to :demo_invite, optional: true, inverse_of: :demo_users
+
+  scope :demo, -> { where.not(demo_expires_at: nil) }
 
   validates :include_summary, inclusion: { in: [ true, false ] }
 
@@ -67,8 +72,29 @@ class User < ApplicationRecord
     super
   end
 
+  # A temporary demo account made from a demo link. It has a placeholder email and no known password.
+  def demo? = demo_expires_at.present?
+
+  # A demo account whose 24 hours are up. It can't sign in any more, though the cleanup job may not
+  # have deleted it yet.
+  def demo_ended?(now = Time.current) = demo? && demo_expires_at <= now
+
+  # Devise asks this on every request that resolves a session (and so does
+  # BrowserSessions::ResolveSessionIdentityService for HTTP and ActionCable), so an ended demo is
+  # signed out everywhere the moment it expires.
+  def active_for_authentication?
+    super && !demo_ended?
+  end
+
+  def inactive_message
+    demo_ended? ? :demo_ended : super
+  end
+
   # Standard Devise integration: Rails owns asynchronous delivery and retries, not the AI queues.
+  # Demo accounts have a placeholder address that must never be mailed.
   def send_devise_notification(notification, *args)
+    return if demo?
+
     devise_mailer.send(notification, self, *args).deliver_later
   end
 

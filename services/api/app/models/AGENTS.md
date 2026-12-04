@@ -34,6 +34,8 @@ Domain models. Associations, validations, enums, and tiny predicates only; no bu
   email verification) and `billing_subscription` decide the plan (`Billing::ResolvePlanService`); nullable
   `daily_ai_spend_cap_microdollars` overrides the plan's daily spend cap and grants AI access (see
   [billing](../../../../docs/architecture/billing.md))
+- `demo_invite.rb` — one demo link (`/demo/<code>`, lowercase slug), active switch, optional expiry,
+  per-UTC-day account cap and visit count. Demo users have `demo_expires_at` and `demo_invite`
 - `billing_subscription.rb` — a user's paid subscription and status as last reported by the payment provider;
   `paid` means status active or past_due
 - `jwt_denylist.rb` — legacy token records retained for migration safety; browser

@@ -18,6 +18,9 @@ RSpec suite. Run with `docker compose run --rm api bundle exec rspec`.
 - `requests/browser_sessions_spec.rb` — bootstrap, CSRF, cookie replay, and expiry
 - `requests/rack_attack_spec.rb` — throttles (swaps in a memory cache; the test cache is a
   null store, so throttles never trip in other specs)
+- `requests/demo_spec.rb` — `POST /auth/demo`: sign-in-shaped success, one 404 for unusable links,
+  signing out a prior account, CSRF
+- `tasks/demo_rake_spec.rb` — demo link rake tasks (loads the app's tasks once)
 - `routing/auth_routes_spec.rb` — explicit signup/session/confirmation/password writes;
   no account delete/update or GET token consumption
 - `channels/` — persisted-session WebSocket auth and subscriptions through `GraphqlChannel`

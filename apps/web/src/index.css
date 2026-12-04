@@ -325,6 +325,9 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .security-password-section input { font-size: 16px; }
 }
 .workspace-body { min-width: 0; }
+/* Demo accounts: a quiet note under the signage, plain ink (it is not a signal). */
+.demo-banner { padding: 10px 48px; background: var(--background); border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.demo-banner p { max-width: 1344px; margin: 0 auto; }
 /* A section's own pages sit in a plain tab row under the band. */
 /* A section's own pages: a gray platform strip under the band, so the second level of
    navigation reads as part of the signage instead of fading into the page. */
@@ -860,6 +863,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .workspace-content { padding: 36px 28px 64px; }
   .signage-band-inner { padding: 0 28px; gap: 28px; }
   .section-tabs { padding: 0 28px; }
+  .demo-banner { padding-inline: 28px; }
   .auth-introduction { padding: 40px 32px; }
   .auth-message h1 { font-size: 2.75rem; }
 }
@@ -873,6 +877,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .band-nav-link { padding: 4px 12px 0; font-size: 14px; }
   .account-menu-trigger { max-width: 200px; }
   .section-tabs { gap: 24px; height: 48px; padding: 0 24px; }
+  .demo-banner { padding-inline: 24px; }
   .section-tabs-label { display: none; }
   .page-heading { gap: 20px; padding-bottom: 24px; }
   .page-heading h1 { font-size: 2rem; }
@@ -887,6 +892,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .signage-band-inner { padding: 0 16px; }
   .band-nav { margin: 0 -16px; padding: 0 4px; }
   .section-tabs { padding: 0 16px; }
+  .demo-banner { padding-inline: 16px; }
   .account-menu-email { display: none; }
   .account-menu-icon { display: block; }
   .account-menu-trigger { padding: 0; width: 44px; justify-content: center; }

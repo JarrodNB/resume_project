@@ -14,6 +14,11 @@ HTTP entry points. Kept minimal: REST for auth, a single GraphQL endpoint for ev
   only password fields, no auto-login or account edit
 - `auth/accounts_controller.rb` — `DELETE /auth/account`: password-confirmed permanent deletion
   (`Accounts::DeleteAccountService`), then sign-out. The data export is the `accountExport` GraphQL query
+- `auth/demos_controller.rb` — `POST /auth/demo`: starts a demo account from a demo link code
+  (`Demo::StartDemoService`), signs out any current account, signs in, and answers like sign-in;
+  every unusable link is one 404 `demo_link_unavailable`
+- `concerns/browser_session_payload.rb` — the shared session JSON (safe user fields incl. `demoExpiresAt`,
+  `csrfToken`, `taskOutcomeCursor`) for bootstrap, sign-in and demo sign-in
 - `billing/stripe_webhooks_controller.rb` — public `POST /billing/stripe/webhook`; inherits `ActionController::API`,
   trusts only the Stripe signature on the raw body, and queues `Billing::SyncSubscriptionJob` by subscription id.
 

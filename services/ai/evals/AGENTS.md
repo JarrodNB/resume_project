@@ -222,10 +222,15 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
 
 - `run_summary_generation_evals.py` / `datasets/summary_generation_cases.yaml` — three synthetic missing-summary cases through the reference-only handler with execution-local synthetic evidence (no database), retaining production screening/generation; citation contract and independent faithfulness/usefulness judge. Prints results; run with `python -m evals.run_summary_generation_evals`. No broad quality claim from this bounded sample.
 
-- `run_live_turn_decider_evals.py` / `datasets/live_turn_decider_cases.yaml` — about 25 synthetic live-interview
-  moments (pauses mid-story, finished answers, clarifying questions, hint and repeat requests, "how did I do", menu
-  choices phrased many ways, cut-ins over a question or feedback, an embedded instruction). Paid by default against
-  the production decider settings; deterministic `IntentMatch` scores the intent (an ambiguous case accepts a
-  second one), the exact intent and, where a case says so, whether a follow-up was given. `--offline` checks the
-  fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_turn_decider_evals`.
+- `run_live_interviewer_evals.py` / `datasets/live_interviewer_cases.yaml` — eight synthetic live-interview moments
+  (a finished answer, a clarifying question, a skip, a start-over, a request to stop, a question-only turn then a skip, a mid-answer pause, "how am I doing?" after an answer) run through the production
+  live agent (question tasks, tools, prompts, `gpt-realtime-2.1-mini`) in text mode with a recording Rails stand-in.
+  Deterministic `ToolChoice` scores the tools called for the last turn (none for a question)
+  and, where a case says, `answered` on the move-on or end call. Paid by default, about
+  US$0.01 a run (it prints the cost); it measures tool choice only, not speech or coaching quality. `--offline` checks
+  the fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_interviewer_evals`.
+- `run_interview_preparation_evals.py` / `datasets/interview_preparation_cases.yaml` — four synthetic candidates run through the
+  production spoken-interview preparation agent, each with questions practised in earlier interviews (mostly for other jobs).
+  An independent judge scores `recent_theme_avoided` (no recent theme asked again in other words) and `role_fit`.
+  Paid, a few cents a run. `docker compose run --rm ai-worker python -m evals.run_interview_preparation_evals`.
 - `run_interview_memory_anchor_evals.py` checks three synthetic fixtures offline by default; `--live` invokes the production anchor agent once per case. Covers behavioral labels, knowledge without forced story labels, and uncertain outcomes. Offline fixture success does not establish model quality.

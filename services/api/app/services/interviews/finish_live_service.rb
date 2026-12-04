@@ -1,7 +1,7 @@
 # Ends a live interview's room connection and finishes the interview by one rule: it is
 # completed when at least one answer is saved, and abandoned (the same clean-up as the
 # Abandon button) when none is. The live agent calls it when it closes or the candidate ends
-# the interview (`idle` when the coaching menu waited three minutes without a choice,
+# the interview (`idle` when the room stayed quiet for several minutes,
 # `time_limit` after 25 counted minutes, `allowance` when the hidden live budget ran out,
 # `disconnected` when the candidate stayed away 2 minutes); the owner's End interview mutation
 # calls it when the agent is gone (through `for_owner`), and Interviews::RecoverLiveConnectionsService when the agent's

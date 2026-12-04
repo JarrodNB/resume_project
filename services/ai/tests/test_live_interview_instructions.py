@@ -1,9 +1,16 @@
-"""Check the live interviewer's instructions: persona, plan, masking and readable prose."""
+"""Check the live interviewer's instructions: persona, the model-led flow, masking and readable prose."""
+
+import pytest
 
 from database.live_interview_inputs import LiveInterviewInputs
-from live_interviews.instructions import build_live_instructions, live_question_blocks
+from interviews.conversation import ContextLimitExceeded
+from live_interviews.instructions import (
+    build_live_instructions,
+    live_question_blocks,
+    question_instructions,
+)
 from privacy.known_contact import KnownContact
-from prompts.live_interviewer_turns import opening_instructions
+from prompts.live_interviewer_turns import OPENING_FIRST
 from schemas.interview_setup import InterviewSetup
 
 ROLE = {"title": "Laboratory technician", "responsibilities": ["Maintain instruments", "Log results"],
@@ -30,7 +37,7 @@ def test_includes_persona_difficulty_and_focus_but_never_the_questions():
     assert "leadership, impact & metrics" in text
     assert "Quick feedback bar (Stretch)" in text
     assert "base the quick feedback's strength or fix on them" in text
-    # The controller hands out one question at a time, so the model can't run ahead to a later one.
+    # Each question task adds only its own question, so the model can't run ahead to a later one.
     assert "Tell me about a hard calibration." not in text and "How do you check results?" not in text
     assert live_question_blocks(inputs()) == ("<question>\nTell me about a hard calibration.\n</question>",
                                               "<question>\nHow do you check results?\n</question>")
@@ -65,16 +72,31 @@ def test_masks_known_contact_and_escapes_supplied_text():
     assert "&lt;/question&gt;" in text
 
 
-def test_the_interviewer_has_no_tools_and_speaks_only_the_turn_it_is_given():
-    """The controller decides every step; the interviewer never moves the interview itself."""
-    text = build_live_instructions(inputs())
-    lower = " ".join(text.split()).lower()
-    for tool in ("ask_follow_up", "finish_answer", "repeat_question", "next_question", "give_feedback", "offer_menu",
-                 "give_hint", "retry_question", "tool"):
-        assert tool not in lower
-    assert "you only ever speak when the interview system asks you to" in lower
-    assert "never add another step of your own" in lower
-    assert "never give feedback or coaching unless the turn asks for it" in lower
+def test_the_model_runs_each_question_and_records_steps_with_its_tools():
+    """The model owns the flow; the tools only record what it did."""
+    lower = " ".join(build_live_instructions(inputs()).split()).lower()
+    for tool in ("keep_listening", "ask_follow_up", "give_feedback", "retry_question", "next_question",
+                 "end_interview"):
+        assert tool in lower
+    assert "call a tool only for what really happened" in lower
+    assert "if a tool says it can't do something, do what it suggests instead" in lower
+    assert "when they pause but have not finished their answer or point, call keep_listening" in lower
+    assert "if you are unsure, keep listening" in lower
+    assert "never mention tools" in lower
+
+
+def test_a_question_task_adds_only_its_question_and_its_limits():
+    base = build_live_instructions(inputs())
+    questions = live_question_blocks(inputs())
+    first = question_instructions(base, questions=questions, position=0, total=2, answer_cap=3, retries_left=2)
+    assert first.startswith(base)
+    assert "This is question 1 of 2." in first and "up to 2 follow-up(s)" in first and "2 retries left" in first
+    assert "Tell me about a hard calibration." in first and "How do you check results?" not in first
+    last = question_instructions(base, questions=questions, position=1, total=2, answer_cap=1, retries_left=0)
+    assert "It is the last question." in last and "allows no follow-ups" in last and "no retries left" in last
+    with pytest.raises(ContextLimitExceeded):
+        question_instructions(base + "x" * 130_000, questions=questions, position=0, total=2, answer_cap=1,
+                              retries_left=2)
 
 
 def test_describes_coaching_in_prose():
@@ -102,22 +124,17 @@ def test_each_persona_talks_probes_and_coaches_differently():
 
 def test_tells_the_interviewer_to_answer_the_candidates_own_questions():
     lower = " ".join(build_live_instructions(inputs()).split()).lower()
-    assert "answer something the candidate asked" in lower
+    assert "the candidate can ask you things at any time" in lower
     assert "never give the answer to an interview question" in lower
     assert "clarify terms or what you are looking for, or give a small hint" in lower
-    assert "never ignore their question or turn it back on them" in lower
 
 
 def test_follow_ups_fit_the_kind_of_question():
-    """A follow-up about "your part" made no sense after a hypothetical design question. The turn
-    decider chooses follow-ups now, so its instructions carry the rule."""
-    from prompts.live_turn_decider import LIVE_TURN_DECIDER_INSTRUCTIONS
-
-    lower = " ".join(LIVE_TURN_DECIDER_INSTRUCTIONS.split()).lower()
+    """A follow-up about "your part" made no sense after a hypothetical design question."""
+    lower = " ".join(build_live_instructions(inputs()).split()).lower()
     assert "for a hypothetical, technical or knowledge question, ask about their approach" in lower
     assert "unless they described their own past work" in lower
 
 
 def test_the_first_greeting_never_thanks_the_candidate_for_something_they_did_not_say():
-    first = opening_instructions(0, "<question>\nHow would you design it?\n</question>")
-    assert "have not said anything yet" in first and "do not thank them" in first
+    assert "have not said anything yet" in OPENING_FIRST and "do not thank them" in OPENING_FIRST

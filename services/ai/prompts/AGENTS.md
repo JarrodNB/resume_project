@@ -68,14 +68,11 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
 
 - `summary_generation_instructions.py` — versioned evidence-only missing-summary writing instructions.
 
-- `live_interviewer_instructions.py` — versioned live practice-interviewer framing: no tools, speaks only the turn the
-  controller asks for and never moves the interview itself, says "Quick feedback:" before coaching, never sees
-  career references; supplied text is data.
-  `LIVE_INTERVIEWER_PROMPT_VERSION` also covers `live_interviewer_turns.py`, and the agent records it on the
-  `live_interview.session` span.
-- `live_interviewer_turns.py` — the live controller's turn instructions (ask question N, ask a given follow-up, answer
-  the candidate's question, quick feedback, the coaching menu, hints, retries, nudges, check-ins, wrap-ups, welcome
-  back); same prompt version as the framing.
-- `live_turn_decider.py` — `LIVE_TURN_DECIDER_PROMPT_VERSION`, the turn decider's intent rules (when unsure, still
-  answering; follow-ups fit the question type) and `turn_decider_input`, the readable input (phase, question, this
-  question's prompts and answers, the interviewer's last words, the newest turn, an optional silence note).
+- `live_interviewer_instructions.py` — versioned framing for the model-led live interviewer: it runs each question
+  (ask, listen, follow up when useful, "Quick feedback:" with one strength and one fix, act on the candidate's
+  choice) and records those steps with its tools; never gives the model answer, never sees career references;
+  supplied text is data. `LIVE_INTERVIEWER_PROMPT_VERSION` also covers `live_interviewer_turns.py`, and the agent
+  records it on the `live_interview.session` span.
+- `live_interviewer_turns.py` — the current question's section (`question_section`: question N of M, follow-ups and
+  retries allowed) and the step texts code starts (open, retry or resume a question, the time
+  warning, a check-in, welcome back, the closing by reason); same prompt version as the framing.

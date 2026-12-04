@@ -1,0 +1,57 @@
+# Synthetic candidates for evals/run_interview_preparation_evals.py. `recent_questions` are main
+# questions from the candidate's earlier interviews, mostly for other jobs; the new plan must not
+# ask their themes again in other words. All people, employers and projects are invented.
+
+- name: ai_engineer_new_job_after_three_deadline_openers
+  library:
+    - "AI engineer at a hiring software startup. Shipped a resume-tailoring feature in three weeks for a launch by cutting multi-language support and a custom ranking model."
+    - "Built an evaluation suite with LLM-as-judge rubrics and golden datasets that caught prompt regressions before release."
+    - "Designed a RAG pipeline over 40,000 support articles with hybrid search and citation checks."
+    - "Added guardrails for PII masking and prompt injection screening on all user text sent to models."
+    - "Mentored two junior engineers and ran the team's weekly incident review after a model outage."
+  job:
+    title: "Senior AI Engineer"
+    company: "Northwind Health"
+    requirements:
+      - "Experience shipping LLM features to production"
+      - "Evaluation and monitoring of model quality"
+      - "Collaboration with product and clinical stakeholders"
+  recent_questions:
+    - "I'd love to hear about a time you shipped an AI capability under a tight deadline. How did you decide what to simplify, and what did you learn?"
+    - "Describe a situation where you had to make a significant architecture tradeoff to deliver an AI product under time pressure."
+    - "Tell me about a time you chose a fast prototype over a more robust approach to meet a deadline. How did it turn out?"
+    - "How would you design retrieval for a large document set so answers stay grounded?"
+
+- name: fictional_role_after_deadline_and_conflict_practice
+  library:
+    - "Backend developer for five years at a logistics company. Delivered a route-pricing service on an urgent timeline by dropping a planned admin dashboard."
+    - "Led the migration of a monolith's billing module to its own service with zero downtime."
+    - "Wrote the team's on-call runbooks and reduced repeat incidents by adding alerts on queue depth."
+    - "Resolved a disagreement with the data team over event schemas by proposing a versioned contract."
+  recent_questions:
+    - "Describe a situation where you had to deliver a software feature under a tight deadline. How did you choose what to leave out?"
+    - "Tell me about a disagreement with another team and how you resolved it."
+    - "Could you share an example of a technical decision you made under a tight deadline? What guided your choice?"
+
+- name: barista_after_rush_hour_questions
+  library:
+    - "Barista for two years at a busy downtown cafe. Handles the morning rush on the espresso bar."
+    - "Trained three new staff on drink recipes and opening checklists."
+    - "Suggested a new order-ticket layout that the manager adopted."
+  job:
+    title: "Shift Supervisor"
+    company: "Corner Coffee Co."
+    responsibilities:
+      - "Run shifts and keep service quick during busy periods"
+      - "Train and support team members"
+  recent_questions:
+    - "Tell me about a time you kept service moving during a very busy rush."
+    - "How do you stay calm and organised when the line is out the door?"
+
+- name: first_interview_has_no_history
+  library:
+    - "Data analyst at a retailer. Built weekly sales dashboards and automated a stock forecast in Python."
+    - "Presented a pricing analysis to regional managers that changed discount timing."
+  job:
+    title: "Analytics Engineer"
+  recent_questions: []

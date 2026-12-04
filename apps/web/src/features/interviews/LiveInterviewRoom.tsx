@@ -2,11 +2,9 @@
  * LiveKit (see useLiveInterviewRoom). It shows the connection state (on a moving waiting line
  * until the interviewer's first words, so the start never looks stuck), then captions (which the
  * candidate can hide), "Question N of M" and the counted time left from the interviewer agent
- * (with an announced warning at about 2 minutes left) and a mute button. After the
- * interviewer's spoken feedback on a question, it shows the two choices left (Try again, and Move on, or
- * Finish interview after the last question)
- * while the agent says the menu is offered; once the
- * candidate has started answering it offers "How was that?". Each button sends the same choice as saying it. The
+ * (with an announced warning at about 2 minutes left) and a mute button. There are no coaching
+ * buttons: the candidate asks for feedback, another go or to move on out loud, and the
+ * interviewer leads it. The
  * career references panel works exactly as in the turn-based room, for the prompt the agent
  * saved. If the interviewer hasn't joined within 15 seconds (or left and hasn't come back within
  * 15 seconds; the room then says it left), or joining fails, it offers to
@@ -34,7 +32,7 @@ import { InterviewCareerReferences } from './InterviewCareerReferences'
 import { AiWaitingLine } from '@/components/AiWaitingLine'
 import { LiveCaptions } from './LiveCaptions'
 import { InterviewerFace } from './InterviewerFace'
-import { useLiveInterviewRoom, type LiveInterviewRoom as LiveRoom, type LiveMenuOption } from './useLiveInterviewRoom'
+import { useLiveInterviewRoom, type LiveInterviewRoom as LiveRoom } from './useLiveInterviewRoom'
 import { useStartInterview } from './useInterviewSession'
 import { SILENCE_LENGTH_OPTIONS, useInterviewMicSettings } from './useInterviewMicSettings'
 
@@ -71,7 +69,7 @@ export function LiveInterviewRoom({ interview }: { interview: InterviewSnapshotF
   const { reply } = currentInterviewPrompt(interview)
   return <section aria-labelledby="live-interview-title" className="interview-stage grid gap-4">
     <h2 id="live-interview-title" className="text-xl font-semibold">Live interview</h2>
-    {!showFallback && room.status !== 'failed' && <InterviewerFace mood={starting ? 'thinking' : room.interviewerSpeaking ? 'speaking' : room.agentJoined && room.progress.phase === 'answering' ? 'listening' : 'idle'} voiceLevel={room.interviewerVoiceLevel} />}
+    {!showFallback && room.status !== 'failed' && <InterviewerFace mood={starting ? 'thinking' : room.interviewerSpeaking ? 'speaking' : room.agentJoined && room.progress.phase === 'interviewing' ? 'listening' : 'idle'} voiceLevel={room.interviewerVoiceLevel} />}
     {!showFallback && (starting
       ? <AiWaitingLine key={message} captions={[message.replace(/…$/, '')]} statusLabel={message} />
       : <p role="status" className="text-sm">{message}</p>)}
@@ -106,9 +104,9 @@ function minutesAndSeconds(seconds: number) {
 }
 
 /** Progress from the agent's attributes (zero-based position shown as "Question N of M"), the
- * time left and its warning, mute, the coaching choices and captions. */
+ * time left and its warning, mute and captions. */
 function LiveRoomControls({ room }: { room: LiveRoom }) {
-  const { questionPosition, questionTotal, phase, menuOffered, secondsLeft, timeWarning, answerHeard } = room.progress
+  const { questionPosition, questionTotal, secondsLeft, timeWarning } = room.progress
   return <div className="grid gap-3">
     <div className="flex flex-wrap items-center justify-center gap-3">
       {questionPosition !== null && questionTotal !== null && <p className="text-sm font-medium">Question {questionPosition + 1} of {questionTotal}</p>}
@@ -116,7 +114,6 @@ function LiveRoomControls({ room }: { room: LiveRoom }) {
       <Button variant="outline" className="min-h-11" aria-pressed={room.muted} onClick={() => void room.mute(!room.muted)}>
         {room.muted ? <MicOff aria-hidden="true" /> : <Mic aria-hidden="true" />}Mute microphone
       </Button>
-      {phase === 'answering' && answerHeard && <Button variant="outline" className="min-h-11" disabled={room.choosing} onClick={() => void room.choose('feedback')}>How was that?</Button>}
     </div>
     {room.audioBlocked && <div className="grid justify-items-center gap-2">
       <p role="status" className="text-sm">Enable audio to hear your interviewer.</p>
@@ -124,27 +121,7 @@ function LiveRoomControls({ room }: { room: LiveRoom }) {
     </div>}
     {room.audioError && <p role="alert" className="text-sm text-destructive">{room.audioError}</p>}
     {timeWarning && <p role="alert" className="text-center text-sm font-semibold">About 2 minutes left. Start wrapping up.</p>}
-    {menuOffered && <CoachingMenu room={room} />}
-    {room.chooseError && <p role="alert" className="text-sm text-destructive">{room.chooseError}</p>}
     <LiveCaptions captions={room.captions} />
-  </div>
-}
-
-/** The choices after the interviewer's feedback. After the last question, moving on finishes the interview. */
-function menuChoices(lastQuestion: boolean): { option: LiveMenuOption; label: string }[] {
-  return [{ option: 'retry', label: 'Try again' }, { option: 'next', label: lastQuestion ? 'Finish interview' : 'Move on' }]
-}
-
-/** The choices after the interviewer's feedback; the interviewer waits until one is made. */
-function CoachingMenu({ room }: { room: LiveRoom }) {
-  const headingId = useId()
-  const { questionPosition, questionTotal } = room.progress
-  const lastQuestion = questionPosition !== null && questionTotal !== null && questionPosition + 1 >= questionTotal
-  return <div role="group" aria-labelledby={headingId} className="grid justify-items-center gap-2">
-    <p id={headingId} className="text-sm font-medium">What would you like to do next?</p>
-    <div className="flex flex-wrap justify-center gap-2">
-      {menuChoices(lastQuestion).map(({ option, label }) => <Button key={option} type="button" className="min-h-11" variant={option === 'next' ? 'default' : 'outline'} disabled={room.choosing} onClick={() => void room.choose(option)}>{label}</Button>)}
-    </div>
   </div>
 }
 

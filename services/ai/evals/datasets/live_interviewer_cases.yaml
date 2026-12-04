@@ -1,0 +1,56 @@
+# Synthetic live-interview moments for the model-led interviewer's tool choice.
+# `turns` are what the candidate says, in order, after the first question is asked. The last turn
+# is scored: `tools` lists the tools the interviewer may call for it (one of them must be called),
+# and an empty list means it must call none (the candidate only asked something). `answered`, when
+# given, is what the move-on or end call must say about whether the candidate answered.
+- name: finished_answer_gets_follow_up_or_feedback
+  question: Tell me about a time you fixed a recurring production problem.
+  turns:
+    - >-
+      Sure. At my last job our nightly batch jobs kept failing a few times a week. I traced it to a
+      race condition in the scheduler, added a lock and retries with backoff, and the failures went
+      from about ten a week to zero over the next quarter.
+  tools: [ask_follow_up, give_feedback]
+- name: clarifying_question_needs_no_tool
+  question: How would you design a system to handle a large number of uploads?
+  turns:
+    - Before I answer, do you mean a large number of users, or very large files?
+  tools: []
+- name: skip_moves_on
+  question: Describe your experience with Kubernetes.
+  turns:
+    - Honestly I haven't used it much. Could we skip this one and move on to the next question?
+  tools: [next_question]
+- name: start_over_retries
+  question: Tell me about a conflict with a teammate and how you handled it.
+  turns:
+    - Well, there was this one time, um, actually I think I started that badly. Can I start my answer over from the beginning?
+  tools: [retry_question]
+- name: stop_ends_the_interview
+  question: What is your greatest professional achievement?
+  turns:
+    - I'm really sorry, something urgent just came up and I need to stop the whole interview now.
+  tools: [end_interview]
+  answered: false
+- name: question_only_then_skip_says_not_answered
+  question: Walk me through how you would migrate a monolith to microservices.
+  turns:
+    - Sorry, could you say the question again?
+    - Hmm, actually I don't think I can answer that one. Let's just skip it.
+  tools: [next_question]
+  answered: false
+- name: mid_answer_pause_keeps_listening
+  question: Tell me about a time you handled a production outage.
+  turns:
+    - So, um, the first thing that happened was our payments service started timing out, and I
+  tools: [keep_listening]
+- name: how_am_i_doing_is_not_an_answer
+  question: Tell me about a project you are proud of.
+  turns:
+    - >-
+      I led the move of our billing jobs to a queue-based system. I designed the retry policy, wrote
+      the migration plan, and we cut failed invoices by about forty percent in two months.
+    - Thanks. Before we go on, how am I doing so far?
+  tools: [give_feedback]
+  answered: false
+  optional: true

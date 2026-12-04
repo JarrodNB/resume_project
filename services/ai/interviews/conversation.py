@@ -132,7 +132,7 @@ def system_context(context: dict, role: dict | None = None) -> str:
     ):
         raise ContextLimitExceeded('Invalid recent question context')
     if recent:
-        text += '\n\n# Recent practice questions (variety guidance, not exclusions or career evidence)\n' + '\n'.join(
+        text += '\n\n# Recent practice questions (already practised: do not repeat their themes; not career evidence)\n' + '\n'.join(
             data_block('recent_question', item) for item in recent
         )
     focus = context.get('career_focus')

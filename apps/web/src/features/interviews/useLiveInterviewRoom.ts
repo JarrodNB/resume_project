@@ -7,9 +7,8 @@
  * two-minute warning flag) the agent publishes as participant attributes, and lets the candidate mute. Leaving the page disconnects the room.
  * For the drawn interviewer it reports whether the interviewer is speaking (LiveKit's active speakers) and
  * `interviewerVoiceLevel()`, the interviewer's current volume measured from its audio track (0 when silent or unknown).
- * `choose(option)` sends a coaching-menu button (Try again, Move on) or "How was that?" to the agent over the same RPC (`interview.choose`), with the
- * room state counter (`cd.state_seq`) the room showed for it; the agent then speaks the choice. A click
- * that landed after the interview moved on by voice answers `ignored`, which is not an error. `end()` asks the agent to end the interview (`{"option":"end"}`), then calls
+ * Retrying a question, moving on and asking for feedback happen by voice only: the interviewer leads them.
+ * `end()` asks the agent to end the interview over the RPC `interview.choose` (`{"option":"end"}`), then calls
  * Rails' `endLiveInterview`. With no agent in the room, or when the RPC fails with an error, that
  * call comes at once; otherwise it waits for the agent's own finish (at most 35 seconds, while
  * the page shows "Ending…"). `endLiveInterview` finishes the interview itself when the agent is
@@ -32,13 +31,10 @@ export type LiveRoomStatus = 'joining' | 'connecting' | 'connected' | 'reconnect
 /** One caption line. A segment's interim text is replaced by its later or final text. */
 export interface LiveCaption { id: string; speaker: 'candidate' | 'interviewer'; text: string }
 /** Where the interview stands, as the agent last published it. `questionPosition` is zero-based;
- * `menuOffered` is true while the interviewer waits for the candidate's coaching-menu choice.
- * `secondsLeft` is the lower of the session's counted time left (menu waits are free) and the
- * user's live allowance left, refreshed about every 5 seconds; `timeWarning` turns on once about
- * 2 minutes of either are left. */
-export interface LiveRoomProgress { questionPosition: number | null; questionTotal: number | null; phase: string | null; stateSeq: number | null; menuOffered: boolean; secondsLeft: number | null; timeWarning: boolean; answerHeard: boolean }
-/** A coaching-menu button or "How was that?" (`feedback`). */
-export type LiveMenuOption = 'retry' | 'next' | 'feedback'
+ * `phase` is `interviewing` while a question is under way (then `closing`, `ended`).
+ * `secondsLeft` is the session's counted time left (time away from the room is not counted),
+ * refreshed about every 5 seconds; `timeWarning` turns on once about 2 minutes are left. */
+export interface LiveRoomProgress { questionPosition: number | null; questionTotal: number | null; phase: string | null; secondsLeft: number | null; timeWarning: boolean }
 interface LiveRoomState {
   status: LiveRoomStatus
   /** Rails opened a live room (signed a join token) at least once, so there is a room End interview can finish. */
@@ -55,16 +51,11 @@ interface LiveRoomState {
   audioError: string | null
   ending: boolean
   endError: string | null
-  choosing: boolean
-  chooseError: string | null
 }
 export interface LiveInterviewRoom extends LiveRoomState {
   mute: (on: boolean) => Promise<void>
   /** Called directly from a click so the browser can authorize audio playback. */
   enableAudio: () => Promise<void>
-  /** Sends a menu choice to the interviewer; resolves true once the agent answered (accepted, or
-   * ignored because the interview had already moved on). */
-  choose: (option: LiveMenuOption) => Promise<boolean>
   /** Ends the interview; resolves true once Rails has finished it (completed or abandoned). */
   end: () => Promise<boolean>
   /** After a dropped connection, joins the same room again. */
@@ -75,15 +66,12 @@ export interface LiveInterviewRoom extends LiveRoomState {
 
 /** Keep the screen and memory bounded in a long interview. */
 const MAX_CAPTIONS = 50
-const NO_PROGRESS: LiveRoomProgress = { questionPosition: null, questionTotal: null, phase: null, stateSeq: null, menuOffered: false, secondsLeft: null, timeWarning: false, answerHeard: false }
+const NO_PROGRESS: LiveRoomProgress = { questionPosition: null, questionTotal: null, phase: null, secondsLeft: null, timeWarning: false }
 /** How long End interview waits for the agent's answer. The agent may first spend up to 30 seconds
  * delivering the last answer, usage and its finish to Rails (`DELIVERY_WAIT_SECONDS` in
  * services/ai/live_interviews/agent.py), so this is that wait plus room for the round trip. Finishing
  * through Rails sooner could abandon an answered interview and drop its last usage. */
 export const LIVE_END_AGENT_TIMEOUT_MS = 35_000
-/** How long a menu choice waits for the agent before it is reported as not received. */
-const LIVE_CHOICE_TIMEOUT_MS = 8_000
-const CHOICE_FAILED = 'Your interviewer didn’t get that choice. Try again or say it out loud.'
 
 /** Rejects if `promise` hasn't settled within `ms` (LiveKit clamps its own RPC timeout to 8 s or more). */
 function within<T>(promise: Promise<T>, ms: number) {
@@ -97,11 +85,11 @@ function wholeNumber(value: string | undefined) {
   return Number.isInteger(number) && number >= 0 ? number : null
 }
 
-/** The agent publishes `cd.question_position`, `cd.question_total`, `cd.phase`, `cd.state_seq`,
- * `cd.menu_offered`, `cd.seconds_left`, `cd.time_warning` and `cd.answer_heard` as strings. */
+/** The agent publishes `cd.question_position`, `cd.question_total`, `cd.phase`, `cd.seconds_left`
+ * and `cd.time_warning` as strings. */
 function agentProgress(attributes: Record<string, string>): LiveRoomProgress {
-  return { questionPosition: wholeNumber(attributes['cd.question_position']), questionTotal: wholeNumber(attributes['cd.question_total']), phase: attributes['cd.phase'] ?? null, stateSeq: wholeNumber(attributes['cd.state_seq']),
-    menuOffered: attributes['cd.menu_offered'] === 'true', secondsLeft: wholeNumber(attributes['cd.seconds_left']), timeWarning: attributes['cd.time_warning'] === 'true', answerHeard: attributes['cd.answer_heard'] === 'true' }
+  return { questionPosition: wholeNumber(attributes['cd.question_position']), questionTotal: wholeNumber(attributes['cd.question_total']), phase: attributes['cd.phase'] ?? null,
+    secondsLeft: wholeNumber(attributes['cd.seconds_left']), timeWarning: attributes['cd.time_warning'] === 'true' }
 }
 
 function agentIn(livekit: Room | null) {
@@ -116,7 +104,7 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
   const [join] = useMutation(JOIN_LIVE_INTERVIEW)
   const [endLive] = useMutation(END_LIVE_INTERVIEW)
   const client = useApolloClient()
-  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, interviewerSpeaking: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, audioBlocked: false, audioError: null, ending: false, endError: null, choosing: false, chooseError: null })
+  const [room, setRoom] = useState<LiveRoomState>({ status: 'joining', roomOpened: false, agentJoined: false, agentLeft: false, interviewerSpeaking: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, audioBlocked: false, audioError: null, ending: false, endError: null })
   const livekitRef = useRef<Room | null>(null)
   const connectRef = useRef<(() => Promise<boolean>) | null>(null)
   /** Measures the interviewer's audio track while it is subscribed. */
@@ -125,9 +113,6 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
   const mutedRef = useRef(false)
   /** The candidate's silence length, published when the room connects and again whenever it changes. */
   const silenceRef = useRef(silenceSeconds)
-  /** The progress the room last showed, whose state counter a choice echoes so the agent can ignore a stale click. */
-  const shownProgressRef = useRef(NO_PROGRESS)
-  useEffect(() => { shownProgressRef.current = room.progress }, [room.progress])
   useEffect(() => {
     let cancelled = false
     // The browser's echo cancellation keeps the interviewer's voice from the speakers out of the
@@ -253,22 +238,6 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
       if (livekitRef.current === livekit) setRoom((previous) => ({ ...previous, audioBlocked: true, audioError: 'Audio could not start. Select Enable audio to try again.' }))
     }
   }, [])
-  const choose = useCallback(async (option: LiveMenuOption) => {
-    setRoom((previous) => ({ ...previous, choosing: true, chooseError: null }))
-    const livekit = livekitRef.current
-    const agent = agentIn(livekit)
-    let sent = false
-    const { stateSeq } = shownProgressRef.current
-    if (livekit && agent) {
-      try {
-        const payload = JSON.stringify({ option, state_seq: stateSeq })
-        await within(livekit.localParticipant.performRpc({ destinationIdentity: agent.identity, method: 'interview.choose', payload }), LIVE_CHOICE_TIMEOUT_MS)
-        sent = true
-      } catch { /* Reported below; the candidate can retry or say the choice. */ }
-    }
-    setRoom((previous) => ({ ...previous, choosing: false, chooseError: sent ? null : CHOICE_FAILED }))
-    return sent
-  }, [])
   const end = useCallback(async () => {
     setRoom((previous) => ({ ...previous, ending: true, endError: null }))
     const livekit = livekitRef.current
@@ -305,5 +274,5 @@ export function useLiveInterviewRoom(interviewId: string, silenceSeconds: number
     void client.refetchQueries({ include: [INTERVIEW_QUERY] })
     setRoom((previous) => ({ ...previous, status: 'disconnected' }))
   }, [client])
-  return { ...room, mute, enableAudio, choose, end, rejoin, interviewerVoiceLevel }
+  return { ...room, mute, enableAudio, end, rejoin, interviewerVoiceLevel }
 }

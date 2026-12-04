@@ -21,7 +21,6 @@ one (infra/compose/restart-changed-services.sh), so nothing waits on the drain.
 """
 
 import asyncio
-import logging
 
 from livekit.agents import AgentServer, AgentSession, JobContext, JobProcess
 from livekit.plugins import openai
@@ -41,23 +40,12 @@ from telemetry.tracing import flush_tracing
 
 
 def prewarm(proc: JobProcess) -> None:
-    """Set up tracing, the voice activity detector and the turn decider's model while the interview
-    process warms up, before any interview. Tracing imports every AI agent module (for contact
-    masking), and the decider's OpenAI model module took 360 ms to import; both blocked a live
-    room's audio loop when they ran at the start of the interview. The VAD is kept in
+    """Set up tracing and the voice activity detector while the interview process warms up, before
+    any interview. Tracing imports every AI agent module (for contact masking), which blocked a live
+    room's audio loop when it ran at the start of the interview. The VAD is kept in
     `proc.userdata` for the interview's session."""
     configure_live_tracing()
     proc.userdata["vad"] = live_vad()
-    import pydantic_ai.models.openai  # noqa: F401 - imported here, not mid-interview
-
-    from agents.live_turn_decider_agent import live_turn_decider_model
-    from live_interviews.settings import DECIDER_MODEL
-
-    try:
-        live_turn_decider_model(DECIDER_MODEL)
-    except Exception as error:  # noqa: BLE001 - built on first use instead
-        logging.getLogger(__name__).warning("Live turn decider model not built at prewarm: %s",
-                                            type(error).__name__)
 
 
 async def entrypoint(ctx: JobContext) -> None:

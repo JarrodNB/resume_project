@@ -391,31 +391,25 @@ def test_preparation_receives_earlier_generic_main_questions(admin_connection):
 
 
 @pytest.mark.parametrize("saved_job", [False, True])
-def test_recent_history_is_owned_and_scoped_by_preparation_kind_and_exact_job(
-    admin_connection, saved_job
-):
+def test_recent_history_is_owned_and_spans_every_job_and_role(admin_connection, saved_job):
+    # Questions from other jobs and fictional roles count, so a new job does not repeat the same opener.
     claim, job = seed(admin_connection, saved_job=saved_job)
-    prior_questions(admin_connection, claim, ["In scope?"], job_id=job,
+    prior_questions(admin_connection, claim, ["Same job?"], job_id=job,
         career_focus="A different focus", setup_config=Jsonb({"question_format": "screening"}))
     other_owner = _insert_user(admin_connection)
     prior_questions(admin_connection, claim, ["Other user?"], job_id=job, user_id=other_owner)
     other_job = _insert(admin_connection, "jobs", user_id=claim.payload.user_id, title="Other job")
     prior_questions(admin_connection, claim, ["Other job?"], job_id=other_job)
-    # A deleted saved job leaves job_id null but must not become generic history.
     prior_questions(admin_connection, claim, ["Deleted job?"], preparation_kind="saved_job")
-    if saved_job:
-        prior_questions(admin_connection, claim, ["Generic question?"])
-    else:
-        prior_questions(admin_connection, claim, ["Saved-job question?"], job_id=other_job)
+    prior_questions(admin_connection, claim, ["Fictional role?"])
     _insert(admin_connection, "interview_session_questions",
         interview_session_id=claim.payload.interview_id, position=0, content="Current session?")
     prior_questions(admin_connection, claim, ["Purged content?"], job_id=job,
         content_purged_at=datetime.now(UTC))
     prior_questions(admin_connection, claim, ["Fixture content?"], job_id=job,
         execution_mode="fake", execution_config=Jsonb(FAKE_CONFIGURATION.model_dump()))
-    assert read_as_reader(admin_connection, claim).payload.preparation_context["recent_questions"] == [
-        "In scope?"
-    ]
+    recent = read_as_reader(admin_connection, claim).payload.preparation_context["recent_questions"]
+    assert sorted(recent) == ["Deleted job?", "Fictional role?", "Other job?", "Same job?"]
 
 
 def test_recent_history_limits_questions_and_orders_by_creation_with_stable_ties(admin_connection):

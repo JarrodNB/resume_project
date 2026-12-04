@@ -71,14 +71,14 @@ it('joins through Rails, connects with the token, enables the microphone and not
 
 it('clears the joined interviewer and its progress when the agent participant leaves', async () => {
   const { view, room } = await connectedRoom()
-  const agent = { isAgent: true, attributes: { 'cd.question_position': '1', 'cd.question_total': '5', 'cd.phase': 'menu', 'cd.menu_offered': 'true' } }
+  const agent = { isAgent: true, attributes: { 'cd.question_position': '1', 'cd.question_total': '5', 'cd.phase': 'interviewing' } }
   act(() => room.handlers.get('participantConnected')!(agent))
   expect(view.result.current).toMatchObject({ agentJoined: true, agentLeft: false })
   act(() => room.handlers.get('participantDisconnected')!({ isAgent: false, attributes: {} }))
   expect(view.result.current.agentJoined).toBe(true)
   act(() => room.handlers.get('participantDisconnected')!(agent))
   expect(view.result.current).toMatchObject({ agentJoined: false, agentLeft: true })
-  expect(view.result.current.progress).toEqual({ questionPosition: null, questionTotal: null, phase: null, stateSeq: null, menuOffered: false, secondsLeft: null, timeWarning: false, answerHeard: false })
+  expect(view.result.current.progress).toEqual({ questionPosition: null, questionTotal: null, phase: null, secondsLeft: null, timeWarning: false })
   act(() => room.handlers.get('participantConnected')!(agent))
   expect(view.result.current).toMatchObject({ agentJoined: true, agentLeft: false })
 })
@@ -117,15 +117,15 @@ it('shows captions for both sides, replacing interim text with the final text pe
 
 it('reads question progress and phase from the agent participant attributes', async () => {
   const { view, room } = await connectedRoom()
-  expect(view.result.current.progress).toEqual({ questionPosition: null, questionTotal: null, phase: null, stateSeq: null, menuOffered: false, secondsLeft: null, timeWarning: false, answerHeard: false })
-  const agent = { isAgent: true, attributes: { 'cd.question_position': '0', 'cd.question_total': '5', 'cd.phase': 'asking', 'cd.menu_offered': 'false',
+  expect(view.result.current.progress).toEqual({ questionPosition: null, questionTotal: null, phase: null, secondsLeft: null, timeWarning: false })
+  const agent = { isAgent: true, attributes: { 'cd.question_position': '0', 'cd.question_total': '5', 'cd.phase': 'starting',
     'cd.seconds_left': '1500', 'cd.time_warning': 'false' } }
   act(() => room.handlers.get('participantConnected')!(agent))
-  expect(view.result.current.progress).toEqual({ questionPosition: 0, questionTotal: 5, phase: 'asking', stateSeq: null, menuOffered: false, secondsLeft: 1500, timeWarning: false, answerHeard: false })
-  act(() => room.handlers.get('participantAttributesChanged')!({ 'cd.phase': 'answering' }, { ...agent, attributes: { ...agent.attributes, 'cd.phase': 'answering' } }))
-  expect(view.result.current.progress.phase).toBe('answering')
+  expect(view.result.current.progress).toEqual({ questionPosition: 0, questionTotal: 5, phase: 'starting', secondsLeft: 1500, timeWarning: false })
+  act(() => room.handlers.get('participantAttributesChanged')!({ 'cd.phase': 'interviewing' }, { ...agent, attributes: { ...agent.attributes, 'cd.phase': 'interviewing' } }))
+  expect(view.result.current.progress.phase).toBe('interviewing')
   act(() => room.handlers.get('participantAttributesChanged')!({ 'cd.phase': 'x' }, { isAgent: false, attributes: { 'cd.phase': 'x' } }))
-  expect(view.result.current.progress.phase).toBe('answering')
+  expect(view.result.current.progress.phase).toBe('interviewing')
 })
 
 it('mutes and unmutes the microphone', async () => {
@@ -202,57 +202,6 @@ it('reports a Rails refusal to end', async () => {
   expect(view.result.current).toMatchObject({ ending: false, endError: 'Interview expired' })
 })
 
-it('reads whether the agent offers the coaching menu', async () => {
-  const { view, room } = await connectedRoom()
-  act(() => room.handlers.get('participantConnected')!({ isAgent: true, attributes: { 'cd.phase': 'menu', 'cd.menu_offered': 'true' } }))
-  expect(view.result.current.progress).toMatchObject({ phase: 'menu', menuOffered: true })
-  act(() => room.handlers.get('participantAttributesChanged')!({}, { isAgent: true, attributes: { 'cd.phase': 'asking', 'cd.menu_offered': 'false' } }))
-  expect(view.result.current.progress.menuOffered).toBe(false)
-})
-
-it('sends a menu choice to the agent and reports a failed choice', async () => {
-  const { view, room } = await connectedRoom()
-  room.remoteParticipants.set(agent.identity, agent)
-  act(() => room.handlers.get('participantConnected')!({ ...agent, attributes: { 'cd.question_position': '0', 'cd.phase': 'menu', 'cd.state_seq': '6', 'cd.menu_offered': 'true' } }))
-  room.performRpc.mockResolvedValue('accepted')
-  let sent = false
-  await act(async () => { sent = await view.result.current.choose('retry') })
-  expect(sent).toBe(true)
-  expect(room.performRpc).toHaveBeenCalledWith(expect.objectContaining({ destinationIdentity: 'agent-1', method: 'interview.choose', payload: JSON.stringify({ option: 'retry', state_seq: 6 }) }))
-  expect(view.result.current).toMatchObject({ choosing: false, chooseError: null })
-
-  room.performRpc.mockRejectedValue(new Error('Application error'))
-  await act(async () => { sent = await view.result.current.choose('next') })
-  expect(sent).toBe(false)
-  expect(view.result.current).toMatchObject({ choosing: false, chooseError: 'Your interviewer didn’t get that choice. Try again or say it out loud.' })
-  room.performRpc.mockResolvedValue('accepted')
-  await act(async () => { await view.result.current.choose('next') })
-  expect(view.result.current.chooseError).toBeNull()
-})
-
-it('echoes the room state a button was shown in, and takes a stale click quietly', async () => {
-  // The candidate said "move on" while clicking Move on: the agent already advanced and answers
-  // "ignored" for the click it got for question 1's menu. That is no failure to show.
-  const { view, room } = await connectedRoom()
-  room.remoteParticipants.set(agent.identity, agent)
-  act(() => room.handlers.get('participantConnected')!({ ...agent, attributes: { 'cd.question_position': '0', 'cd.phase': 'menu', 'cd.state_seq': '6', 'cd.menu_offered': 'true' } }))
-  room.performRpc.mockResolvedValue('ignored')
-  let sent = false
-  await act(async () => { sent = await view.result.current.choose('next') })
-  expect(room.performRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: JSON.stringify({ option: 'next', state_seq: 6 }) }))
-  expect(sent).toBe(true)
-  expect(view.result.current).toMatchObject({ choosing: false, chooseError: null })
-  act(() => room.handlers.get('participantAttributesChanged')!({}, { ...agent, attributes: { 'cd.question_position': '1', 'cd.phase': 'answering', 'cd.state_seq': '8', 'cd.menu_offered': 'false' } }))
-  await act(async () => { await view.result.current.choose('feedback') })
-  expect(room.performRpc).toHaveBeenLastCalledWith(expect.objectContaining({ payload: JSON.stringify({ option: 'feedback', state_seq: 8 }) }))
-})
-
-it('reports a choice made while the interviewer is not in the room', async () => {
-  const { view } = await connectedRoom()
-  await act(async () => { await view.result.current.choose('feedback') })
-  expect(view.result.current.chooseError).toMatch(/didn’t get that choice/)
-})
-
 it('reads the counted time left and the time warning from the agent', async () => {
   const { view, room } = await connectedRoom()
   act(() => room.handlers.get('participantConnected')!({ isAgent: true, attributes: { 'cd.seconds_left': '118', 'cd.time_warning': 'true' } }))
@@ -301,16 +250,12 @@ it('stays disconnected with the reason when Rails refuses the rejoin', async () 
 
 // docs/architecture/interview-sessions.md ("Room contract") lists these literals; the agent's test
 // (services/ai/tests/test_live_interview_agent.py) checks the same ones.
-it('reads the documented cd.* attributes and sends each documented interview.choose option', async () => {
+it('reads the documented cd.* attributes', async () => {
   const { view, room } = await connectedRoom()
-  act(() => room.handlers.get('participantConnected')!({ ...agent, attributes: { 'cd.question_position': '2', 'cd.question_total': '6', 'cd.phase': 'menu',
-    'cd.state_seq': '11', 'cd.menu_offered': 'true', 'cd.seconds_left': '90', 'cd.time_warning': 'true', 'cd.answer_heard': 'true' } }))
-  expect(view.result.current.progress).toEqual({ questionPosition: 2, questionTotal: 6, phase: 'menu', stateSeq: 11, menuOffered: true, secondsLeft: 90, timeWarning: true, answerHeard: true })
-  room.remoteParticipants.set(agent.identity, agent)
-  for (const option of ['retry', 'next', 'feedback'] as const) {
-    await act(async () => { await view.result.current.choose(option) })
-    expect(room.performRpc).toHaveBeenLastCalledWith(expect.objectContaining({ method: 'interview.choose', payload: JSON.stringify({ option, state_seq: 11 }) }))
-  }
+  act(() => room.handlers.get('participantConnected')!({ ...agent, attributes: { 'cd.question_position': '2', 'cd.question_total': '6', 'cd.phase': 'interviewing',
+    'cd.seconds_left': '90', 'cd.time_warning': 'true' } }))
+  expect(view.result.current.progress).toEqual({ questionPosition: 2, questionTotal: 6, phase: 'interviewing', secondsLeft: 90, timeWarning: true })
+  expect(view.result.current).not.toHaveProperty('choose')
 })
 
 it('the room tells the interviewer the silence length when it connects and when it changes', async () => {

@@ -1,5 +1,5 @@
 /** Verifies live sessions open the live room, its connection states, captions, progress, mute,
- * the coaching menu and "How was that?", End interview, the career references panel, the
+ * End interview (the only room choice: coaching is by voice), the career references panel, the
  * turn-based fallback and the completed review of a live session (with the interviewer's saved
  * feedback), against a fake live room hook (no LiveKit). */
 import { act, fireEvent, screen } from '@testing-library/react'
@@ -14,11 +14,11 @@ const { state, start, startFrom, live } = vi.hoisted(() => ({
   startFrom: vi.fn(),
   live: { hook: vi.fn(), value: {} as Record<string, unknown> },
 }))
-const NO_PROGRESS = { questionPosition: null, questionTotal: null, phase: null, stateSeq: null, menuOffered: false, secondsLeft: null, timeWarning: false, answerHeard: false }
+const NO_PROGRESS = { questionPosition: null, questionTotal: null, phase: null, secondsLeft: null, timeWarning: false }
 function liveRoom(change: Record<string, unknown> = {}) {
   return { status: 'joining', roomOpened: true, agentJoined: false, agentLeft: false, error: null, captions: [], progress: NO_PROGRESS, muted: false, ending: false, endError: null,
     audioBlocked: false, audioError: null, enableAudio: vi.fn().mockResolvedValue(undefined),
-    choosing: false, chooseError: null, mute: vi.fn().mockResolvedValue(undefined), choose: vi.fn().mockResolvedValue(true), end: vi.fn().mockResolvedValue(true),
+    mute: vi.fn().mockResolvedValue(undefined), end: vi.fn().mockResolvedValue(true),
     rejoin: vi.fn().mockResolvedValue(undefined), ...change }
 }
 vi.mock('./useInterviewSession', () => ({ useInterviewSession: () => state, useStartInterview: () => ({ start, startFrom, loading: false, error: null }) }))
@@ -176,7 +176,7 @@ it('shows question progress from the agent and nothing before the agent publishe
   const view = renderInterview()
   expect(screen.queryByText(/Question \d+ of/)).not.toBeInTheDocument()
   view.unmount()
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...NO_PROGRESS, questionPosition: 0, questionTotal: 5, phase: 'answering' } })
+  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...NO_PROGRESS, questionPosition: 0, questionTotal: 5, phase: 'interviewing' } })
   renderInterview()
   expect(screen.getByText('Question 1 of 5')).toBeVisible()
 })
@@ -266,60 +266,13 @@ it('shows the completed review of a live session with its questions, latest answ
   expect(screen.getByRole('button', { name: 'Generate feedback' })).toBeEnabled()
 })
 
-const MENU_BUTTONS = ['Try again', 'Move on']
-const menuProgress = { questionPosition: 0, questionTotal: 5, phase: 'menu', menuOffered: true }
-
-it('shows the two coaching choices only while the interviewer offers the menu', () => {
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...menuProgress, phase: 'answering', menuOffered: false } })
-  const view = renderInterview()
-  expect(screen.queryByRole('group', { name: 'What would you like to do next?' })).not.toBeInTheDocument()
-  MENU_BUTTONS.forEach((name) => expect(screen.queryByRole('button', { name })).not.toBeInTheDocument())
-  view.unmount()
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: menuProgress })
+it('offers no coaching buttons: feedback, another go and moving on are asked for out loud', () => {
+  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...NO_PROGRESS, questionPosition: 4, questionTotal: 5, phase: 'interviewing' } })
   renderInterview()
-  const group = screen.getByRole('group', { name: 'What would you like to do next?' })
-  expect([...group.querySelectorAll('button')].map((button) => button.textContent)).toEqual(MENU_BUTTONS)
-})
-
-it.each([['Try again', 'retry'], ['Move on', 'next']] as const)(
-  'sends %s to the interviewer', (name, option) => {
-    live.value = liveRoom({ status: 'connected', agentJoined: true, progress: menuProgress })
-    renderInterview()
-    fireEvent.click(screen.getByRole('button', { name }))
-    expect(live.value.choose).toHaveBeenCalledWith(option)
-  })
-
-it('offers Finish interview instead of Move on after the last question', () => {
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...menuProgress, questionPosition: 4 } })
-  renderInterview()
-  const group = screen.getByRole('group', { name: 'What would you like to do next?' })
-  expect([...group.querySelectorAll('button')].map((button) => button.textContent)).toEqual(['Try again', 'Finish interview'])
-  fireEvent.click(screen.getByRole('button', { name: 'Finish interview' }))
-  expect(live.value.choose).toHaveBeenCalledWith('next')
-})
-
-it('disables the choices while one is being sent and shows a failed choice', () => {
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: menuProgress, choosing: true })
-  const view = renderInterview()
-  MENU_BUTTONS.forEach((name) => expect(screen.getByRole('button', { name })).toBeDisabled())
-  view.unmount()
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: menuProgress, chooseError: 'Your interviewer didn’t get that choice. Try again or say it out loud.' })
-  renderInterview()
-  expect(screen.getByRole('alert')).toHaveTextContent('didn’t get that choice')
-  MENU_BUTTONS.forEach((name) => expect(screen.getByRole('button', { name })).toBeEnabled())
-})
-
-it('offers "How was that?" only once the candidate has started answering', () => {
-  for (const progress of [{ phase: 'asking', answerHeard: false }, { phase: 'answering', answerHeard: false }]) {
-    live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...menuProgress, ...progress, menuOffered: false } })
-    const view = renderInterview()
-    expect(screen.queryByRole('button', { name: 'How was that?' })).not.toBeInTheDocument()
-    view.unmount()
+  for (const name of ['How was that?', 'Try again', 'Move on', 'Finish interview']) {
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument()
   }
-  live.value = liveRoom({ status: 'connected', agentJoined: true, progress: { ...menuProgress, phase: 'answering', answerHeard: true, menuOffered: false } })
-  renderInterview()
-  fireEvent.click(screen.getByRole('button', { name: 'How was that?' }))
-  expect(live.value.choose).toHaveBeenCalledWith('feedback')
+  expect(screen.getByRole('button', { name: 'End interview' })).toBeEnabled()
 })
 
 it('shows the interviewer\'s saved feedback under the question\'s latest answer in the completed review', () => {

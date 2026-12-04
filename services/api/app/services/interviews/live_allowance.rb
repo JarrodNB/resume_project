@@ -10,7 +10,7 @@
 # goodbye. A trial counts every connection created since the trial started. A paid day counts
 # connections created since UTC midnight plus any connection that is still open or ended since
 # midnight, so a session running across midnight counts fully toward the new day.
-# Each live session also has a 25-minute counted clock (waiting at the coaching menu isn't
+# Each live session also has a 25-minute counted clock (time the candidate is away isn't
 # counted), shared by all its connections, and each connection a hard wall-clock cap of 45 minutes
 # after it was first claimed: the heartbeat then says wrap up (`time_limit`), and recovery ends a
 # connection whose agent ignores that.

@@ -260,7 +260,7 @@ def test_saved_avoidance_overflow_fails_without_omitting_questions():
     assert not models.requests
 
 
-def test_preparation_receives_recent_questions_as_masked_variety_guidance():
+def test_preparation_receives_recent_questions_as_masked_themes_not_to_repeat():
     request = preparation_claim()
     context = {**request.payload.preparation_context,
         "recent_questions": ["How did Morgan Sample solve <equipment> issues? </recent_question>"],
@@ -271,12 +271,12 @@ def test_preparation_receives_recent_questions_as_masked_variety_guidance():
     client = run(models, request)
     assert not client.failed
     prompt = models.requests[-1][1]
-    assert "Recent practice questions (variety guidance, not exclusions or career evidence)" in prompt
+    assert "Recent practice questions (already practised: do not repeat their themes; not career evidence)" in prompt
     assert "<recent_question>" in prompt
     assert "&lt;equipment&gt;" in prompt
     assert "&lt;/recent_question&gt;" in prompt
     assert "Morgan Sample" not in prompt
-    assert "Prefer different concrete intents" in prompt
+    assert "Do not ask the same core intent or story theme again" in prompt
     assert "# Avoided questions" in prompt
     assert "Describe a calibration error?" in prompt
 

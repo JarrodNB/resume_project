@@ -229,4 +229,8 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   and, where a case says, `answered` on the move-on or end call. Paid by default, about
   US$0.01 a run (it prints the cost); it measures tool choice only, not speech or coaching quality. `--offline` checks
   the fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_interviewer_evals`.
+- `run_interview_preparation_evals.py` / `datasets/interview_preparation_cases.yaml` — four synthetic candidates run through the
+  production spoken-interview preparation agent, each with questions practised in earlier interviews (mostly for other jobs).
+  An independent judge scores `recent_theme_avoided` (no recent theme asked again in other words) and `role_fit`.
+  Paid, a few cents a run. `docker compose run --rm ai-worker python -m evals.run_interview_preparation_evals`.
 - `run_interview_memory_anchor_evals.py` checks three synthetic fixtures offline by default; `--live` invokes the production anchor agent once per case. Covers behavioral labels, knowledge without forced story labels, and uncertain outcomes. Offline fixture success does not establish model quality.

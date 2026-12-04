@@ -38,8 +38,12 @@ and expired-but-not-yet-purged questions remain useful history. Deleted saved jo
 generic history. Cleanup removes expired content, so this is variety guidance over retained
 questions rather than permanent history or a guarantee of novelty.
 
-Recent questions enter separate escaped, contact-masked data blocks as variety guidance,
-not candidate evidence or strict exclusions; explicitly avoided questions stay strict exclusions.
+Recent main questions come from the user's 20 newest questions across every earlier real
+interview, whatever its job or fictional role, so a new job does not start with an empty
+history and repeat the same opener. They enter separate escaped, contact-masked data blocks; the
+prompt tells the model not to ask their core intent or story theme again in other words, except
+when the target role leaves nothing else to ask. They are not candidate evidence. Explicitly
+avoided questions stay strict exclusions.
 Count and per-question limits are checked before model dispatch, and the complete readable
 context including history must fit the existing aggregate prompt limit. History is loaded only
 inside Python's existing preparation transaction, never copied into commands or HTTP claims.

@@ -14,6 +14,8 @@ the dedicated jobs process. See `docs/architecture/background-jobs.md` from the 
 - `interviews/recover_live_connections_job.rb` — minutely end of live interview rooms whose agent went
   quiet (no heartbeat for 150 s, or never claimed within 10 minutes); see
   `Interviews::RecoverLiveConnectionsService`.
+- `demo/recover_guide_connections_job.rb` — minutely end of demo voice guide rooms whose agent went
+  quiet (no heartbeat for 2 minutes, or never claimed within 5); see `Demo::RecoverGuideConnectionsService`.
 - `ai_executions/prune_stream_grants_job.rb` — bounded expiry cleanup for observer grants;
   catches up remaining batches without touching durable model execution.
 

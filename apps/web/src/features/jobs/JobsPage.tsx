@@ -103,7 +103,7 @@ export function JobsPage() {
         <p className="pipeline-empty">No jobs in this stage.</p>
       )}
       {!showBoard && jobs && jobs.length > 0 && (
-        <ul className="record-list">
+        <ul className="record-list" data-tour="jobs-list">
           {jobs.map((job) => (
             <li key={job.id} className="job-record">
               <Link to={`/jobs/${job.id}`} aria-label={`Open ${job.title} at ${job.company ?? 'Unknown company'}`} className="record-link focus-visible:outline-2 focus-visible:outline-ring">

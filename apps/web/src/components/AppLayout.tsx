@@ -1,7 +1,7 @@
 /** The workspace frame: a black signage band across the top, then the page and quiet legal links.
  * The band holds the brand, the few sections (see `workspaceSections.ts`), notifications and the
  * account menu. A section with several pages shows them as tabs under the band, and detail routes
- * keep their parent tab selected. Demo accounts get a quiet banner under it. On small screens the sections drop to a second band row that
+ * keep their parent tab selected. Demo accounts get a quiet banner under it and the voice guide's controls. On small screens the sections drop to a second band row that
  * scrolls sideways. In focus mode (a live interview) the band shrinks to a slim bar with a way out.
  */
 import { useEffect, useRef, useState } from 'react'
@@ -10,11 +10,15 @@ import { ArrowLeft } from 'lucide-react'
 import { useAuth } from '@/features/auth/useAuth'
 import { TaskNotifications } from '@/features/ai-tasks/TaskNotifications'
 import { DemoBanner } from '@/features/demo/DemoBanner'
+import { DemoGuidePanel } from '@/features/demo-guide/DemoGuidePanel'
 import { PRODUCT_NAME } from '@/lib/productName'
 import { cn } from '@/lib/utils'
 import { AccountMenu } from './AccountMenu'
 import { FocusModeContext } from './focusModeContext'
 import { locateWorkspacePage, WORKSPACE_SECTIONS } from './workspaceSections'
+
+/** The voice guide's `data-tour` anchors on the main navigation (see features/demo-guide). */
+const NAV_TOUR_ANCHORS: Record<string, string | undefined> = { Library: 'nav-library', Jobs: 'nav-jobs', Practice: 'nav-practice', Chat: 'nav-chat' }
 
 export function AppLayout() {
   const { user, taskOutcomeCursor } = useAuth()
@@ -58,6 +62,7 @@ export function AppLayout() {
                     to={section.tabs[0].to}
                     aria-current={isCurrent ? 'page' : undefined}
                     className={cn('band-nav-link', isCurrent && 'is-active')}
+                    data-tour={NAV_TOUR_ANCHORS[section.label]}
                   >
                     {section.label}
                   </Link>
@@ -87,6 +92,8 @@ export function AppLayout() {
         )}
         <DemoBanner />
       </>}
+      {/* Outside the focus switch, so a guided tour's room survives focus mode turning on or off. */}
+      <DemoGuidePanel />
       <div className="workspace-body">
         <main id="main-content" tabIndex={-1} className="workspace-content">
           <FocusModeContext value={setFocused}><Outlet /></FocusModeContext>

@@ -67,6 +67,14 @@ demo accounts (`Interviews::LiveAllowance`). It is spent by what live sessions a
 users see nothing about it until it is reached. A new live interview needs US$0.20 left. See
 [time, live budget and heartbeats](interview-sessions.md#time-live-budget-and-heartbeats).
 
+## Demo guide allowance
+
+The demo voice guide has its own hidden allowance: US$0.60 over a demo account's life, counted from
+its `demo_guide_conversation` bills plus a conservative US$0.001 a second for agent time no
+heartbeat reported (`Demo::GuideAllowance`), and it also stops once the all-demo daily budget is
+spent. A demo account may open at most 5 guide rooms. Guide spend counts toward that all-demo budget
+but not toward the demo's US$0.50 cap for other AI work. See [the demo guide](demo-guide.md#limits-and-the-bill).
+
 ## Stripe
 
 - **Gateway seam.** `Billing::Gateway` is the only code that talks to Stripe. `Billing::StripeGateway`

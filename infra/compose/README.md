@@ -7,10 +7,12 @@ Runs on the single EC2 server created by `../terraform`. Reach the server with
 
 Merging to master (a release PR from `develop`) runs `.github/workflows/deploy.yml`: it builds the four images, pushes them
 to ECR tagged with the commit, copies these compose files to the server, restarts the stack
-and checks the three public addresses. One image serves `ai-worker`, `ai-http`, `ai-mcp` and
-`ai-live`, so a change under `services/ai` restarts all four. The restart is
-`restart-changed-services.sh`: it runs `docker compose up -d` for every service except `ai-live`,
-then handles `ai-live` itself, because stopping it waits for its running live interviews:
+and checks the three public addresses. One image serves `ai-worker`, `ai-http`, `ai-mcp`,
+`ai-live` and `ai-demo-guide`, so a change under `services/ai` restarts all five. The restart is
+`restart-changed-services.sh`: it runs `docker compose up -d` for every service except the two
+LiveKit workers, then handles `ai-live` and `ai-demo-guide` itself, because stopping one waits for
+its running rooms. Below, `ai-live` stands for either; `ai-demo-guide` works the same way with a
+30-minute drain (`DRAIN_SECONDS` in `services/ai/demo_guide/worker.py`):
 
 - If `ai-live`'s image or config did not change, nothing happens to it.
 - If it changed, the new `ai-live` starts next to the old one. Once the new one has registered
@@ -36,7 +38,9 @@ GitHub.
 
 Deploys do not run Terraform. The server stays a t3.small (2 GiB): `ai-live` keeps one warm
 interview process (`IDLE_PROCESSES` in `services/ai/live_interviews/worker.py`), and a deploy
-briefly runs a second `ai-live` while the old one drains. Watch memory (`free -m`, `docker stats`)
+briefly runs a second `ai-live` while the old one drains. `ai-demo-guide` keeps no warm process
+(`IDLE_PROCESSES = 0` in `services/ai/demo_guide/worker.py`): idle it is one small supervisor
+process, and each tour starts a job process on demand (a few seconds before the guide first speaks). Watch memory (`free -m`, `docker stats`)
 after the first release and during the first deploy that drains a live interview; if the server
 swaps, raise `instance_type` in `../terraform/variables.tf`. One thing must be done by hand before
 the release that adds `ai-live` is merged to `master`:
@@ -80,9 +84,10 @@ value. Restore tested from the S3 backups on 2026-11-20.
 Live interviews need `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET`. Production uses
 LiveKit Cloud rather than a LiveKit server of its own: take the project URL (the `wss://...` address
 browsers join) and an API key pair from the LiveKit Cloud project's settings. The `api` service
-signs room joins with them and `ai-live` connects with them, so both read the same three values
-from `.env`. Put each in Parameter Store under `/jobapp/prod/` too, like the other secrets. The
-server opens no extra ports for this: `ai-live` only connects out.
+signs room joins with them and `ai-live` and `ai-demo-guide` (the demo accounts' voice guide) connect
+with them, so all three read the same values from `.env`. Put each in Parameter Store under
+`/jobapp/prod/` too, like the other secrets. The server opens no extra ports for this: both workers
+only connect out.
 
 `settings.env` holds the settings that are not secret (registry, buckets, domain, AI models). It is not in git. Its copy is
 in Parameter Store under `/jobapp/prod/settings/`, and `bash restore-secrets.sh` writes it, the same way it writes `.env`.

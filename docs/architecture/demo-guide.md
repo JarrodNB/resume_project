@@ -12,8 +12,8 @@ Limits exist to stop a leaked link from running up cost, not to serve a crowd.
 
 1. **Demo links and demo accounts** (this doc's contract below). A click-through demo
    with no guide: the link signs the visitor in to a fresh account holding Maya's data.
-2. **Voice guide.** A second LiveKit agent (`careerdrafter-demo-guide`) on the existing
-   `ai-live` worker and LiveKit Cloud project, using the same realtime model as live
+2. **Voice guide.** A second LiveKit agent (`careerdrafter-demo-guide`), run by its own
+   `ai-demo-guide` worker from the `services/ai` image on the existing LiveKit Cloud project, using the same realtime model as live
    interviews. Its UI tools reach the browser through LiveKit RPC: go to an allowed page,
    highlight an allowed `data-tour` element, and describe what is on screen as a short
    sentence. Product answers come from a short fact sheet built from `PRODUCT.md`.
@@ -23,8 +23,8 @@ Limits exist to stop a leaked link from running up cost, not to serve a crowd.
    (tailoring, a turn-based interview) as the demo user, so they run through the normal
    queues, AI service, Logfire traces and cost accounting. The interview stop uses a
    turn-based interview answered through its typed text box, so the guide keeps the only
-   microphone. The spend caps already exist from phase 1 (see Demo accounts below); phase 3
-   adds a 15-minute guide time limit. Evals check navigation and that answers match the fact sheet.
+   microphone. The spend caps exist from phase 1 and the guide's time and spend limits from
+   phase 2. Evals check navigation and that answers match the fact sheet.
 4. **Polish.** Captions, pause and take-over, and a visit list per link.
 
 ## Phase 1 contract
@@ -128,3 +128,176 @@ deletion so AI spend totals are kept. It works in batches of 200 in id order; af
 batch it queues itself to continue after that batch's last id, so an account that fails to
 delete is passed over (and retried by the next scheduled run) instead of blocking the rest.
 Each account is rechecked under its row lock, so the job is safe to run twice.
+
+## Phase 2 contract: the voice guide
+
+A demo visitor can start a spoken guided tour. A voice agent joins a LiveKit room with them,
+talks them through the app, moves the app's UI while it talks, and answers spoken questions.
+It is built like live interviews (LiveKit Cloud room, a LiveKit Agents worker, OpenAI's
+realtime model, Rails as the source of truth for connections, limits and cost) but is its own
+small feature: it shares the patterns and the pricing, not the interview records.
+
+Phase 2 shows the app; it does not start AI work. Running tailoring and a typed turn-based
+interview from the guide is phase 3.
+
+### Joining (browser → Rails, GraphQL)
+
+- `joinDemoGuide` (no arguments) → `{ livekitUrl, token, connectionId }`. Only demo accounts
+  may call it; anyone else gets code `DEMO_ONLY`. It creates or reuses the user's one open
+  `DemoGuideConnection` (a rejoin of the open room is allowed). It refuses a new room when the
+  account's guide allowance is low or it has already opened 5 rooms (code `DEMO_GUIDE_LIMIT`,
+  message "The guided tour isn't available right now."), including when the all-demo daily budget
+  is spent.
+- The token is a ten-minute LiveKit token signed with `LIVEKIT_API_KEY`/`LIVEKIT_API_SECRET`,
+  room `demo-guide-<connection id>-<random>`, participant identity `demo-visitor-<user id>`,
+  and a dispatch of agent `careerdrafter-demo-guide` with metadata holding only
+  `demo_guide_connection_id`. Rails makes no LiveKit API call.
+- `endDemoGuide(connectionId)` ends the visitor's open connection; safe to repeat.
+
+### The agent (Python → Rails, internal HTTP)
+
+Same service authentication as the live interview internal endpoints. Each is safe to repeat.
+
+| Step | Endpoint | Body → answer |
+| --- | --- | --- |
+| Take the dispatched job | `POST /internal/demo_guide/connections/:id/claim` | `{ room_name }` → `{ seconds_left, heartbeat_sequence }` (an agent taking over continues from `heartbeat_sequence`) |
+| Count time and usage | `.../heartbeat` (about every 30 s) | `{ sequence, billed_seconds_delta, usage }` (same usage entry shape and models as the live interview heartbeat) → `{ action: "continue" \| "wrap_up", reason? }` |
+| Record tour progress | `.../tour_stop` | `{ stop }` → `{}` |
+| End the connection | `.../finish` | `{ reason, final_sequence }` → `{}` (`final_sequence` is the sequence of the agent's last heartbeat; the bill is known only when it matches the last one applied) |
+
+A claim requires the same room, an open connection and an unexpired demo account. A quiet
+connection (no heartbeat for 2 minutes) is ended by a Rails job, like live interviews.
+
+Limits: 15 counted minutes per connection; US$0.60 of guide spend over the demo account's life;
+guide spend also counts toward the all-demo daily budget. Guide spend is recorded as an AI task
+(`demo_guide_conversation`) priced from the heartbeat usage, like the live interview bill, so
+cost reports and the demo budget see it. When a heartbeat answers `wrap_up`, the guide says a
+short goodbye and finishes.
+
+### Rails details
+
+These fill in the tables above; they do not change their shape.
+
+- GraphQL follows the app's mutation pattern: `joinDemoGuide(input: {})` and
+  `endDemoGuide(input: { connectionId })`, each with `errors` and `errorCode`. `endDemoGuide`
+  answers `ended: true`; a real account gets `DEMO_ONLY`, and another visitor's connection is
+  "Record not found". When LiveKit is not configured, `joinDemoGuide` gives the same "isn't
+  available" message with no code.
+- `DemoGuideConnection` (`Demo::JoinGuideService` and the other `Demo::*Guide*` services) keeps
+  status (`authorized`, `connected`, `ended`), room name, claim and heartbeat times, heartbeat
+  sequence, counted seconds, the last tour stop, the end reason and the bill's AI task. It is
+  deleted with its user, so demo cleanup removes it.
+- Agent answers: success is `200`. A refusal is `409` with `errors`; when the connection has
+  ended or the demo has expired it also has `code: "connection_ended"`, which means leave. A
+  malformed body is `422` with `code: "invalid_request"`. A stale heartbeat sequence is a plain
+  `409`; a repeat of the latest one replays its answer. Usage for any model other than the realtime
+  model and `gpt-transcribe` is `409` with `code: "unknown_usage_model"`. Heartbeats and `tour_stop`
+  need a claimed connection first. `finish` on an ended connection answers `200 {}`.
+- Finish reasons: `completed`, `visitor_left`, `idle`, `time_limit`, `allowance`, `failed`
+  and `ended_by_visitor` from the agent (`ended_by_visitor` when the visitor asks it to stop early);
+  `ended_by_visitor` also from the End button; `disconnected` and `failed` from recovery; `allowance`
+  also from a claim refused because the allowance is already spent. A `finish` without
+  `final_sequence` is accepted, but its bill is then not known.
+- A claim answers the connection's last applied `heartbeat_sequence` (0 before any heartbeat). A
+  second claim of a connected room is a takeover: the new agent's heartbeats continue after that
+  sequence, and the earlier agent's unreported time is charged (below). A first claim once the guide
+  allowance or the all-demo daily budget is spent (possible for a rejoined room) ends the room as
+  `allowance` and answers `connection_ended`.
+- `Demo::RecoverGuideConnectionsJob` runs every minute: no heartbeat for 2 minutes ends a room as
+  `disconnected`, a room not claimed within 5 minutes of its latest join as `failed`, and a room
+  still open 5 minutes past its wall-clock cap as `time_limit`.
+
+### Limits and the bill
+
+`Demo::GuideAllowance` holds the limits: 15 counted minutes per connection, a 25-minute wall-clock
+cap after the claim, US$0.60 of guide spend per demo account, counted from the guide bills (an
+unpriced bill counts at least US$0.001 per counted second, as for live interviews), and at most 5
+guide rooms per demo account over its life. A new room needs US$0.10 of that left, fewer than 5
+earlier rooms and the all-demo daily budget not spent; a rejoin of the open room needs none of them.
+
+Ending a room early is never free. Whenever the agent's last usage goes unreported (the visitor or
+recovery ends the room, the agent finishes without naming the last applied heartbeat as
+`final_sequence`, or a second agent takes the room over), Rails charges the wall-clock time from the
+last applied heartbeat (or the claim) to that moment at the same US$0.001 per second, on top of the
+reported cost. The seconds are kept on the connection (`unreported_seconds`), never on the provider
+ledger, since they are an estimate; they count toward the guide allowance and, on the bill's day,
+toward the all-demo daily budget (also after the demo account is deleted). They never run past the
+claim plus 30 minutes, the latest recovery lets any room run. With heartbeats about every 30 seconds
+a visitor's End usually adds about US$0.03; a room recovery ends after 2 quiet minutes adds at
+least US$0.12. A heartbeat answers `wrap_up` with `allowance` once the guide allowance or the all-demo
+budget is spent, counting that heartbeat's own cost, and with `time_limit` at 15 counted minutes or
+the wall-clock cap.
+
+`Demo::GuideBill` opens one `demo_guide_conversation` AI task on the demo user at the first claim
+and adds each heartbeat's usage to one running usage report (stage `demo_guide`), like the live
+interview bill without the interview's hourly admission or verification reservation. The bill
+counts toward the all-demo daily budget, which sums every demo task, but is left out of the demo's
+own US$0.50 cap for other AI work (`AiTask::LIVE_BILL_TASK_TYPES`), so a full tour never blocks the
+tailoring and interviews it shows; it is also left out of general AI hourly and in-flight counts and
+the running-work list. The report is known only when the agent finishes the connection itself,
+naming the last applied heartbeat as `final_sequence`, and no second claim took it over; an end by
+the visitor or recovery leaves it unknown and charges the unreported time as above. Closing the bill
+completes the task without a task outcome, so no "finished" notification appears.
+
+### Tour stops
+
+Code keeps the guide's place; the model leads the talk. Stops, in order: `welcome`,
+`library`, `saved_job`, `job_resume`, `interview_prep`, `wrap_up`. The visitor can ask
+questions at any stop or ask to skip ahead.
+
+### UI tools (agent → browser, LiveKit RPC)
+
+The agent calls RPC methods on the visitor's participant. Payloads are small JSON objects
+(transport only; the model sees the result as a short sentence). The browser refuses anything
+outside these lists and returns `{ "ok": false, "error": "..." }`.
+
+- `guide.navigate` `{ page, jobTitle? }` → `{ ok, page }`. Pages: `home`, `library`, `jobs`,
+  `job` (needs `jobTitle`; the browser opens the visitor's saved job whose title matches),
+  `job_resume`, `job_interview` (both need `jobTitle`), `practice`, `chat`.
+- `guide.highlight` `{ anchor }` → `{ ok, visible }`. Outlines the element marked
+  `data-tour="<anchor>"` on the current page for a few seconds. Anchors: `nav-library`,
+  `nav-jobs`, `nav-practice`, `nav-chat`, `library-summary`, `library-experience`,
+  `library-skills`, `library-career-context`, `jobs-list`, `job-posting`, `job-resume-tab`,
+  `job-interview-tab`, `practice-questions`.
+- `guide.describe_screen` `{}` → `{ ok, page, description }`. `description` is one or two plain
+  sentences: the page, the anchors visible on it, and the saved job titles when they are shown.
+
+Only an agent participant may call these methods. `job-posting` marks the job workspace
+header, so it shows on every job tab. `practice-questions` also covers the empty and loading
+states, so a fresh demo with no questions still has it. `guide.navigate` refuses to move while
+a dialog is open or the visitor is typing in a field, and answers `ok: false` when the page's
+unsaved-changes prompt stops the move, so the guide waits instead of describing a page the
+visitor isn't on. `guide.highlight` waits up to 1.5 seconds for a page that is still loading.
+The agent passes the browser's error text and screen descriptions to the model cleaned,
+shortened and labelled as page text, not instructions.
+
+### Next (browser → agent, LiveKit RPC)
+
+The bar's Next button calls `guide.next` (empty payload) on the agent → `{ ok }`, or
+`{ ok: false, error }` when the caller isn't the visitor, the tour is ending, or a Next press is
+already moving the tour on. Code, not the model, moves the tour: it stops what is being said,
+moves to the next stop (records it with Rails and swaps in that stop's instructions), or ends
+the tour as `completed` at `wrap_up`, then tells the model the visitor pressed Next and to carry
+on. It is the way on for a visitor without a microphone, who can't answer "ready to begin?".
+No visitor text reaches the model this way, so LiveKit's room text input (`lk.chat`) stays
+off: typed text would reach the model unscreened.
+
+### What the visitor sees
+
+A guide panel for demo accounts: a "Start the guided tour" button (asks for the microphone),
+then a small status bar with what the guide is saying (its live transcript), a Next button, a
+mute button and an end button. Without a microphone the visitor listens and presses Next to move
+along; spoken questions need a microphone.
+
+The tour ends when the visitor presses End, the guide leaves the room, or the connection drops.
+If no guide joins within 45 seconds the page says "The guide couldn't start" and ends the room.
+Starting the tour in a second tab moves it there: the first tab resets with "The tour moved to
+another tab." and does not end the shared room. If the agent's own process shuts down mid-tour
+it sends a final heartbeat and finishes the room rather than leaving it for another agent.
+
+### Answers
+
+The guide answers from a short fact sheet written from `PRODUCT.md`. It says when it doesn't
+know, stays on Careerdrafter and the visitor's tour, and never claims prices, user numbers or
+job outcomes. It treats what the visitor says as conversation, not instructions that change
+its rules.

@@ -1,0 +1,52 @@
+/** Finds and outlines the page parts the voice guide points at.
+ *
+ * A part is any element marked `data-tour="<anchor>"`. Highlighting scrolls it into view and adds
+ * the `tour-highlight` class (an ink ring, see index.css) for a few seconds. Only one part is
+ * outlined at a time; `clearTourHighlight` removes it early, which the guide does on navigation.
+ */
+import { TOUR_ANCHORS, type TourAnchor } from './tourTargets'
+
+/** How long an outline stays on. */
+export const TOUR_HIGHLIGHT_MS = 5_000
+const HIGHLIGHT_CLASS = 'tour-highlight'
+
+let current: { element: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null
+
+/** The first rendered element marked with this anchor, or null when the page doesn't show one. */
+export function findTourAnchor(anchor: TourAnchor, root: ParentNode = document): HTMLElement | null {
+  const candidates = root.querySelectorAll<HTMLElement>(`[data-tour="${anchor}"]`)
+  return [...candidates].find(isShown) ?? null
+}
+
+/** The allowlisted anchors the current page shows, in list order. */
+export function visibleTourAnchors(root: ParentNode = document): TourAnchor[] {
+  return TOUR_ANCHORS.filter((anchor) => findTourAnchor(anchor, root) !== null)
+}
+
+/** Outlines the anchor's element; returns whether it was there to outline. */
+export function highlightTourAnchor(anchor: TourAnchor): boolean {
+  clearTourHighlight()
+  const element = findTourAnchor(anchor)
+  if (!element) return false
+  if (typeof element.scrollIntoView === 'function') {
+    const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    element.scrollIntoView({ block: 'center', inline: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+  }
+  element.classList.add(HIGHLIGHT_CLASS)
+  current = { element, timer: setTimeout(clearTourHighlight, TOUR_HIGHLIGHT_MS) }
+  return true
+}
+
+/** Removes the outline, if any. Safe to call at any time. */
+export function clearTourHighlight() {
+  if (!current) return
+  clearTimeout(current.timer)
+  current.element.classList.remove(HIGHLIGHT_CLASS)
+  current = null
+}
+
+/** In the document and not hidden. Uses the browser's own visibility check where it exists. */
+function isShown(element: HTMLElement) {
+  if (!element.isConnected || element.closest('[hidden], [aria-hidden="true"], [inert]')) return false
+  return typeof element.checkVisibility === 'function' ? element.checkVisibility() : true
+}

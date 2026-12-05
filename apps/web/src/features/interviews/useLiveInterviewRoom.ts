@@ -1,4 +1,4 @@
-/** The one adapter between a live interview and LiveKit; no other module imports `livekit-client`.
+/** The one adapter between a live interview and LiveKit; only it and the demo guide's `useDemoGuideRoom` import `livekit-client`.
  * It asks Rails to join (which starts a ready interview), connects to the room with the
  * short-lived token, turns on the microphone (unless the candidate muted it before a rejoin) and plays the interviewer's audio. It reports
  * blocked audio playback (with an explicit Enable audio action), whether the interviewer agent has joined (and `agentLeft` once it left again, clearing its

@@ -4,9 +4,11 @@
 # Adds general AI tasks, spoken interview tasks and background embedding receipts, because all of
 # them are billed to the same cap. Unknown costs add nothing, so the total only counts known charges.
 # Embedding receipts are counted here but never refused: no user is waiting on them.
-# Live conversation tasks are left out: the hidden live budget (Interviews::LiveAllowance) is live mode's only limit, so a live
-# session never uses up the cap for other AI work. Their costs stay on the tasks and the ledger for
-# cost reports, and still count toward the site-wide trial budget (SiteDailySpend).
+# LiveKit conversation bills are left out (AiTask::LIVE_BILL_TASK_TYPES): the hidden live budget
+# (Interviews::LiveAllowance) is live mode's only limit, and the demo guide's allowance
+# (Demo::GuideAllowance) is the voice guide's, so neither uses up the cap for other AI work. Their costs
+# stay on the tasks and the ledger for cost reports; live bills still count toward the site-wide trial
+# budget (SiteDailySpend), and demo guide bills toward the all-demo daily budget (DemoDailySpend).
 module AiUsage
   module DailySpend
     def self.known_microdollars(user)

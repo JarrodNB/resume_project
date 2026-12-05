@@ -19,6 +19,7 @@
 #   - gap responses: saveGapResponse, setGapDismissal
 #   - career context entries: createCareerContext, updateCareerContext, deleteCareerContext
 #   - career library: clearCareerLibrary
+#   - demo voice guide: joinDemoGuide, endDemoGuide
 module Types
   class MutationType < Types::BaseObject
     field :start_summary_generation, mutation: Mutations::SummaryGeneration::StartSummaryGeneration
@@ -33,6 +34,8 @@ module Types
     field :begin_interview, mutation: Mutations::Interviews::BeginInterview
     field :join_live_interview, mutation: Mutations::Interviews::JoinLiveInterview
     field :end_live_interview, mutation: Mutations::Interviews::EndLiveInterview
+    field :join_demo_guide, mutation: Mutations::Demo::JoinDemoGuide
+    field :end_demo_guide, mutation: Mutations::Demo::EndDemoGuide
     field :abandon_interview, mutation: Mutations::Interviews::AbandonInterview
     field :authorize_interview_recording, mutation: Mutations::Interviews::AuthorizeInterviewRecording
     field :authorize_interview_transcription, mutation: Mutations::Interviews::AuthorizeInterviewTranscription

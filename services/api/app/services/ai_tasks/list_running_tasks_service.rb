@@ -3,7 +3,7 @@
 # Description: Lists a user's AI work that is still running, for the "AI work in progress" strip on
 # Home. Covers every queued general task (imports, comparisons, drafts, study guides, practice
 # questions, library reviews), newest first. Live mock-interview tasks are left out because they
-# belong to the interview room. Work waiting on the user's answer is not running, so it is left
+# belong to the interview room, and so are demo guide bills (the guide panel shows the tour). Work waiting on the user's answer is not running, so it is left
 # out too. Reads only. Labels are safe fixed words plus the user's own job title; no prompts,
 # inputs or errors are exposed.
 # Index:

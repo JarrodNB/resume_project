@@ -1,0 +1,172 @@
+/** Checks the voice guide's UI tools: allowlists, job title matching, blocked navigation, highlighting and the screen description. */
+import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
+import { createGuideTools, DIALOG_OPEN_ERROR, HIGHLIGHT_WAIT_MS, NAVIGATE_WAIT_MS, TYPING_ERROR, UNSAVED_CHANGES_ERROR } from './guideTools'
+import { clearTourHighlight, TOUR_HIGHLIGHT_MS } from './tourHighlight'
+
+const JOBS = [
+  { __typename: 'Job' as const, id: '7', title: 'Senior Data Analyst', company: 'Northwind', location: null, stage: 'UNAPPLIED' as const, url: null, createdAt: '2026-12-01T00:00:00Z' },
+  { __typename: 'Job' as const, id: '9', title: 'Product Analyst', company: 'Contoso', location: null, stage: 'APPLIED' as const, url: null, createdAt: '2026-12-02T00:00:00Z' },
+]
+
+function setup(path = '/jobs', jobs = JOBS) {
+  const client = new ApolloClient({ cache: new InMemoryCache(), link: ApolloLink.empty() })
+  client.writeQuery({ query: JOBS_QUERY, data: { jobs } })
+  const state = { path }
+  // Like the router: the visitor arrives at the path (a test can make it stay put instead).
+  const navigate = vi.fn((target: string) => { state.path = target })
+  const tools = createGuideTools({ client, navigate, currentPath: () => state.path })
+  const call = async (method: keyof typeof tools, payload: unknown) => JSON.parse(await tools[method](typeof payload === 'string' ? payload : JSON.stringify(payload)))
+  return { navigate, state, call }
+}
+
+beforeEach(() => { document.body.innerHTML = '' })
+afterEach(() => { clearTourHighlight(); vi.useRealTimers() })
+
+it.each([
+  ['home', '/'], ['library', '/library'], ['jobs', '/jobs'], ['practice', '/practice/questions'], ['chat', '/chat'],
+])('navigates to the %s page', async (page, path) => {
+  const { call, navigate } = setup()
+  expect(await call('guide.navigate', { page })).toEqual({ ok: true, page })
+  expect(navigate).toHaveBeenCalledWith(path)
+})
+
+it.each([
+  ['job', '/jobs/7'], ['job_resume', '/jobs/7/resume'], ['job_interview', '/jobs/7/interview'],
+])('opens the saved job matching the title for %s, ignoring case and spacing', async (page, path) => {
+  const { call, navigate } = setup()
+  expect(await call('guide.navigate', { page, jobTitle: '  senior   DATA analyst ' })).toEqual({ ok: true, page })
+  expect(navigate).toHaveBeenCalledWith(path)
+})
+
+it('refuses a job page without a matching saved job and names the saved jobs', async () => {
+  const { call, navigate } = setup()
+  expect(await call('guide.navigate', { page: 'job', jobTitle: 'Data Analyst' })).toEqual({ ok: false, error: 'No saved job is titled "Data Analyst". Saved jobs: Senior Data Analyst; Product Analyst.' })
+  expect(await call('guide.navigate', { page: 'job_resume' })).toMatchObject({ ok: false, error: expect.stringContaining('needs jobTitle') })
+  expect(navigate).not.toHaveBeenCalled()
+  const empty = setup('/jobs', [])
+  expect(await empty.call('guide.navigate', { page: 'job', jobTitle: 'Anything' })).toEqual({ ok: false, error: 'There are no saved jobs.' })
+})
+
+it.each([
+  ['an unknown page', { page: 'account' }],
+  ['a missing page', {}],
+  ['an unknown field', { page: 'home', url: 'https://example.com' }],
+  ['a jobTitle on a page without one', { page: 'home', jobTitle: 'Senior Data Analyst' }],
+  ['a page that is not text', { page: 3 }],
+  ['malformed JSON', '{page'],
+  ['a JSON array', '["home"]'],
+])('refuses navigation with %s', async (_case, payload) => {
+  const { call, navigate } = setup()
+  expect(await call('guide.navigate', payload)).toMatchObject({ ok: false, error: expect.any(String) })
+  expect(navigate).not.toHaveBeenCalled()
+})
+
+it('reports a move that an unsaved changes warning stopped', async () => {
+  vi.useFakeTimers()
+  const { call, navigate, state } = setup('/jobs/7/resume')
+  navigate.mockImplementation(() => { /* useBlocker kept the visitor here. */ })
+  const answer = call('guide.navigate', { page: 'library' })
+  await vi.advanceTimersByTimeAsync(NAVIGATE_WAIT_MS)
+  expect(await answer).toEqual({ ok: false, error: UNSAVED_CHANGES_ERROR })
+  expect(navigate).toHaveBeenCalledWith('/library')
+  expect(state.path).toBe('/jobs/7/resume')
+})
+
+it('counts a move as done once the router gets there a moment later', async () => {
+  vi.useFakeTimers()
+  const { call, navigate, state } = setup('/')
+  navigate.mockImplementation((target: string) => { setTimeout(() => { state.path = target }, 200) })
+  const answer = call('guide.navigate', { page: 'chat' })
+  await vi.advanceTimersByTimeAsync(300)
+  expect(await answer).toEqual({ ok: true, page: 'chat' })
+})
+
+it('waits for the visitor instead of navigating while a dialog is open or they are typing', async () => {
+  const { call, navigate } = setup('/library')
+  document.body.innerHTML = '<div role="dialog"><input aria-label="Title" value="Draft"></div>'
+  expect(await call('guide.navigate', { page: 'jobs' })).toEqual({ ok: false, error: DIALOG_OPEN_ERROR })
+  document.body.innerHTML = '<textarea aria-label="Your answer"></textarea>'
+  const field = document.querySelector('textarea')!
+  field.focus()
+  field.value = 'I led the migration'
+  expect(await call('guide.navigate', { page: 'jobs' })).toEqual({ ok: false, error: TYPING_ERROR })
+  expect(navigate).not.toHaveBeenCalled()
+  // An empty focused field is not in the way.
+  field.value = '  '
+  expect(await call('guide.navigate', { page: 'jobs' })).toEqual({ ok: true, page: 'jobs' })
+})
+
+it('waits for an anchor on a page that is still loading', async () => {
+  vi.useFakeTimers()
+  const { call } = setup()
+  const answer = call('guide.highlight', { anchor: 'practice-questions' })
+  await vi.advanceTimersByTimeAsync(400)
+  document.body.innerHTML = '<div data-tour="practice-questions"></div>'
+  await vi.advanceTimersByTimeAsync(100)
+  expect(await answer).toEqual({ ok: true, visible: true })
+  expect(document.querySelector('[data-tour="practice-questions"]')).toHaveClass('tour-highlight')
+})
+
+it('outlines an allowlisted anchor that is on the page, then removes the outline after a few seconds', async () => {
+  vi.useFakeTimers()
+  document.body.innerHTML = '<ul data-tour="jobs-list"><li>Senior Data Analyst</li></ul>'
+  const element = document.querySelector<HTMLElement>('[data-tour="jobs-list"]')!
+  element.scrollIntoView = vi.fn()
+  const { call } = setup()
+  expect(await call('guide.highlight', { anchor: 'jobs-list' })).toEqual({ ok: true, visible: true })
+  expect(element).toHaveClass('tour-highlight')
+  expect(element.scrollIntoView).toHaveBeenCalled()
+  vi.advanceTimersByTime(TOUR_HIGHLIGHT_MS)
+  expect(element).not.toHaveClass('tour-highlight')
+})
+
+it('says an allowlisted anchor is not visible when the page still does not show it after a short wait', async () => {
+  vi.useFakeTimers()
+  document.body.innerHTML = '<section data-tour="library-skills" hidden></section>'
+  const { call } = setup()
+  for (const anchor of ['library-skills', 'nav-jobs']) {
+    let settled = false
+    const answer = call('guide.highlight', { anchor }).finally(() => { settled = true })
+    await vi.advanceTimersByTimeAsync(HIGHLIGHT_WAIT_MS - 100)
+    expect(settled).toBe(false)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(await answer).toEqual({ ok: true, visible: false })
+  }
+})
+
+it('refuses anchors outside the list, even when the page marks them', async () => {
+  document.body.innerHTML = '<button data-tour="delete-account">Delete</button>'
+  const { call } = setup()
+  expect(await call('guide.highlight', { anchor: 'delete-account' })).toEqual({ ok: false, error: 'Unknown anchor: "delete-account".' })
+  expect(document.querySelector('button')).not.toHaveClass('tour-highlight')
+  expect(await call('guide.highlight', { anchor: 'jobs-list', extra: true })).toMatchObject({ ok: false })
+})
+
+it('moves the outline when another anchor is highlighted and drops it when navigating', async () => {
+  document.body.innerHTML = '<a data-tour="nav-jobs">Jobs</a><a data-tour="nav-library">Library</a>'
+  const { call } = setup()
+  await call('guide.highlight', { anchor: 'nav-jobs' })
+  await call('guide.highlight', { anchor: 'nav-library' })
+  expect(document.querySelector('[data-tour="nav-jobs"]')).not.toHaveClass('tour-highlight')
+  expect(document.querySelector('[data-tour="nav-library"]')).toHaveClass('tour-highlight')
+  await call('guide.navigate', { page: 'library' })
+  expect(document.querySelector('.tour-highlight')).toBeNull()
+})
+
+it('describes the saved jobs page with its anchors and the listed job titles', async () => {
+  document.body.innerHTML = '<a data-tour="nav-library">Library</a><a data-tour="nav-jobs">Jobs</a><ul data-tour="jobs-list"></ul><a data-tour="made-up">x</a>'
+  const { call } = setup('/jobs')
+  expect(await call('guide.describe_screen', {})).toEqual({ ok: true, page: 'jobs',
+    description: 'The visitor is on the saved jobs list. Highlightable parts on screen: nav-library, nav-jobs, jobs-list; saved jobs listed: Senior Data Analyst; Product Analyst.' })
+})
+
+it('describes a job page with the job title and says when nothing is highlightable', async () => {
+  const { call, state } = setup('/jobs/9/interview')
+  expect(await call('guide.describe_screen', {})).toEqual({ ok: true, page: 'job_interview',
+    description: `The visitor is on a saved job's Interview tab, "Product Analyst". No highlightable parts are on screen.` })
+  state.path = '/account/security'
+  expect(await call('guide.describe_screen', '')).toMatchObject({ ok: true, page: 'other' })
+  expect(await call('guide.describe_screen', { page: 'jobs' })).toMatchObject({ ok: false, error: 'Unknown field: page.' })
+})

@@ -13,7 +13,8 @@
 #   - trial_ends_at: end of the free trial; billing_subscription: the paid plan (see Billing::ResolvePlanService)
 #   - daily_ai_spend_cap_microdollars: operator override of the daily AI spend cap size; does not grant access
 #   - demo_expires_at / demo_invite: set only on temporary demo accounts (see Demo::StartDemoService);
-#     demo accounts never receive email and stop authenticating once demo_expires_at passes
+#     demo accounts never receive email and stop authenticating once demo_expires_at passes;
+#     demo_guide_connections are their voice guide rooms (DemoGuideConnection)
 class User < ApplicationRecord
   include ScreenedFields
   screenable_fields %w[summary]
@@ -34,6 +35,8 @@ class User < ApplicationRecord
   has_many :ai_task_outcomes, dependent: :delete_all
   # Runs before the dependent deletes below remove the rows it reads.
   before_destroy :keep_ai_spend_totals, prepend: true
+  # Removed before the AI tasks their bills point at.
+  has_many :demo_guide_connections, dependent: :delete_all
   has_many :ai_tasks, dependent: :destroy
   has_many :ai_embedding_requests, dependent: :delete_all
   has_many :library_embeddings, dependent: :delete_all

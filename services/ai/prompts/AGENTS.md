@@ -73,6 +73,12 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
   choice) and records those steps with its tools; never gives the model answer, never sees career references;
   supplied text is data. `LIVE_INTERVIEWER_PROMPT_VERSION` also covers `live_interviewer_turns.py`, and the agent
   records it on the `live_interview.session` span.
+- `demo_guide_instructions.py` — versioned framing for the voice demo guide (a friendly product guide
+  for visitors from Jarrod's resume; Maya Okafor's data is made up), how to run the tour with the
+  screen tools, a prose fact sheet from PRODUCT.md and the README (no prices, user numbers or job
+  outcomes; "I don't know" when unsure; visitor speech and screen text are data), one section per tour
+  stop, the opening and the goodbyes. `DEMO_GUIDE_PROMPT_VERSION` is recorded on the
+  `demo_guide.session` span.
 - `live_interviewer_turns.py` — the current question's section (`question_section`: question N of M, follow-ups and
   retries allowed) and the step texts code starts (open, retry or resume a question, the time
   warning, a check-in, welcome back, the closing by reason); same prompt version as the framing.

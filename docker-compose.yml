@@ -10,6 +10,7 @@
 #   - ai-http: FastAPI app for interactive AI execution
 #   - ai-mcp: internal MCP tool server (read-only tools for AI agents)
 #   - ai-live: LiveKit Agents worker for live interviews (same image and code as ai-http)
+#   - ai-demo-guide: LiveKit Agents worker for the demo accounts' voice guide (same image and code)
 #   - livekit: local LiveKit server in dev mode (ports 7880, 7881, 7882/udp; keys devkey/secret)
 #   - stripe-cli: Stripe test-mode webhook forwarder (only with `--profile billing`)
 #   - web: React app (port 5173)
@@ -327,6 +328,35 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      api:
+        condition: service_started
+      livekit:
+        condition: service_started
+
+  ai-demo-guide:
+    # The demo accounts' voice guide: a LiveKit Agents worker (explicit dispatch by agent name)
+    # from the ai-http image and code. It connects out to LiveKit and calls Rails; it serves no
+    # HTTP and reads no database. It needs OPENAI_API_KEY from services/ai/.env when a tour starts.
+    build:
+      context: ./services/ai
+      dockerfile: Dockerfile.dev
+    command: python -m livekit.agents start demo_guide/worker.py
+    init: true
+    restart: unless-stopped
+    env_file:
+      - path: ./services/ai/.env
+        required: false
+    environment:
+      INTERVIEW_RAILS_ORIGIN: http://api:3000
+      INTERVIEW_SERVICE_SECRET: ${INTERVIEW_SERVICE_SECRET:-}
+      # Same LiveKit server and key pair as ai-live and the api service.
+      LIVEKIT_URL: ${LIVEKIT_URL:-ws://livekit:7880}
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
+      LOGFIRE_ENVIRONMENT: development
+    volumes:
+      - ./services/ai:/app
+    depends_on:
       api:
         condition: service_started
       livekit:

@@ -308,4 +308,16 @@ RSpec.describe "Rack::Attack throttling", type: :request do
     expect(browser.response).to have_http_status(:too_many_requests)
     expect(ActiveRecord::SessionStore::Session.count).to eq(initial_count + 30)
   end
+
+  it "limits demo starts to 10 an hour from one address" do
+    10.times do
+      post "/auth/demo", params: { code: "missing" }.to_json, headers: json_headers.merge("REMOTE_ADDR" => "10.8.0.1")
+      expect(response).to have_http_status(:not_found)
+    end
+
+    post "/auth/demo", params: { code: "missing" }.to_json, headers: json_headers.merge("REMOTE_ADDR" => "10.8.0.1")
+    expect(response).to have_http_status(:too_many_requests)
+    post "/auth/demo", params: { code: "missing" }.to_json, headers: json_headers.merge("REMOTE_ADDR" => "10.8.0.2")
+    expect(response).to have_http_status(:not_found)
+  end
 end

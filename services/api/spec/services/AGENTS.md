@@ -10,6 +10,7 @@ Service behavior tests grouped by domain.
 - `ai_usage` — subfolder; inherits these rules unless overridden locally.
 - `career_library` — subfolder; inherits these rules unless overridden locally.
 - `certifications` — subfolder; inherits these rules unless overridden locally.
+- `demo` — demo links, sample data copy, demo restrictions and expiry cleanup.
 - `experiences` — subfolder; inherits these rules unless overridden locally.
 - `gap_analysis` — subfolder; inherits these rules unless overridden locally.
 - `gap_responses` — subfolder; inherits these rules unless overridden locally.

@@ -14,6 +14,11 @@ HTTP entry points. Kept minimal: REST for auth, a single GraphQL endpoint for ev
   only password fields, no auto-login or account edit
 - `auth/accounts_controller.rb` — `DELETE /auth/account`: password-confirmed permanent deletion
   (`Accounts::DeleteAccountService`), then sign-out. The data export is the `accountExport` GraphQL query
+- `auth/demos_controller.rb` — `POST /auth/demo`: starts a demo account from a demo link code
+  (`Demo::StartDemoService`), signs out any current account, signs in, and answers like sign-in;
+  every unusable link is one 404 `demo_link_unavailable`
+- `concerns/browser_session_payload.rb` — the shared session JSON (safe user fields incl. `demoExpiresAt`,
+  `csrfToken`, `taskOutcomeCursor`) for bootstrap, sign-in and demo sign-in
 - `billing/stripe_webhooks_controller.rb` — public `POST /billing/stripe/webhook`; inherits `ActionController::API`,
   trusts only the Stripe signature on the raw body, and queues `Billing::SyncSubscriptionJob` by subscription id.
 
@@ -35,6 +40,9 @@ HTTP entry points. Kept minimal: REST for auth, a single GraphQL endpoint for ev
 - `internal/interview_transcriptions_controller.rb` uses the same service credential for
   bounded pre-answer capture callbacks. Owned capture records establish authority;
   browser capability issuance remains a session-authenticated GraphQL mutation.
+- `internal/demo_guide_connections_controller.rb` — the demo voice guide agent's claim, heartbeat,
+  tour stop and finish callbacks, with the same service secret as the live interview agent.
+  The connection record establishes the demo account; rules stay in the `Demo` guide services.
 - `internal/execution_streams_controller.rb` redeems/rechecks observer capabilities only.
   Issuance uses session/CSRF-authenticated GraphQL; attachment never starts execution.
 

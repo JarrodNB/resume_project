@@ -5,6 +5,7 @@
 #   - POST /auth/confirmation (resend), /auth/confirmation/verify (consume token)
 #   - POST/PUT /auth/password (request/reset), PATCH /auth/password/change
 #   - DELETE /auth/account (permanent self-service deletion; requires the current password)
+#   - POST /auth/demo (start a temporary demo account from a demo link code)
 #   - POST /graphql
 #   - POST /billing/stripe/webhook: Stripe webhooks (signature-verified, no browser session)
 #   - GET /up: health check
@@ -29,6 +30,7 @@ Rails.application.routes.draw do
     put "auth/password", to: "auth/passwords#update", defaults: { format: :json }
     patch "auth/password/change", to: "auth/passwords#change", defaults: { format: :json }
     delete "auth/account", to: "auth/accounts#destroy", defaults: { format: :json }
+    post "auth/demo", to: "auth/demos#create", defaults: { format: :json }
   end
 
   namespace :internal do
@@ -46,6 +48,9 @@ Rails.application.routes.draw do
     post "interviews/live_connections/:id/question_retried", to: "interview_live_connections#question_retried"
     post "interviews/live_connections/:id/heartbeat", to: "interview_live_connections#heartbeat"
     post "interviews/live_connections/:id/finish", to: "interview_live_connections#finish"
+    %w[claim heartbeat tour_stop finish].each do |callback|
+      post "demo_guide/connections/:id/#{callback}", to: "demo_guide_connections##{callback}"
+    end
     post "interviews/feedback/:id/claim", to: "interviews#claim_feedback"
     post "interviews/references/:id/claim", to: "interviews#claim_references"
     post "interviews/clarifications/:id/claim", to: "interviews#claim_clarification"

@@ -14,6 +14,19 @@ Source of the web app, organized by feature.
   mode, deep forest in `.dark`; shared responsive workspace/auth styles and section icon accents
   (`--section-<tone>-accent`). Root `DESIGN.md` records the main app visual system
 - `features/auth/` — sign-in/up pages, cookie-session bootstrap/context, route guards
+- `features/demo/` — public `/demo/:code` demo links (`DemoStartPage` calls `POST /auth/demo` through
+  `AuthProvider.startDemo`, the same session switch as sign-in). It starts on its own at most once per code per
+  page load (the guard is module state, because session reloads remount routes); every retry is a click, and a
+  signed-in real account must confirm first. Also the demo banner in `AppLayout`, and `DemoAccountGate`, which
+  replaces `/account/security` and `/account/billing` with a short note for demo accounts (`user.demoExpiresAt`
+  set). `PlanBillingLink` shows demo accounts a plain AI-limit note instead of a billing link, and sign-in says
+  "Your demo has ended" when `AuthProvider` sees a demo session end without a sign-out (`demoEnded`).
+  See `docs/architecture/demo-guide.md`
+- `features/demo-guide/` — the demo voice guide (phase 2): `DemoGuidePanel` in `AppLayout` (demo accounts only; a start strip, then a
+  fixed bottom bar with the guide's live line, mute and End), `useDemoGuideRoom` (`joinDemoGuide`/`endDemoGuide` plus the LiveKit room),
+  and `guideTools.ts`, the three LiveKit RPC methods the guide agent calls (`guide.navigate`, `guide.highlight`, `guide.describe_screen`).
+  Pages and anchors are allowlisted in `tourTargets.ts`; an anchor is an element marked `data-tour="<anchor>"`, so keep those attributes
+  when changing the navigation, library sections, jobs list/board, job header and tabs, or the practice questions page (the anchor wraps the empty bank too)
 - `features/account/` — data export download and password-confirmed account deletion on `/account/security`, plus `/account-deleted`
 - `features/billing/` — `/account/billing` Plan & billing page (plan and dates only); `MutationErrorAlert` (an `ErrorAlert` plus the `PlanBillingLink` when a mutation returns `errorCode: PLAN_ENDED`) is what AI-start screens use; `components/` has no billing knowledge
 - `features/legal/` — public `/privacy` and `/terms`; retention numbers in `legalDetails.ts` must match Rails

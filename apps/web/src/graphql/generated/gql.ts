@@ -65,6 +65,8 @@ type Documents = {
     "\n  mutation SendChatMessage($input: SendMessageInput!) {\n    sendChatMessage(input: $input) {\n      operation { id status message failureCode retryAt attemptId claimGeneration executionCount idempotencyKey updatedAt }\n      errors\n      errorCode\n\n    }\n  }\n": typeof types.SendChatMessageDocument,
     "\n  mutation RetryChatMessage($input: RetryMessageInput!) {\n    retryChatMessage(input: $input) {\n      operation { id status message failureCode retryAt attemptId claimGeneration executionCount idempotencyKey updatedAt }\n      errors\n      errorCode\n\n    }\n  }\n": typeof types.RetryChatMessageDocument,
     "\n  mutation AuthorizeChatOutput($input: AuthorizeAiExecutionStreamInput!) {\n    authorizeAiExecutionStream(input: $input) { token expiresAt errors }\n  }\n": typeof types.AuthorizeChatOutputDocument,
+    "\n  mutation JoinDemoGuide {\n    joinDemoGuide(input: {}) { livekitUrl token connectionId errors errorCode }\n  }\n": typeof types.JoinDemoGuideDocument,
+    "\n  mutation EndDemoGuide($connectionId: ID!) {\n    endDemoGuide(input: {connectionId: $connectionId}) { errors errorCode }\n  }\n": typeof types.EndDemoGuideDocument,
     "\n  mutation AnalyzeJobGaps($jobId: ID!) {\n    analyzeJobGaps(input: { jobId: $jobId }) {\n      aiTask {\n        id\n        status\n        result\n        errorMessage\n        createdAt\n      }\n      errors\n      errorCode\n    }\n  }\n": typeof types.AnalyzeJobGapsDocument,
     "\n  mutation SaveGapResponse($jobId: ID!, $requirement: String!, $body: String!, $addToLibrary: Boolean!) {\n    saveGapResponse(input: { jobId: $jobId, requirement: $requirement, body: $body, addToLibrary: $addToLibrary }) {\n      jobGapResponse {\n        id\n        requirement\n        body\n        careerContext {\n          id\n        }\n      }\n      errors\n    }\n  }\n": typeof types.SaveGapResponseDocument,
     "\n  mutation SetGapDismissal($jobId: ID!, $requirement: String!, $dismissed: Boolean!) {\n    setGapDismissal(input: { jobId: $jobId, requirement: $requirement, dismissed: $dismissed }) {\n      job {\n        id\n        dismissedRequirements\n      }\n      errors\n    }\n  }\n": typeof types.SetGapDismissalDocument,
@@ -191,6 +193,8 @@ const documents: Documents = {
     "\n  mutation SendChatMessage($input: SendMessageInput!) {\n    sendChatMessage(input: $input) {\n      operation { id status message failureCode retryAt attemptId claimGeneration executionCount idempotencyKey updatedAt }\n      errors\n      errorCode\n\n    }\n  }\n": types.SendChatMessageDocument,
     "\n  mutation RetryChatMessage($input: RetryMessageInput!) {\n    retryChatMessage(input: $input) {\n      operation { id status message failureCode retryAt attemptId claimGeneration executionCount idempotencyKey updatedAt }\n      errors\n      errorCode\n\n    }\n  }\n": types.RetryChatMessageDocument,
     "\n  mutation AuthorizeChatOutput($input: AuthorizeAiExecutionStreamInput!) {\n    authorizeAiExecutionStream(input: $input) { token expiresAt errors }\n  }\n": types.AuthorizeChatOutputDocument,
+    "\n  mutation JoinDemoGuide {\n    joinDemoGuide(input: {}) { livekitUrl token connectionId errors errorCode }\n  }\n": types.JoinDemoGuideDocument,
+    "\n  mutation EndDemoGuide($connectionId: ID!) {\n    endDemoGuide(input: {connectionId: $connectionId}) { errors errorCode }\n  }\n": types.EndDemoGuideDocument,
     "\n  mutation AnalyzeJobGaps($jobId: ID!) {\n    analyzeJobGaps(input: { jobId: $jobId }) {\n      aiTask {\n        id\n        status\n        result\n        errorMessage\n        createdAt\n      }\n      errors\n      errorCode\n    }\n  }\n": types.AnalyzeJobGapsDocument,
     "\n  mutation SaveGapResponse($jobId: ID!, $requirement: String!, $body: String!, $addToLibrary: Boolean!) {\n    saveGapResponse(input: { jobId: $jobId, requirement: $requirement, body: $body, addToLibrary: $addToLibrary }) {\n      jobGapResponse {\n        id\n        requirement\n        body\n        careerContext {\n          id\n        }\n      }\n      errors\n    }\n  }\n": types.SaveGapResponseDocument,
     "\n  mutation SetGapDismissal($jobId: ID!, $requirement: String!, $dismissed: Boolean!) {\n    setGapDismissal(input: { jobId: $jobId, requirement: $requirement, dismissed: $dismissed }) {\n      job {\n        id\n        dismissedRequirements\n      }\n      errors\n    }\n  }\n": types.SetGapDismissalDocument,
@@ -484,6 +488,14 @@ export function graphql(source: "\n  mutation RetryChatMessage($input: RetryMess
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */
 export function graphql(source: "\n  mutation AuthorizeChatOutput($input: AuthorizeAiExecutionStreamInput!) {\n    authorizeAiExecutionStream(input: $input) { token expiresAt errors }\n  }\n"): (typeof documents)["\n  mutation AuthorizeChatOutput($input: AuthorizeAiExecutionStreamInput!) {\n    authorizeAiExecutionStream(input: $input) { token expiresAt errors }\n  }\n"];
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation JoinDemoGuide {\n    joinDemoGuide(input: {}) { livekitUrl token connectionId errors errorCode }\n  }\n"): (typeof documents)["\n  mutation JoinDemoGuide {\n    joinDemoGuide(input: {}) { livekitUrl token connectionId errors errorCode }\n  }\n"];
+/**
+ * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
+ */
+export function graphql(source: "\n  mutation EndDemoGuide($connectionId: ID!) {\n    endDemoGuide(input: {connectionId: $connectionId}) { errors errorCode }\n  }\n"): (typeof documents)["\n  mutation EndDemoGuide($connectionId: ID!) {\n    endDemoGuide(input: {connectionId: $connectionId}) { errors errorCode }\n  }\n"];
 /**
  * The graphql function is used to parse GraphQL queries into a document that can be used by GraphQL clients.
  */

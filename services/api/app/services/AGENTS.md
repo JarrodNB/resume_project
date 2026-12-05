@@ -82,6 +82,18 @@ All business logic, as service objects grouped by domain folder.
 - `gap_responses/save_gap_response_service.rb` — saves an answer on a job by requirement text;
   optionally creates a career context entry (see `gap_responses/AGENTS.md`)
 - `gap_responses/set_gap_dismissal_service.rb` — dismisses or restores one requirement of a job
+- `demo/` — temporary demo accounts from demo links (see `docs/architecture/demo-guide.md`).
+  `start_demo_service.rb` checks the link, its daily cap and the all-links daily cap under one
+  shared advisory lock, creates the confirmed demo user and counts the visit; `copy_sample_data_service.rb` saves the made-up
+  `maya_sample_data.rb` through the normal profile, library and job services, marked as screened;
+  `delete_expired_demo_accounts_service.rb` destroys expired demo users in id-ordered batches
+  (keeps AI spend totals). Demo users (`User#demo?`) are refused password changes and billing, get
+  no email, have their own AI spend caps (`AiUsage::DemoDailySpend`) and stop authenticating at expiry.
+  The voice guide (phase 2): `join_guide_service.rb` signs the LiveKit token for the demo's one open
+  `DemoGuideConnection`; the agent's callbacks run `claim_guide_connection_service.rb`,
+  `record_guide_heartbeat_service.rb`, `record_guide_tour_stop_service.rb` and `finish_guide_service.rb`
+  behind `guide_connection_access.rb`; `guide_allowance.rb` holds its time and spend limits,
+  `guide_bill.rb` its `demo_guide_conversation` bill, and `recover_guide_connections_service.rb` ends quiet rooms.
 - `users/update_profile_service.rb` — name, contact details, links, and summary; blank strings
   are cleared; does not queue an embedding sync (the summary is read live)
 - `experiences/move_highlight_service.rb` (moves a highlight within or between roles, keeping its id, and

@@ -47,7 +47,7 @@ export function JobsBoard({ entries }: { entries: PipelineEntry[] }) {
       }}
     >
       <ErrorAlert title="Couldn't move that job" messages={errors} />
-      <div className="pipeline-board">
+      <div className="pipeline-board" data-tour="jobs-list">
         {JOB_STAGE_ORDER.map((stage) => {
           const inStage = shown.filter((entry) => entry.job.stage === stage)
           // A tile that was just dropped here stays on top, so it never lands behind "Show more".

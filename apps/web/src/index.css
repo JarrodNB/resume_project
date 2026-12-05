@@ -325,6 +325,46 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .security-password-section input { font-size: 16px; }
 }
 .workspace-body { min-width: 0; }
+/* Demo accounts: a quiet note under the signage, plain ink (it is not a signal). */
+.demo-banner { padding: 10px 48px; background: var(--background); border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.demo-banner p { max-width: 1344px; margin: 0 auto; }
+/* The demo voice guide: a quiet start strip under the demo banner, then a slim black bar fixed to
+   the bottom of the screen during the tour, so it stays put while the guide changes pages. */
+.demo-guide-start { padding: 10px 48px; background: var(--background); border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.demo-guide-start-inner, .demo-guide-start > p { max-width: 1344px; margin: 0 auto; }
+.demo-guide-start-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.demo-guide-error { margin-top: 6px !important; color: var(--signal-action-text); }
+.demo-guide-notice { margin-top: 6px !important; }
+.demo-guide-bar { position: fixed; inset: auto 0 0; z-index: 40; padding: 8px 48px calc(8px + env(safe-area-inset-bottom)); background: var(--band); color: var(--band-foreground); border-top: 1px solid var(--band-rule); }
+.demo-guide-bar-inner { display: flex; align-items: center; gap: 14px; max-width: 1344px; min-height: 40px; margin: 0 auto; }
+.demo-guide-bar .band-bullet { width: 14px; height: 14px; }
+.demo-guide-line { display: flex; align-items: baseline; gap: 10px; flex: 1; min-width: 0; font-size: 14px; line-height: 1.45; }
+.demo-guide-label { flex: none; color: var(--band-muted); font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.demo-guide-line p { min-width: 0; color: var(--band-muted); }
+.demo-guide-line p:empty { display: none; }
+.demo-guide-words { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; color: var(--band-foreground) !important; }
+.demo-guide-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.demo-guide-actions [data-slot=button][data-variant=ghost] { color: var(--band-foreground); }
+.demo-guide-actions [data-slot=button][data-variant=ghost]:hover { background: rgb(255 255 255 / 0.14); color: var(--band-foreground); }
+.demo-guide-actions [data-slot=button][data-variant=outline] { background: transparent; border-color: var(--band-foreground); color: var(--band-foreground); }
+.demo-guide-actions [data-slot=button][data-variant=outline]:hover { background: rgb(255 255 255 / 0.14); }
+.demo-guide-actions [data-slot=button]:focus-visible { outline: 2px solid var(--band-foreground); outline-offset: 0; box-shadow: none; }
+.demo-guide-note { max-width: 1344px; margin: 4px auto 0; color: var(--band-muted); font-size: 13px; }
+/* Keep the page's last lines clear of the fixed bar. */
+.workspace:has(.demo-guide-bar) { padding-bottom: 72px; }
+/* What the guide is pointing at: the same gap-and-ring as a job's current stop, a little heavier. */
+.tour-highlight { outline: 3px solid var(--rule-strong) !important; outline-offset: 3px; box-shadow: 0 0 0 3px var(--background) !important; border-radius: 4px; scroll-margin: 96px 16px; }
+/* On the black band (and inside its sideways-scrolling row) the ring sits inside the link in white. */
+.band-nav-link.tour-highlight { outline-color: var(--band-foreground) !important; outline-offset: -6px; box-shadow: none !important; }
+@media (max-width: 1199px) { .demo-guide-start, .demo-guide-bar { padding-inline: 28px; } }
+@media (max-width: 899px) { .demo-guide-start, .demo-guide-bar { padding-inline: 24px; } }
+@media (max-width: 599px) {
+  .demo-guide-start, .demo-guide-bar { padding-inline: 16px; }
+  .demo-guide-bar-inner { flex-wrap: wrap; gap: 8px 10px; }
+  .demo-guide-line { flex-basis: calc(100% - 24px); }
+  .demo-guide-actions { width: 100%; justify-content: flex-end; }
+  .workspace:has(.demo-guide-bar) { padding-bottom: 128px; }
+}
 /* A section's own pages sit in a plain tab row under the band. */
 /* A section's own pages: a gray platform strip under the band, so the second level of
    navigation reads as part of the signage instead of fading into the page. */
@@ -860,6 +900,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .workspace-content { padding: 36px 28px 64px; }
   .signage-band-inner { padding: 0 28px; gap: 28px; }
   .section-tabs { padding: 0 28px; }
+  .demo-banner { padding-inline: 28px; }
   .auth-introduction { padding: 40px 32px; }
   .auth-message h1 { font-size: 2.75rem; }
 }
@@ -873,6 +914,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .band-nav-link { padding: 4px 12px 0; font-size: 14px; }
   .account-menu-trigger { max-width: 200px; }
   .section-tabs { gap: 24px; height: 48px; padding: 0 24px; }
+  .demo-banner { padding-inline: 24px; }
   .section-tabs-label { display: none; }
   .page-heading { gap: 20px; padding-bottom: 24px; }
   .page-heading h1 { font-size: 2rem; }
@@ -887,6 +929,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .signage-band-inner { padding: 0 16px; }
   .band-nav { margin: 0 -16px; padding: 0 4px; }
   .section-tabs { padding: 0 16px; }
+  .demo-banner { padding-inline: 16px; }
   .account-menu-email { display: none; }
   .account-menu-icon { display: block; }
   .account-menu-trigger { padding: 0; width: 44px; justify-content: center; }

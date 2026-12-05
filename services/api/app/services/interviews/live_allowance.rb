@@ -14,6 +14,8 @@
 # counted), shared by all its connections, and each connection a hard wall-clock cap of 45 minutes
 # after it was first claimed: the heartbeat then says wrap up (`time_limit`), and recovery ends a
 # connection whose agent ignores that.
+# Demo accounts get no live budget at all (the demo's voice guide owns the microphone); they can
+# still use turn-based interviews.
 module Interviews
   module LiveAllowance
     SESSION_SECONDS = 25 * 60
@@ -28,6 +30,7 @@ module Interviews
     UNPRICED_MICRODOLLARS_PER_SECOND = 1_000
     TRIAL_USED = "You've used the live interview practice included in your trial. Subscribe to keep " \
       "practicing live, or start a turn-based interview.".freeze
+    DEMO_UNAVAILABLE = "Live interviews aren't part of the demo. Start a turn-based interview instead.".freeze
     DAY_USED = "You've reached today's live interview limit. Try again tomorrow, or start a turn-based interview.".freeze
 
     # @return [Integer] live microdollars the user may still spend, never below zero
@@ -43,6 +46,7 @@ module Interviews
     # The message never says how much was spent or is left.
     # @return [String, nil]
     def self.start_refusal(user)
+      return DEMO_UNAVAILABLE if user.demo?
       return nil if remaining_microdollars(user) >= MIN_START_MICRODOLLARS
 
       Billing::ResolvePlanService.call(user: user).value.paid? ? DAY_USED : TRIAL_USED
@@ -58,8 +62,10 @@ module Interviews
       [ SESSION_SECONDS - interview.live_connections.sum(:billed_seconds), 0 ].max
     end
 
-    # The plan's live budget and the connections it counts, or [nil, nil] for an ended plan.
+    # The plan's live budget and the connections it counts, or [nil, nil] for an ended plan or a demo.
     def self.counted(user, plan)
+      return [ nil, nil ] if user.demo?
+
       connections = InterviewLiveConnection.joins(:interview_session).where(interview_sessions: { user_id: user.id })
       if plan.paid?
         midnight = Time.now.utc.beginning_of_day

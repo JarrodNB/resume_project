@@ -10,7 +10,7 @@
 #   - RackAttackRequestKeys.sign_up_mailbox: the email without its +tag, so tagged addresses share a limit
 #   - RackAttackRequestKeys.session_user_id: user id from a valid persisted session
 #   - throttles: auth/sign_in (IP, email), auth/sign_up (IP, mailbox), auth/account deletion (IP, user),
-#     graphql (user, IP)
+#     auth/demo (IP), graphql (user, IP)
 #   - not throttled: POST /billing/stripe/webhook (Stripe signs it and retries; throttles match only the routes above)
 #   - throttled_responder: JSON 429 response
 module RackAttackRequestKeys
@@ -140,6 +140,11 @@ end
 
 Rack::Attack.throttle("auth/account/destroy/user", limit: 5, period: 10.minutes) do |request|
   RackAttackRequestKeys.session_user_id(request) if RackAttackRequestKeys.action(request) == "auth/accounts#destroy"
+end
+
+# Each demo start creates an account, so one address gets a few per hour; links also have a daily cap.
+Rack::Attack.throttle("auth/demo/ip", limit: 10, period: 1.hour) do |request|
+  RackAttackRequestKeys.client_ip(request) if RackAttackRequestKeys.action(request) == "auth/demos#create"
 end
 
 Rack::Attack.throttle("graphql/user", limit: 120, period: 1.minute) do |request|

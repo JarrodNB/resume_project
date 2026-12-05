@@ -1,0 +1,270 @@
+/** Connects a demo visitor to the voice guide's LiveKit room. This and the live interview's
+ * `useLiveInterviewRoom` are the only modules that import `livekit-client`.
+ *
+ * `start()` (called from a click) asks Rails for a room with `joinDemoGuide`, connects with the
+ * short-lived token, plays the guide's audio and turns on the microphone. A refused or missing
+ * microphone does not stop the tour: the visitor can still listen, and `microphone` says
+ * `unavailable` so the bar can explain that spoken questions need one. While connected it keeps the
+ * guide's current line from LiveKit's `lk.transcription` text streams and answers the guide's UI
+ * tools (`guideTools.ts`) over LiveKit RPC; only the agent participant may call them. `end()` closes
+ * the room and calls `endDemoGuide`. The tour also ends when the guide leaves the room, when no
+ * guide joins within 45 seconds, or when the connection drops for good. Leaving the app
+ * (unmounting) ends it too.
+ *
+ * Rails hands every tab the same open connection and the same participant identity, so starting
+ * the tour in a second tab pushes this tab out with `DUPLICATE_IDENTITY`. That tab then only resets
+ * itself: calling `endDemoGuide` would end the tour the other tab is now using.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useApolloClient, useMutation } from '@apollo/client/react'
+import { DisconnectReason, Room, RoomEvent, Track, type Participant, type RemoteTrack, type RpcInvocationData } from 'livekit-client'
+import { useLocation, useNavigate } from 'react-router'
+import { requestErrorMessage } from '@/graphql/requestErrorMessage'
+import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
+import { createGuideTools, GUIDE_RPC_METHODS } from './guideTools'
+import { clearTourHighlight } from './tourHighlight'
+
+export type DemoGuideStatus = 'idle' | 'joining' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
+export type DemoGuideMicrophone = 'pending' | 'on' | 'muted' | 'unavailable'
+
+interface DemoGuideState {
+  status: DemoGuideStatus
+  /** Why the last start failed, in plain words. */
+  error: string | null
+  /** A short note after the tour stopped (it ended, or the end wasn't confirmed). */
+  notice: string | null
+  /** The guide agent is in the room. */
+  guideJoined: boolean
+  /** What the guide is saying now (its live transcript). */
+  guideLine: string
+  microphone: DemoGuideMicrophone
+  /** The browser blocked autoplay; `enableAudio` must be called from a click. */
+  audioBlocked: boolean
+  ending: boolean
+}
+
+export interface DemoGuideRoom extends DemoGuideState {
+  start: () => Promise<void>
+  end: () => Promise<void>
+  /** Mutes or unmutes the microphone; unmuting also retries a microphone that was unavailable. */
+  mute: (on: boolean) => Promise<void>
+  enableAudio: () => Promise<void>
+}
+
+export const DEMO_GUIDE_LIMIT_MESSAGE = "The guided tour isn't available right now."
+export const DEMO_GUIDE_ENDED_MESSAGE = 'The guided tour has ended.'
+export const DEMO_GUIDE_MOVED_MESSAGE = 'The tour moved to another tab.'
+export const DEMO_GUIDE_NO_AGENT_MESSAGE = "The guide couldn't start. Try again in a minute."
+/** How long to wait, after connecting, for the guide agent to join the room. */
+export const DEMO_GUIDE_AGENT_WAIT_MS = 45_000
+const JOIN_FAILED_MESSAGE = "The guided tour couldn't start. Try again in a moment."
+const IDLE: DemoGuideState = { status: 'idle', error: null, notice: null, guideJoined: false, guideLine: '', microphone: 'pending', audioBlocked: false, ending: false }
+
+function joinRefusal(errorCode: string | null | undefined, errors: string[] | undefined) {
+  if (errorCode === 'DEMO_GUIDE_LIMIT') return DEMO_GUIDE_LIMIT_MESSAGE
+  if (errorCode === 'DEMO_ONLY') return 'The guided tour is only for demo accounts.'
+  return errors?.join(' ') || JOIN_FAILED_MESSAGE
+}
+
+export function useDemoGuideRoom(): DemoGuideRoom {
+  const [join] = useMutation(JOIN_DEMO_GUIDE)
+  const [endGuide] = useMutation(END_DEMO_GUIDE)
+  const client = useApolloClient()
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  const [state, setState] = useState<DemoGuideState>(IDLE)
+  const roomRef = useRef<Room | null>(null)
+  const connectionRef = useRef<string | null>(null)
+  /** Bumped by End and by leaving the app, so a start still waiting on Rails gives up. */
+  const attemptRef = useRef(0)
+  /** The latest start's join, which settles once any room it opened too late is closed again. */
+  const joinQueueRef = useRef<Promise<void>>(Promise.resolve())
+  /** Ends the tour if the guide agent never joins. */
+  const agentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pathRef = useRef(pathname)
+  const navigateRef = useRef(navigate)
+  const update = useCallback((change: Partial<DemoGuideState>) => setState((previous) => ({ ...previous, ...change })), [])
+
+  useEffect(() => { navigateRef.current = navigate }, [navigate])
+  // A highlight belongs to the page it was made on.
+  useEffect(() => {
+    pathRef.current = pathname
+    clearTourHighlight()
+  }, [pathname])
+
+  /** Forgets the room locally (no Rails call). Returns the connection it was using. */
+  const dropRoom = useCallback(() => {
+    const livekit = roomRef.current
+    const connectionId = connectionRef.current
+    roomRef.current = null
+    connectionRef.current = null
+    if (agentTimerRef.current) clearTimeout(agentTimerRef.current)
+    agentTimerRef.current = null
+    clearTourHighlight()
+    if (livekit) void livekit.disconnect()
+    return connectionId
+  }, [])
+
+  /** Leaves the room and tells Rails, once per room. Resolves whether Rails confirmed the end. */
+  const closeRoom = useCallback(async () => {
+    const connectionId = dropRoom()
+    if (!connectionId) return true
+    try {
+      const result = await endGuide({ variables: { connectionId } })
+      return Boolean(result.data?.endDemoGuide) && !result.data?.endDemoGuide?.errors.length
+    } catch { return false }
+  }, [dropRoom, endGuide])
+
+  const finish = useCallback(async (notice: string | null) => {
+    const attempt = attemptRef.current
+    await closeRoom()
+    // A newer start may already be under way; its state wins.
+    if (attempt === attemptRef.current) setState({ ...IDLE, notice })
+  }, [closeRoom])
+
+  useEffect(() => () => {
+    // Leaving the app ends the tour; Rails also closes quiet rooms on its own.
+    attemptRef.current += 1
+    void closeRoom()
+  }, [closeRoom])
+
+  const start = useCallback(async () => {
+    if (roomRef.current || connectionRef.current) return
+    const attempt = ++attemptRef.current
+    setState({ ...IDLE, status: 'joining' })
+    // Joins run one at a time. Rails reuses an open connection, so a start that was ended while
+    // Rails was opening its room must finish closing that room before the next start asks for one;
+    // otherwise the next start could be handed the very connection that is about to be closed.
+    const previousJoin = joinQueueRef.current
+    let releaseJoin: () => void = () => {}
+    joinQueueRef.current = new Promise<void>((resolve) => { releaseJoin = resolve })
+    let payload
+    try {
+      await previousJoin
+      if (attempt !== attemptRef.current) return
+      try {
+        payload = (await join()).data?.joinDemoGuide
+      } catch (cause) {
+        if (attempt === attemptRef.current) update({ status: 'failed', error: requestErrorMessage(cause, JOIN_FAILED_MESSAGE) })
+        return
+      }
+      if (attempt !== attemptRef.current) {
+        // Ended while Rails was opening the room: close it again.
+        if (payload?.connectionId) await endGuide({ variables: { connectionId: payload.connectionId } }).catch(() => { /* Rails closes quiet rooms itself. */ })
+        return
+      }
+    } finally {
+      releaseJoin()
+    }
+    if (!payload?.livekitUrl || !payload.token || !payload.connectionId) {
+      update({ status: 'failed', error: joinRefusal(payload?.errorCode, payload?.errors) })
+      return
+    }
+    connectionRef.current = payload.connectionId
+    // Echo cancellation keeps the guide's voice from the speakers out of the microphone.
+    const livekit = new Room({ audioCaptureDefaults: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
+    roomRef.current = livekit
+    const current = () => roomRef.current === livekit
+    const audio: HTMLMediaElement[] = []
+    const tools = createGuideTools({ client, currentPath: () => pathRef.current, navigate: (path) => navigateRef.current(path) })
+    for (const method of GUIDE_RPC_METHODS) {
+      livekit.registerRpcMethod(method, async ({ callerIdentity, payload: body }: RpcInvocationData) => {
+        if (!livekit.remoteParticipants.get(callerIdentity)?.isAgent) return JSON.stringify({ ok: false, error: 'Only the guide can use this.' })
+        return tools[method](body)
+      })
+    }
+    let segmentId: string | null = null
+    livekit.registerTextStreamHandler('lk.transcription', (reader, participant) => {
+      if (participant.identity === livekit.localParticipant.identity) return
+      const id = reader.info.attributes?.['lk.segment_id'] ?? reader.info.id
+      segmentId = id
+      void (async () => {
+        let text = ''
+        try {
+          for await (const chunk of reader) {
+            text += chunk
+            // A newer line replaces this one; a late chunk of an older line is dropped.
+            if (current() && segmentId === id) update({ guideLine: text })
+          }
+        } catch { /* A dropped stream leaves the line as far as it got. */ }
+      })()
+    })
+    const noticeGuide = (participant: Participant) => {
+      if (!participant.isAgent || !current()) return
+      if (agentTimerRef.current) clearTimeout(agentTimerRef.current)
+      agentTimerRef.current = null
+      update({ guideJoined: true })
+    }
+    livekit.on(RoomEvent.ParticipantConnected, noticeGuide)
+    livekit.on(RoomEvent.ParticipantDisconnected, (participant: Participant) => {
+      if (participant.isAgent && current()) void finish(DEMO_GUIDE_ENDED_MESSAGE)
+    })
+    livekit.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
+      if (track.kind !== Track.Kind.Audio) return
+      const element = track.attach(); audio.push(element); document.body.append(element)
+    })
+    livekit.on(RoomEvent.AudioPlaybackStatusChanged, (playing: boolean) => { if (current()) update({ audioBlocked: !playing }) })
+    livekit.on(RoomEvent.Reconnecting, () => { if (current()) update({ status: 'reconnecting' }) })
+    livekit.on(RoomEvent.Reconnected, () => { if (current()) update({ status: 'connected' }) })
+    livekit.on(RoomEvent.Disconnected, (reason?: DisconnectReason) => {
+      audio.splice(0).forEach((element) => element.remove())
+      if (!current()) return
+      if (reason === DisconnectReason.DUPLICATE_IDENTITY) {
+        // Another tab joined with the same identity and now uses this connection: leave it open.
+        dropRoom()
+        setState({ ...IDLE, notice: DEMO_GUIDE_MOVED_MESSAGE })
+        return
+      }
+      void finish(DEMO_GUIDE_ENDED_MESSAGE)
+    })
+    try {
+      update({ status: 'connecting' })
+      await livekit.connect(payload.livekitUrl, payload.token)
+    } catch {
+      if (!current()) return
+      await closeRoom()
+      if (attempt === attemptRef.current) setState({ ...IDLE, status: 'failed', error: "Couldn't connect to the guided tour. Check your connection and try again." })
+      return
+    }
+    if (!current()) return
+    update({ status: 'connected', audioBlocked: !livekit.canPlaybackAudio })
+    agentTimerRef.current = setTimeout(() => { if (current()) void finish(DEMO_GUIDE_NO_AGENT_MESSAGE) }, DEMO_GUIDE_AGENT_WAIT_MS)
+    livekit.remoteParticipants.forEach(noticeGuide)
+    try {
+      await livekit.localParticipant.setMicrophoneEnabled(true)
+      if (current()) update({ microphone: 'on' })
+    } catch {
+      // Denied or missing: the visitor can still listen.
+      if (current()) update({ microphone: 'unavailable' })
+    }
+  }, [client, closeRoom, dropRoom, endGuide, finish, join, update])
+
+  const end = useCallback(async () => {
+    const attempt = ++attemptRef.current
+    update({ ending: true })
+    const confirmed = await closeRoom()
+    if (attempt === attemptRef.current) setState({ ...IDLE, notice: confirmed ? null : "The tour stopped. If it didn't close properly, it closes on its own in a few minutes." })
+  }, [closeRoom, update])
+
+  const mute = useCallback(async (on: boolean) => {
+    const livekit = roomRef.current
+    if (!livekit) return
+    try {
+      await livekit.localParticipant.setMicrophoneEnabled(!on)
+      if (roomRef.current === livekit) update({ microphone: on ? 'muted' : 'on' })
+    } catch {
+      if (roomRef.current === livekit) update({ microphone: 'unavailable' })
+    }
+  }, [update])
+
+  const enableAudio = useCallback(async () => {
+    const livekit = roomRef.current
+    if (!livekit) return
+    try {
+      await livekit.startAudio()
+      if (roomRef.current === livekit) update({ audioBlocked: false })
+    } catch { /* The button stays so the visitor can try again. */ }
+  }, [update])
+
+  return { ...state, start, end, mute, enableAudio }
+}

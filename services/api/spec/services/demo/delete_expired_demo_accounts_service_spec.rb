@@ -31,6 +31,21 @@ RSpec.describe Demo::DeleteExpiredDemoAccountsService do
     expect { described_class.call }.to change { DeletedAccountAiSpend.where(demo: true).sum(:cost_microdollars) }.by(12_345)
   end
 
+  it "deletes an account with voice guide rooms and their bills, keeping the guide spend" do
+    expired = create(:user, :demo, demo_expires_at: 1.minute.ago)
+    ended = create(:demo_guide_connection, user: expired, status: "ended", end_reason: "completed")
+    open = create(:demo_guide_connection, user: expired, status: "connected", claimed_at: 2.minutes.ago)
+    open.update!(ai_task: Demo::GuideBill.open(open))
+    open.ai_task.update!(cost_microdollars: 4_321)
+    open.update!(unreported_seconds: 7) # charged at the guide's conservative rate, off the ledger
+
+    expect { described_class.call }.to change { DeletedAccountAiSpend.where(demo: true).sum(:cost_microdollars) }.by(4_321 + 7_000)
+      .and change { DeletedAccountAiSpend.where(demo: true).sum(:request_count) }.by(1)
+    expect(User.exists?(expired.id)).to be(false)
+    expect(DemoGuideConnection.where(id: [ ended.id, open.id ])).to be_empty
+    expect(AiTask.where(user_id: expired.id)).to be_empty
+  end
+
   it "is safe to run twice" do
     create(:user, :demo, demo_expires_at: 1.minute.ago)
     described_class.call

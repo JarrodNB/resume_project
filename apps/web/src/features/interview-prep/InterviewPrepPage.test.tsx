@@ -180,6 +180,15 @@ it.each([null, { __typename: 'AiTask', id: 'done', status: 'COMPLETED', errorMes
 it('invites first questions when there are no questions', async () => {
   render([], { bank: [], sets: [] })
   expect(await screen.findByText('No questions yet')).toBeInTheDocument()
+  // The demo voice guide can still point at the (empty) question bank.
+  expect(screen.getByText('No questions yet').closest('[data-tour="practice-questions"]')).not.toBeNull()
+})
+
+it('marks the question bank for the demo voice guide once questions exist', async () => {
+  render()
+  const row = await screen.findByRole('button', { name: /^Question q-tech\?/ })
+  expect(row.closest('[data-tour="practice-questions"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-tour="practice-questions"]')).toHaveLength(1)
 })
 
 it('keeps answers from replaced questions in their own read-only section', async () => {

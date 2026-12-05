@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_04_100100) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_05_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "vector"
@@ -342,6 +342,37 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_100100) do
     t.boolean "demo", default: false, null: false
     t.index ["spend_date", "counts_toward_trial_budget", "demo"], name: "index_deleted_account_ai_spends_on_day_and_budget", unique: true
     t.check_constraint "cost_microdollars >= 0 AND request_count >= 0", name: "deleted_account_ai_spend_nonnegative"
+  end
+
+  create_table "demo_guide_connections", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.uuid "ai_task_id"
+    t.string "room_name", null: false
+    t.string "status", default: "authorized", null: false
+    t.datetime "authorized_at", null: false
+    t.datetime "claimed_at"
+    t.datetime "last_heartbeat_at"
+    t.datetime "ended_at"
+    t.integer "heartbeat_sequence", default: 0, null: false
+    t.integer "billed_seconds", default: 0, null: false
+    t.string "current_tour_stop"
+    t.string "end_reason"
+    t.uuid "observation_id"
+    t.boolean "usage_gap", default: false, null: false
+    t.integer "unreported_seconds", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["ai_task_id"], name: "index_demo_guide_connections_on_ai_task_id", unique: true
+    t.index ["observation_id"], name: "index_demo_guide_connections_on_observation_id", unique: true
+    t.index ["room_name"], name: "index_demo_guide_connections_on_room_name", unique: true
+    t.index ["user_id", "created_at"], name: "index_demo_guide_connections_on_user_id_and_created_at"
+    t.index ["user_id"], name: "index_demo_guide_connections_one_open_per_user", unique: true, where: "((status)::text <> 'ended'::text)"
+    t.check_constraint "billed_seconds >= 0", name: "demo_guide_connection_billed_seconds"
+    t.check_constraint "current_tour_stop IS NULL OR (current_tour_stop::text = ANY (ARRAY['welcome'::character varying, 'library'::character varying, 'saved_job'::character varying, 'job_resume'::character varying, 'interview_prep'::character varying, 'wrap_up'::character varying]::text[]))", name: "demo_guide_connection_tour_stop"
+    t.check_constraint "end_reason IS NULL OR (end_reason::text = ANY (ARRAY['completed'::character varying, 'ended_by_visitor'::character varying, 'visitor_left'::character varying, 'idle'::character varying, 'time_limit'::character varying, 'allowance'::character varying, 'disconnected'::character varying, 'failed'::character varying]::text[]))", name: "demo_guide_connection_end_reason"
+    t.check_constraint "heartbeat_sequence >= 0", name: "demo_guide_connection_heartbeat_sequence"
+    t.check_constraint "status::text = ANY (ARRAY['authorized'::character varying, 'connected'::character varying, 'ended'::character varying]::text[])", name: "demo_guide_connection_status"
+    t.check_constraint "unreported_seconds >= 0", name: "demo_guide_connection_unreported_seconds"
   end
 
   create_table "demo_invites", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -1106,6 +1137,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_04_100100) do
   add_foreign_key "chat_operations", "ai_tasks"
   add_foreign_key "chat_operations", "chat_conversations"
   add_foreign_key "chat_provider_attempts", "chat_execution_attempts"
+  add_foreign_key "demo_guide_connections", "ai_tasks", on_delete: :nullify
+  add_foreign_key "demo_guide_connections", "users", on_delete: :cascade
   add_foreign_key "educations", "users"
   add_foreign_key "experience_highlights", "experiences", on_delete: :cascade
   add_foreign_key "experiences", "users"

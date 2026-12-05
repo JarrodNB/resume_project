@@ -48,6 +48,9 @@ Rails.application.routes.draw do
     post "interviews/live_connections/:id/question_retried", to: "interview_live_connections#question_retried"
     post "interviews/live_connections/:id/heartbeat", to: "interview_live_connections#heartbeat"
     post "interviews/live_connections/:id/finish", to: "interview_live_connections#finish"
+    %w[claim heartbeat tour_stop finish].each do |callback|
+      post "demo_guide/connections/:id/#{callback}", to: "demo_guide_connections##{callback}"
+    end
     post "interviews/feedback/:id/claim", to: "interviews#claim_feedback"
     post "interviews/references/:id/claim", to: "interviews#claim_references"
     post "interviews/clarifications/:id/claim", to: "interviews#claim_clarification"

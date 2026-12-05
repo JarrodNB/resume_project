@@ -10,8 +10,8 @@ applications, interviews, contacts, goals.
 Rails (API mode), PostgreSQL with pgvector (`neighbor` gem), graphql-ruby, Devise + Rails sessions
 auth, Shoryuken (SQS) for publishing AI jobs and consuming results, ActionCable with Solid Cable
 for GraphQL subscriptions, the official `openai` gem for career-library and interview Q&A embeddings only.
-`livekit-server-sdk` signs live interview room join tokens only (`Interviews::JoinLiveService`);
-Rails never calls the LiveKit API.
+`livekit-server-sdk` signs LiveKit room join tokens only (live interviews, `Interviews::JoinLiveService`,
+and the demo voice guide, `Demo::JoinGuideService`); Rails never calls the LiveKit API.
 
 ## Local Rules
 
@@ -54,7 +54,9 @@ Configuration must work in Docker development and production. Preserve owned dat
 - `db/` — migrations and schema (UUID primary keys)
 - `spec/` — RSpec specs and FactoryBot factories
 - `config/routes.rb` — `/auth/*` (REST, cookie sessions, including `DELETE /auth/account` and
-  `POST /auth/demo`), `/graphql`, `/up`.
+  `POST /auth/demo`), `/graphql`, `/up`, and the service-authenticated `/internal/*` callbacks
+  (including `/internal/demo_guide/connections/:id/{claim,heartbeat,tour_stop,finish}` for the
+  demo voice guide agent, see `docs/architecture/demo-guide.md`).
   Retention, deletion and export rules: `docs/architecture/privacy-and-data.md`
 - `config/initializers/devise.rb` — Devise settings; `session_store.rb` — session serialization;
   `cors.rb` — explicit credentialed origins

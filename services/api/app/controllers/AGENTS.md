@@ -40,6 +40,9 @@ HTTP entry points. Kept minimal: REST for auth, a single GraphQL endpoint for ev
 - `internal/interview_transcriptions_controller.rb` uses the same service credential for
   bounded pre-answer capture callbacks. Owned capture records establish authority;
   browser capability issuance remains a session-authenticated GraphQL mutation.
+- `internal/demo_guide_connections_controller.rb` — the demo voice guide agent's claim, heartbeat,
+  tour stop and finish callbacks, with the same service secret as the live interview agent.
+  The connection record establishes the demo account; rules stay in the `Demo` guide services.
 - `internal/execution_streams_controller.rb` redeems/rechecks observer capabilities only.
   Issuance uses session/CSRF-authenticated GraphQL; attachment never starts execution.
 

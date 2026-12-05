@@ -15,15 +15,17 @@ NAVIGATE = "guide.navigate"
 HIGHLIGHT = "guide.highlight"
 DESCRIBE_SCREEN = "guide.describe_screen"
 
-PAGES = ("home", "library", "jobs", "job", "job_resume", "job_interview", "practice", "chat")
-JOB_PAGES = frozenset({"job", "job_resume", "job_interview"})  # these need the saved job's title
+PAGES = ("home", "library", "jobs", "job", "job_resume", "job_resume_write", "job_interview", "practice", "chat")
+JOB_PAGES = frozenset({"job", "job_resume", "job_resume_write", "job_interview"})  # these need the saved job's title
 ANCHORS = ("nav-library", "nav-jobs", "nav-practice", "nav-chat", "library-summary", "library-experience",
            "library-skills", "library-career-context", "jobs-list", "job-posting", "job-resume-tab",
-           "job-interview-tab", "practice-questions")
+           "job-interview-tab", "practice-questions", "resume-start-writing", "resume-draft", "interview-start",
+           "interview-enter-room", "interview-answer")
 
 PAGE_NAMES = {
     "home": "the home page", "library": "the career library", "jobs": "the saved jobs list",
     "job": "the saved job", "job_resume": "the job's tailored resume page",
+    "job_resume_write": "the job's write a resume card",
     "job_interview": "the job's interview page", "practice": "the practice page", "chat": "the career chat",
 }
 MAX_JOB_TITLE = 200

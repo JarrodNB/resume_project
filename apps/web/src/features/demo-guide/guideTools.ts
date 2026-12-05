@@ -10,12 +10,16 @@
  * or a text field with text in it has focus, and it reports a failure when the app's own unsaved
  * changes warning stops the move. A highlight waits briefly for its part to appear, since a page the
  * guide just opened may still be loading. Every answer comes well inside the agent's 5 s RPC timeout.
- * Nothing here starts AI work or changes saved data; see docs/architecture/demo-guide.md.
+ * The screen description also says, in fixed sentences, what AI work the page shows (a resume
+ * being written or ready, an interview preparing or on question N of M), read from what the pages
+ * report through `guideWork.ts`. Nothing here starts AI work or changes saved data; see
+ * docs/architecture/demo-guide.md.
  */
 import type { ApolloClient } from '@apollo/client'
 import { JOB_QUERY, JOBS_QUERY } from '@/features/jobs/jobsOperations'
+import type { GuideWorkScreen } from './guideWork'
 import { clearTourHighlight, findTourAnchor, highlightTourAnchor, visibleTourAnchors } from './tourHighlight'
-import { isJobTourPage, isTourAnchor, isTourPage, TOUR_PAGE_NAMES, tourPageForPath, tourPagePath } from './tourTargets'
+import { isInterviewRoomPath, isJobTourPage, isTourAnchor, isTourPage, TOUR_PAGE_NAMES, tourPageForPath, tourPagePath } from './tourTargets'
 
 export const GUIDE_RPC_METHODS = ['guide.navigate', 'guide.highlight', 'guide.describe_screen'] as const
 export type GuideRpcMethod = (typeof GUIDE_RPC_METHODS)[number]
@@ -26,6 +30,8 @@ export interface GuideToolContext {
   navigate: (path: string) => void | Promise<void>
   /** The path the visitor is on right now. */
   currentPath: () => string
+  /** The AI work the current page shows (see `guideWork.ts`). */
+  workOnScreen?: () => readonly GuideWorkScreen[]
 }
 
 /** At most this many saved job titles are read back, to keep the guide's answer short. */
@@ -54,8 +60,11 @@ export function createGuideTools(context: GuideToolContext): Record<GuideRpcMeth
     }),
     'guide.describe_screen': (payload) => answer(async () => {
       readPayload(payload, [])
-      const { page, jobId } = tourPageForPath(context.currentPath())
-      return { page, description: describeScreen(context.client, page, jobId) }
+      const path = context.currentPath()
+      const { page, jobId } = tourPageForPath(path)
+      // `jobTitles` is data for the agent's code (it opens a saved job by exact title), never read out.
+      const jobTitles = await savedJobTitles(context.client)
+      return { page, description: describeScreen(context.client, path, page, jobId, context.workOnScreen?.() ?? []), jobTitles }
     }),
   }
 }
@@ -146,17 +155,54 @@ async function savedJobIdForTitle(client: ApolloClient, jobTitle: string) {
     : 'There are no saved jobs.')
 }
 
-/** One or two sentences: the page (and its job), the anchors on screen, and listed job titles. */
-function describeScreen(client: ApolloClient, page: ReturnType<typeof tourPageForPath>['page'], jobId: string | null) {
+/** The visitor's saved job titles (a few), or the cached ones when they can't be fetched. */
+async function savedJobTitles(client: ApolloClient) {
+  try {
+    const { data } = await client.query({ query: JOBS_QUERY, fetchPolicy: 'cache-first' })
+    return (data?.jobs ?? []).slice(0, MAX_TITLES_READ).map((job) => job.title)
+  } catch {
+    return cachedJobTitles(client)
+  }
+}
+
+/** A few short sentences: the page (and its job), the anchors on screen, listed job titles, and
+ * the AI work the page shows. */
+function describeScreen(client: ApolloClient, path: string, page: ReturnType<typeof tourPageForPath>['page'], jobId: string | null, work: readonly GuideWorkScreen[]) {
   const jobTitle = jobId ? cachedJobTitle(client, jobId) : null
-  const where = `The visitor is on ${TOUR_PAGE_NAMES[page]}${jobTitle ? `, "${jobTitle}"` : ''}.`
+  const where = page === 'other' && isInterviewRoomPath(path)
+    ? 'The visitor is in a practice interview.'
+    : `The visitor is on ${TOUR_PAGE_NAMES[page]}${jobTitle ? `, "${jobTitle}"` : ''}.`
   const anchors = visibleTourAnchors()
   const shown = [anchors.length ? `Highlightable parts on screen: ${anchors.join(', ')}` : 'No highlightable parts are on screen']
   if (page === 'jobs' && anchors.includes('jobs-list')) {
     const titles = cachedJobTitles(client)
     if (titles.length) shown.push(`saved jobs listed: ${titles.join('; ')}`)
   }
-  return `${where} ${shown.join('; ')}.`
+  return [where, `${shown.join('; ')}.`, ...work.map(describeWork).filter(Boolean)].join(' ')
+}
+
+/** A fixed sentence for the AI work a page shows. Only numbers come from the page. */
+function describeWork(screen: GuideWorkScreen): string {
+  if (screen.work === 'tailor_resume') {
+    switch (screen.status) {
+      case 'started': return 'A resume draft is being written; it usually takes about a minute.'
+      case 'completed': return 'The resume draft is ready to review.'
+      case 'failed': return "The resume draft couldn't be written."
+      case 'refused': return "The resume draft couldn't start; the page says why."
+      default: return ''
+    }
+  }
+  switch (screen.status) {
+    case 'preparing': return 'The interview questions are being prepared.'
+    case 'ready': return 'The interview is ready to enter.'
+    case 'active': return screen.question && screen.questions
+      ? `The interview is on question ${screen.question} of ${screen.questions}.`
+      : 'The interview is waiting for its next question.'
+    case 'answered': return 'The visitor submitted an answer and the interviewer is replying.'
+    case 'failed': return 'The interview hit a problem.'
+    case 'refused': return "The interview couldn't start; the page says why."
+    default: return ''
+  }
 }
 
 function cachedJobTitles(client: ApolloClient) {

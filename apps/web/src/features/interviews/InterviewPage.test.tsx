@@ -1,4 +1,5 @@
-/** The interview page presents saved state and keeps turn recovery separate from speech replay. */
+/** The interview page presents saved state and keeps turn recovery separate from speech replay.
+ * It also checks what a running guided tour hears about the interview. */
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MockedProvider } from '@apollo/client/testing/react'
@@ -11,6 +12,7 @@ import { InterviewPage } from './InterviewPage'
 import { AUTHORIZE_INTERVIEW_OUTPUT, AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES, LIVE_INTERVIEW_ALLOWANCE } from './interviewOperations'
 import { cancelInterviewTiming, startInterviewTiming } from './interviewLatency'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
+import { createGuideWorkHub, GuideWorkContext, type GuideWorkHub } from '@/features/demo-guide/guideWork'
 const { state, recorder, start } = vi.hoisted(() => ({
   state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null as string | null, errorCode: null as string | null, unresolved: null as unknown, transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
   recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, liveFailed: false, limitReached: false, options: {} as { pauseAtLimit?: boolean }, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), microphoneStream: (() => null) as () => unknown, refresh: (() => {}) as () => void },
@@ -30,7 +32,7 @@ const snapshot = {
   messages: [{ id: 'opening', questionId: 'question', kind: 'opening', position: 1, content: 'Describe a project.', careerReferences: { id: 'saved-references', status: 'empty', canRetry: true, attemptCount: 1, aiTaskId: null, deadline: null, references: [] } }],
   operations: [{ id: 'speech', questionId: 'question', messageId: 'opening', kind: 'speech', status: 'accepted', failureCode: null, checkpoint: null, submissionKey: null, canRetry: true }],
 }
-function renderInterview(url = '/practice/interviews/session', mocks: MockLink.MockedResponse[] = [], savedJobs = jobsMock(), historyState?: unknown) { return renderPage({ path: '/practice/interviews/:id?', url, historyState, mocks: [...mocks, { request: { query: REQUEST_INTERVIEW_REFERENCES, variables: () => true }, maxUsageCount: Infinity, result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errorCode: null, errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } } }, savedJobs], element: <InterviewPage />, extraRoutes: [{ path: '/practice/questions', element: <p>Written practice</p> }, { path: '/jobs/:jobId/interview', element: <p>Job practice setup</p> }] }) }
+function renderInterview(url = '/practice/interviews/session', mocks: MockLink.MockedResponse[] = [], savedJobs = jobsMock(), historyState?: unknown, guide?: GuideWorkHub) { return renderPage({ path: '/practice/interviews/:id?', url, historyState, mocks: [...mocks, { request: { query: REQUEST_INTERVIEW_REFERENCES, variables: () => true }, maxUsageCount: Infinity, result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errorCode: null, errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } } }, savedJobs], element: guide ? <GuideWorkContext value={guide}><InterviewPage /></GuideWorkContext> : <InterviewPage />, extraRoutes: [{ path: '/practice/questions', element: <p>Written practice</p> }, { path: '/jobs/:jobId/interview', element: <p>Job practice setup</p> }] }) }
 type SavedJob = { id: string; title: string; company: string | null; stage: 'UNAPPLIED' | 'APPLIED' | 'INTERVIEWING' | 'REJECTED' | 'OFFER' }
 /** Saved jobs offered on the role step; mocked on every render so setup never waits on an unmocked query. */
 function jobsMock(jobs: SavedJob[] = []): MockLink.MockedResponse {
@@ -66,7 +68,63 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+/** A guided tour's hub with a guide listening; returns the updates it heard. */
+function runningTour() {
+  const guide = createGuideWorkHub()
+  const heard: string[] = []
+  guide.connect((work, status) => { heard.push(`${work} ${status}`); return true })
+  return { guide, heard }
+}
 describe('InterviewPage', () => {
+  it('tells a running guided tour when a question is on screen, an answer is submitted and the visitor leaves', async () => {
+    const { guide, heard } = runningTour()
+    state.answerText.mockResolvedValue(true)
+    const { unmount } = renderInterview(undefined, [], undefined, undefined, guide)
+    expect(heard).toEqual(['interview active'])
+    expect(guide.onScreen()).toEqual([{ work: 'interview', status: 'active', question: 1, questions: 1 }])
+    const answerBox = screen.getByRole('textbox', { name: 'Your answer' })
+    expect(answerBox).toHaveAttribute('data-tour', 'interview-answer')
+    fireEvent.change(answerBox, { target: { value: 'My typed answer.' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit answer' })) })
+    expect(heard).toEqual(['interview active', 'interview answered'])
+    act(() => {
+      state.interview = { ...snapshot, operations: [...snapshot.operations, { id: 'turn', kind: 'turn', status: 'running' }] }
+      recorder.refresh()
+    })
+    expect(guide.onScreen()).toEqual([expect.objectContaining({ status: 'answered' })])
+    act(() => {
+      state.interview = { ...snapshot, messages: [...snapshot.messages,
+        { ...snapshot.messages[0], id: 'answer', kind: 'answer', position: 2, content: 'My typed answer.' },
+        { ...snapshot.messages[0], id: 'follow-up', kind: 'follow_up', position: 3, content: 'How did you test it?' },
+      ], operations: [...snapshot.operations, { id: 'turn', kind: 'turn', status: 'completed' }] }
+      recorder.refresh()
+    })
+    expect(heard).toEqual(['interview active', 'interview answered', 'interview active'])
+    unmount()
+    expect(heard.at(-1)).toBe('interview left')
+    expect(guide.onScreen()).toEqual([])
+  })
+
+  it('tells a running guided tour while questions are prepared, when they are ready and when preparation fails', () => {
+    const { guide, heard } = runningTour()
+    const preparation = { id: 'prep', questionId: null, messageId: null, kind: 'preparation', status: 'running', failureCode: null, checkpoint: null, submissionKey: null, canRetry: true }
+    state.interview = { ...snapshot, status: 'preparing', questions: [], messages: [], preparedRole: null, jobContext: null, operations: [preparation] }
+    const { unmount } = renderInterview(undefined, [], undefined, undefined, guide)
+    act(() => {
+      state.interview = { ...snapshot, status: 'ready', preparedRole: { title: 'Laboratory technician', requirements: [], responsibilities: [] }, jobContext: null, operations: [{ ...preparation, status: 'completed' }] }
+      recorder.refresh()
+    })
+    expect(screen.getByRole('button', { name: 'Enter interview room' })).toHaveAttribute('data-tour', 'interview-enter-room')
+    unmount()
+    // Leaving before the interview got going is not "left"; the guide is still touring.
+    expect(heard).toEqual(['interview preparing', 'interview ready'])
+    cleanup()
+    const failed = runningTour()
+    state.interview = { ...snapshot, status: 'preparing', questions: [], messages: [], preparedRole: null, jobContext: null, operations: [{ ...preparation, status: 'failed' }] }
+    renderInterview(undefined, [], undefined, undefined, failed.guide)
+    expect(failed.heard).toEqual(['interview failed'])
+  })
+
   it('pauses automatic microphone capture while reviewing a Career context copy', async () => {
     vi.useFakeTimers()
     try {

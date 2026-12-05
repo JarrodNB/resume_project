@@ -1,13 +1,14 @@
 /** The fixed lists the voice guide may use to move the app: the pages it may open and the
- * `data-tour` anchors it may highlight. These match "UI tools" in docs/architecture/demo-guide.md;
- * anything outside them is refused. Also works out which tour page a URL is. */
+ * `data-tour` anchors it may highlight. These match "UI tools" and "New pages and anchors" in
+ * docs/architecture/demo-guide.md; anything outside them is refused. Also works out which tour
+ * page a URL is. */
 
 /** Pages the guide may open with `guide.navigate`. The `job*` pages need a saved job's title. */
-export const TOUR_PAGES = ['home', 'library', 'jobs', 'job', 'job_resume', 'job_interview', 'practice', 'chat'] as const
+export const TOUR_PAGES = ['home', 'library', 'jobs', 'job', 'job_resume', 'job_resume_write', 'job_interview', 'practice', 'chat'] as const
 export type TourPage = (typeof TOUR_PAGES)[number]
 
 /** Pages that belong to one saved job, so `guide.navigate` needs `jobTitle` for them. */
-export const JOB_TOUR_PAGES = ['job', 'job_resume', 'job_interview'] as const satisfies readonly TourPage[]
+export const JOB_TOUR_PAGES = ['job', 'job_resume', 'job_resume_write', 'job_interview'] as const satisfies readonly TourPage[]
 export type JobTourPage = (typeof JOB_TOUR_PAGES)[number]
 
 /** Elements marked `data-tour="<anchor>"` that the guide may highlight. */
@@ -15,6 +16,7 @@ export const TOUR_ANCHORS = [
   'nav-library', 'nav-jobs', 'nav-practice', 'nav-chat',
   'library-summary', 'library-experience', 'library-skills', 'library-career-context',
   'jobs-list', 'job-posting', 'job-resume-tab', 'job-interview-tab', 'practice-questions',
+  'resume-start-writing', 'resume-draft', 'interview-start', 'interview-enter-room', 'interview-answer',
 ] as const
 export type TourAnchor = (typeof TOUR_ANCHORS)[number]
 
@@ -40,6 +42,8 @@ export function tourPagePath(page: TourPage, jobId?: string): string {
     case 'chat': return '/chat'
     case 'job': return `/jobs/${jobId}`
     case 'job_resume': return `/jobs/${jobId}/resume`
+    // Opening the write route directly skips the "Compare this job first?" dialog.
+    case 'job_resume_write': return `/jobs/${jobId}/resume/write`
     case 'job_interview': return `/jobs/${jobId}/interview`
   }
 }
@@ -51,6 +55,7 @@ export const TOUR_PAGE_NAMES: Record<TourPage | 'other', string> = {
   jobs: 'the saved jobs list',
   job: 'a saved job',
   job_resume: "a saved job's Resume tab",
+  job_resume_write: "a saved job's write-a-resume page",
   job_interview: "a saved job's Interview tab",
   practice: 'the practice questions page',
   chat: 'Chat',
@@ -68,13 +73,19 @@ export function tourPageForPath(pathname: string): { page: TourPage | 'other'; j
   if (path === '/jobs') return { page: 'jobs', jobId: null }
   if (path === '/practice/questions') return { page: 'practice', jobId: null }
   if (path === '/chat' || path.startsWith('/chat/')) return { page: 'chat', jobId: null }
-  const job = /^\/jobs\/([^/]+)(?:\/([^/]+))?/.exec(path)
+  const job = /^\/jobs\/([^/]+)(?:\/([^/]+))?(?:\/([^/]+))?/.exec(path)
   if (job && !JOBS_SUBPAGES.has(job[1])) {
     const tab = job[2] ?? ''
     if (tab === '') return { page: 'job', jobId: job[1] }
-    if (tab === 'resume') return { page: 'job_resume', jobId: job[1] }
+    if (tab === 'resume') return { page: job[3] === 'write' ? 'job_resume_write' : 'job_resume', jobId: job[1] }
     if (tab === 'interview') return { page: 'job_interview', jobId: job[1] }
     return { page: 'other', jobId: job[1] }
   }
   return { page: 'other', jobId: null }
+}
+
+/** A practice interview's own page (`/practice/interviews/:id`). It isn't a page the guide opens,
+ * but the visitor reaches it from a job's Interview tab, so the screen description names it. */
+export function isInterviewRoomPath(pathname: string) {
+  return /^\/practice\/interviews\/[^/]+\/?$/.test(pathname)
 }

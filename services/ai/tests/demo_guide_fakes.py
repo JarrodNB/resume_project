@@ -103,7 +103,7 @@ class FakeLocalParticipant:
             return json.dumps({"ok": True, "page": json.loads(payload)["page"]})
         if method == "guide.highlight":
             return json.dumps({"ok": True, "visible": True})
-        return json.dumps({"ok": True, "page": "jobs",
+        return json.dumps({"ok": True, "page": "jobs", "jobTitles": ["Data Analyst"],
                            "description": "The saved jobs list, showing jobs-list. Saved jobs: Data Analyst."})
 
 

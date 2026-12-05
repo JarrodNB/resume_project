@@ -1,4 +1,6 @@
-/** Checks the demo voice guide's panel and room wiring in the app shell against a stand-in for the LiveKit SDK (no network). */
+/** Checks the demo voice guide's panel and room wiring in the app shell against a stand-in for the LiveKit SDK (no network),
+ * including the AI work updates pages send the guide. */
+import { useState } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockedProvider } from '@apollo/client/testing/react'
@@ -10,6 +12,7 @@ import { AuthContext, type AuthContextValue } from '@/features/auth/authContext'
 import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
 import { UNSAVED_CHANGES_ERROR } from './guideTools'
 import { DEMO_GUIDE_AGENT_WAIT_MS } from './useDemoGuideRoom'
+import { useGuideWorkStatus } from './useGuideWork'
 
 vi.mock('@/features/ai-tasks/TaskNotifications', () => ({ TaskNotifications: () => null }))
 
@@ -71,6 +74,7 @@ function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | n
     { path: '/library', element: <p>Library page</p> },
     { path: '/jobs', element: <p>Jobs page</p> },
     { path: '/editing', element: <EditingPage /> },
+    { path: '/writing', element: <WritingPage /> },
   ] }], { initialEntries: ['/'] })
   const view = render(<AuthContext value={session(demoExpiresAt)}><MockedProvider mocks={mocks}><RouterProvider router={router} /></MockedProvider></AuthContext>)
   return { router, ...view }
@@ -80,6 +84,13 @@ function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | n
 function EditingPage() {
   useBlocker(true)
   return <p>Editing page</p>
+}
+
+/** A page writing a resume draft, which it reports like the real resume page. */
+function WritingPage() {
+  const [done, setDone] = useState(false)
+  useGuideWorkStatus('tailor_resume', done ? 'completed' : 'started')
+  return <button type="button" onClick={() => setDone(true)}>Finish the draft</button>
 }
 
 async function startTour(...more: MockLink.MockedResponse[]) {
@@ -246,7 +257,7 @@ it('lets the guide navigate and highlight, and refuses callers that are not the 
   expect(await act(() => callRpc(room, 'guide.highlight', { anchor: 'nav-jobs' }))).toEqual({ ok: true, visible: true })
   const jobsLink = screen.getByRole('link', { name: 'Jobs' })
   expect(jobsLink).toHaveClass('tour-highlight')
-  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toEqual({ ok: true, page: 'library',
+  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toMatchObject({ ok: true, page: 'library',
     description: 'The visitor is on the career library. Highlightable parts on screen: nav-library, nav-jobs, nav-practice, nav-chat.' })
   // The visitor moving to another page removes the outline.
   await userEvent.click(jobsLink)
@@ -326,4 +337,33 @@ it('tells the guide when an unsaved changes warning stopped its move', async () 
   expect(await screen.findByText('Editing page')).toBeVisible()
   expect(await act(() => callRpc(room, 'guide.navigate', { page: 'library' }))).toEqual({ ok: false, error: UNSAVED_CHANGES_ERROR })
   expect(router.state.location.pathname).toBe('/editing')
+})
+
+it('tells the guide about AI work a page shows, once per change, and stops when the tour ends', async () => {
+  const { room, router } = await startTour()
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await act(() => router.navigate('/writing'))
+  const workUpdates = () => room.performRpc.mock.calls.map(([call]) => call).filter((call) => call.method === 'guide.work_update')
+  await waitFor(() => expect(workUpdates()).toEqual([
+    { destinationIdentity: GUIDE.identity, method: 'guide.work_update', payload: '{"work":"tailor_resume","status":"started"}' },
+  ]))
+  room.performRpc.mockRejectedValueOnce(new Error('Response timeout'))
+  await userEvent.click(screen.getByRole('button', { name: 'Finish the draft' }))
+  expect(workUpdates().map((call) => JSON.parse(call.payload))).toEqual([{ work: 'tailor_resume', status: 'started' }, { work: 'tailor_resume', status: 'completed' }])
+  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toMatchObject({ ok: true,
+    description: expect.stringMatching(/The resume draft is ready to review\.$/) })
+  // A failed send changes nothing for the visitor.
+  expect(screen.getByRole('button', { name: 'End tour' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'End tour' }))
+  await act(() => router.navigate('/'))
+  await act(() => router.navigate('/writing'))
+  expect(workUpdates()).toHaveLength(2)
+})
+
+it('sends no work updates before the guide has joined', async () => {
+  const { room, router } = await startTour()
+  await act(() => router.navigate('/writing'))
+  expect(await screen.findByRole('button', { name: 'Finish the draft' })).toBeVisible()
+  expect(room.performRpc).not.toHaveBeenCalled()
 })

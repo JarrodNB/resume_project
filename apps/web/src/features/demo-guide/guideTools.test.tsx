@@ -1,7 +1,8 @@
-/** Checks the voice guide's UI tools: allowlists, job title matching, blocked navigation, highlighting and the screen description. */
+/** Checks the voice guide's UI tools: allowlists, job title matching, blocked navigation, highlighting and the screen description (including the AI work a page shows). */
 import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
+import type { GuideWorkScreen } from './guideWork'
 import { createGuideTools, DIALOG_OPEN_ERROR, HIGHLIGHT_WAIT_MS, NAVIGATE_WAIT_MS, TYPING_ERROR, UNSAVED_CHANGES_ERROR } from './guideTools'
 import { clearTourHighlight, TOUR_HIGHLIGHT_MS } from './tourHighlight'
 
@@ -10,13 +11,13 @@ const JOBS = [
   { __typename: 'Job' as const, id: '9', title: 'Product Analyst', company: 'Contoso', location: null, stage: 'APPLIED' as const, url: null, createdAt: '2026-12-02T00:00:00Z' },
 ]
 
-function setup(path = '/jobs', jobs = JOBS) {
+function setup(path = '/jobs', jobs = JOBS, work: GuideWorkScreen[] = []) {
   const client = new ApolloClient({ cache: new InMemoryCache(), link: ApolloLink.empty() })
   client.writeQuery({ query: JOBS_QUERY, data: { jobs } })
   const state = { path }
   // Like the router: the visitor arrives at the path (a test can make it stay put instead).
   const navigate = vi.fn((target: string) => { state.path = target })
-  const tools = createGuideTools({ client, navigate, currentPath: () => state.path })
+  const tools = createGuideTools({ client, navigate, currentPath: () => state.path, workOnScreen: () => work })
   const call = async (method: keyof typeof tools, payload: unknown) => JSON.parse(await tools[method](typeof payload === 'string' ? payload : JSON.stringify(payload)))
   return { navigate, state, call }
 }
@@ -33,7 +34,7 @@ it.each([
 })
 
 it.each([
-  ['job', '/jobs/7'], ['job_resume', '/jobs/7/resume'], ['job_interview', '/jobs/7/interview'],
+  ['job', '/jobs/7'], ['job_resume', '/jobs/7/resume'], ['job_resume_write', '/jobs/7/resume/write'], ['job_interview', '/jobs/7/interview'],
 ])('opens the saved job matching the title for %s, ignoring case and spacing', async (page, path) => {
   const { call, navigate } = setup()
   expect(await call('guide.navigate', { page, jobTitle: '  senior   DATA analyst ' })).toEqual({ ok: true, page })
@@ -159,14 +160,43 @@ it('describes the saved jobs page with its anchors and the listed job titles', a
   document.body.innerHTML = '<a data-tour="nav-library">Library</a><a data-tour="nav-jobs">Jobs</a><ul data-tour="jobs-list"></ul><a data-tour="made-up">x</a>'
   const { call } = setup('/jobs')
   expect(await call('guide.describe_screen', {})).toEqual({ ok: true, page: 'jobs',
-    description: 'The visitor is on the saved jobs list. Highlightable parts on screen: nav-library, nav-jobs, jobs-list; saved jobs listed: Senior Data Analyst; Product Analyst.' })
+    description: 'The visitor is on the saved jobs list. Highlightable parts on screen: nav-library, nav-jobs, jobs-list; saved jobs listed: Senior Data Analyst; Product Analyst.',
+    jobTitles: ['Senior Data Analyst', 'Product Analyst'] })
 })
 
 it('describes a job page with the job title and says when nothing is highlightable', async () => {
   const { call, state } = setup('/jobs/9/interview')
-  expect(await call('guide.describe_screen', {})).toEqual({ ok: true, page: 'job_interview',
+  expect(await call('guide.describe_screen', {})).toMatchObject({ ok: true, page: 'job_interview',
     description: `The visitor is on a saved job's Interview tab, "Product Analyst". No highlightable parts are on screen.` })
   state.path = '/account/security'
   expect(await call('guide.describe_screen', '')).toMatchObject({ ok: true, page: 'other' })
   expect(await call('guide.describe_screen', { page: 'jobs' })).toMatchObject({ ok: false, error: 'Unknown field: page.' })
+})
+
+it('describes the resume writing page with its anchors and the draft being written', async () => {
+  document.body.innerHTML = '<div data-tour="job-posting"></div><div data-tour="resume-draft"></div>'
+  const { call } = setup('/jobs/7/resume/write', JOBS, [{ work: 'tailor_resume', status: 'started' }])
+  expect(await call('guide.describe_screen', {})).toMatchObject({ ok: true, page: 'job_resume_write',
+    description: `The visitor is on a saved job's write-a-resume page, "Senior Data Analyst". Highlightable parts on screen: job-posting, resume-draft. A resume draft is being written; it usually takes about a minute.` })
+})
+
+it.each([
+  [{ work: 'tailor_resume', status: 'completed' }, 'The resume draft is ready to review.'],
+  [{ work: 'tailor_resume', status: 'failed' }, "The resume draft couldn't be written."],
+  [{ work: 'interview', status: 'preparing' }, 'The interview questions are being prepared.'],
+  [{ work: 'interview', status: 'ready' }, 'The interview is ready to enter.'],
+  [{ work: 'interview', status: 'active', question: 2, questions: 5 }, 'The interview is on question 2 of 5.'],
+  [{ work: 'interview', status: 'answered' }, 'The visitor submitted an answer and the interviewer is replying.'],
+  [{ work: 'interview', status: 'refused' }, "The interview couldn't start; the page says why."],
+] as [GuideWorkScreen, string][])('says the AI work state %o in a fixed sentence', async (screen, sentence) => {
+  const { call } = setup('/jobs/7/resume', JOBS, [screen])
+  const { description } = await call('guide.describe_screen', {})
+  expect(description.slice(-sentence.length)).toBe(sentence)
+})
+
+it('names a practice interview page, though the guide cannot open it', async () => {
+  document.body.innerHTML = '<textarea data-tour="interview-answer"></textarea>'
+  const { call } = setup('/practice/interviews/41', JOBS, [{ work: 'interview', status: 'active', question: 1, questions: 5 }])
+  expect(await call('guide.describe_screen', {})).toMatchObject({ ok: true, page: 'other',
+    description: 'The visitor is in a practice interview. Highlightable parts on screen: interview-answer. The interview is on question 1 of 5.' })
 })

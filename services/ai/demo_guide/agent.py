@@ -12,10 +12,18 @@ payloads, after checking the contract's page and anchor lists here too (demo_gui
 instructions. `end_tour` hands the goodbye to code. Every tool answers the model with one short plain
 sentence, never JSON; a screen call that fails or times out becomes a sentence and the tour goes on.
 
-The visitor's browser can call one method on the agent: `guide.next`, the bar's Next button. It is
-how a visitor without a microphone moves the tour on. Code (not the model) moves to the next stop,
-or ends the tour at the last one, then tells the model to carry on. No visitor text reaches the
-model this way, which is why room text input stays off.
+The visitor's browser can call two methods on the agent. `guide.next` is the bar's Next button: how a
+visitor without a microphone moves the tour on. Code (not the model) moves to the next stop, or ends
+the tour at the last one, then tells the model to carry on. `guide.work_update` (phase 3) reports that
+real AI work the visitor started with the app's own button changed (demo_guide/work_updates.py); code
+turns each new status into a fixed sentence and the model says a short line about it. While a typed
+practice interview question is on screen (`interview`/`active`) the guide is quiet: it stops what it is
+saying, stops hearing the visitor and starts no replies, not even after a submitted answer (the
+interviewer's next question follows within seconds). It hears the visitor and carries on again when
+they leave the interview, it fails, or they press Next. Each stop's starting screen is opened by code
+(`_show_stop`), not the model, and only the visitor moves the tour on: in a reply code asked for, the
+model's next_stop changes nothing. Quiet time is still tour time on the clock, and endings (limits, goodbyes) still happen.
+No visitor text reaches the model through either method, which is why room text input stays off.
 
 Cost stays bounded: the model reads only the current stop's instructions, and its conversation is
 cut back to the last few items at each new stop and whenever it grows past a cap, at a moment when
@@ -67,12 +75,15 @@ from demo_guide.screen_tools import (
     ANCHORS,
     DESCRIBE_SCREEN,
     HIGHLIGHT,
+    JOB_PAGES,
+    MAX_JOB_TITLE,
     NAVIGATE,
     NO_ANSWER,
     NO_SCREEN,
     PAGES,
     TIMED_OUT,
     ScreenRequestRefused,
+    browser_text,
     describe_result,
     encode,
     highlight_payload,
@@ -83,6 +94,7 @@ from demo_guide.screen_tools import (
 )
 from demo_guide.settings import REALTIME_MODEL, TRANSCRIPTION_MODEL, VISITOR_IDENTITY_PREFIX, VOICE
 from demo_guide.tour_state import StopRefused, TourState
+from demo_guide.work_updates import WORK_UPDATE, WorkLog, WorkUpdateRefused, read_work_update
 from live_interviews.agent import agent_session_options, endpointing
 from live_interviews.usage import LiveUsageTotals
 from prompts.demo_guide_instructions import (
@@ -91,7 +103,9 @@ from prompts.demo_guide_instructions import (
     OPENING,
     STOP_SECTIONS,
     VISITOR_PRESSED_NEXT,
+    WORK_UPDATES,
     guide_instructions,
+    moment_instructions,
 )
 from telemetry.provider_costs import record_provider_cost
 from telemetry.tracing import record_prompt_version
@@ -184,6 +198,11 @@ class DemoGuideRunner:
         self._session.input.set_audio_enabled(False)  # nothing is heard until the opening has been said
         self._trim_wanted = self._trimming = False
         self._moving_on = False  # a Next press is moving the tour on
+        self._code_replies = 0  # replies code asked for (a Next press, a work update) now under way
+        self._job_title: str | None = None  # the saved job the tour shows, once one has been opened
+        self.screen_moves: list[tuple[str, dict]] = []  # screen moves code made at stop starts that worked (evals read it)
+        self._quiet = False  # a practice interview question is on screen: say nothing, hear nothing
+        self._work = WorkLog()
         self._tasks: set[asyncio.Task] = set()
         self._reporter = GuideReporter(rails, connection_id, usage_totals=self.usage_totals,
                                        on_heartbeat=self._heartbeat_replied, on_ended=self._rails_ended,
@@ -218,16 +237,18 @@ class DemoGuideRunner:
 
     async def _open(self) -> None:
         spoken = await self._speak(OPENING, tool_choice="auto")
-        if not spoken and not self.closing and self.tour.stop == "welcome":  # a Next press cuts the opening short
+        # A Next press cuts the opening short, and a practice interview on screen silences it.
+        if not spoken and not self.closing and not self._quiet and self.tour.stop == "welcome":
             logger.warning("Demo guide opening did not play")
             self.end("failed", speak=False)
             return
         self._hear_the_visitor()
 
     async def _speak(self, instructions: str, *, tool_choice: str, allow_interruptions: bool = True,
-                     wait_seconds: float = REPLY_SECONDS) -> bool:
-        """Have the model say one reply code asked for and wait (bounded) until it ends."""
-        if self._left:
+                     wait_seconds: float = REPLY_SECONDS, even_when_quiet: bool = False) -> bool:
+        """Have the model say one reply code asked for and wait (bounded) until it ends. Nothing is said
+        while the guide is quiet, unless `even_when_quiet` (the goodbye)."""
+        if self._left or (self._quiet and not even_when_quiet):
             return False
         try:
             handle = self._session.generate_reply(instructions=instructions, tool_choice=tool_choice,
@@ -258,6 +279,8 @@ class DemoGuideRunner:
         except ScreenRequestRefused as error:
             raise ToolError(str(error)) from None
         answer = await self._rpc(NAVIGATE, payload)
+        if isinstance(answer, dict) and answer.get("ok") is True and page in JOB_PAGES:
+            self._job_title = payload["jobTitle"]  # later stops show the same job
         return answer if isinstance(answer, str) else navigate_result(answer, page)
 
     async def highlight(self, anchor: str) -> str:
@@ -300,21 +323,88 @@ class DemoGuideRunner:
         return answer
 
     async def next_stop(self, skip_to: str | None) -> str:
-        """Move the tour on (or skip ahead), record it with Rails and give the model that stop's instructions."""
+        """The model's `next_stop`. Only the visitor moves the tour on, so in a reply code asked for (to a
+        Next press, which already moved it, or to a work update) it changes nothing: otherwise the
+        visitor could lose a stop they never saw."""
         if not self._tool_allowed():
             return ENDING
+        if self._code_replies:
+            return (f"The tour stays at the {STOP_WORDS[self.tour.stop]} stop: the visitor moves it on with "
+                    "Next or by asking. Carry on with it.")
+        return await self._move_on(skip_to)
+
+    async def _move_on(self, skip_to: str | None) -> str:
+        """Move the tour on (or skip ahead), record it with Rails, give the model that stop's instructions and
+        move the visitor's screen to where the stop starts. Returns what to tell the model."""
         try:
             stop = self.tour.advance(skip_to)
         except StopRefused as error:
             raise ToolError(str(error)) from None
         self._reporter.deliver(RecordStop(stop))
         self._trim_wanted = True  # at the next quiet moment, the earlier stops' talk is dropped
+        moved = f"The tour is now at the {STOP_WORDS[stop]} stop."
         try:
             await self._agent.update_instructions(guide_instructions(stop))
+            guidance = "Carry on with it as your instructions describe."
         except Exception as error:  # noqa: BLE001 - the stop's guidance goes in the tool result instead
             logger.warning("Demo guide instructions not updated for the new stop: %s", type(error).__name__)
-            return f"The tour is now at the {STOP_WORDS[stop]} stop. " + STOP_SECTIONS[stop].split("\n", 1)[1]
-        return f"The tour is now at the {STOP_WORDS[stop]} stop. Carry on with it as your instructions describe."
+            guidance = STOP_SECTIONS[stop].split("\n", 1)[1]
+        shown = await self._show_stop(stop)
+        return " ".join(part for part in (moved, shown, guidance) if part)
+
+    async def _show_stop(self, stop: str) -> str:
+        """Move the visitor's screen to where `stop` starts: code does it, so it happens every time and the
+        model only talks. Returns plain sentences on what the screen now shows ("" when nothing moved)."""
+        if stop == "library":
+            return (await self._show("library", None, "library-summary"))[1]
+        if stop in ("saved_job", "job_resume", "interview_prep"):
+            # One saved job for all three stops: the one already shown, else the first one (a skip ahead).
+            title = self._job_title or await self._first_saved_job()
+            if title is None:
+                return (await self._show("jobs", None, "jobs-list"))[1]
+            if stop == "saved_job":
+                return (await self._show("job", title, "job-posting"))[1]
+            if stop == "job_resume":
+                opened, said = await self._show("job_resume_write", title, "resume-start-writing")
+                if opened:
+                    return said
+                # The write page redirects away when the job already has a resume; then show the resume tab.
+                opened, other = await self._show("job_resume", title, "job-resume-tab")
+                return other if opened else said
+            return (await self._show("job_interview", title, "interview-start"))[1]
+        if stop == "wrap_up":
+            return (await self._show("home", None, "nav-chat"))[1]
+        return ""
+
+    async def _show(self, page: str, title: str | None, anchor: str) -> tuple[bool, str]:
+        """Open `page` (for the saved job `title`) and highlight `anchor` on it. Returns whether the page
+        opened and what to tell the model: what the screen shows, or why it didn't move (for example
+        the page asked the visitor about unsaved changes)."""
+        said = []
+        if page is not None:
+            answer = await self._rpc(NAVIGATE, navigate_payload(page, title))
+            if not (isinstance(answer, dict) and answer.get("ok") is True):
+                return False, answer if isinstance(answer, str) else navigate_result(answer, page)
+            self.screen_moves.append((NAVIGATE, navigate_payload(page, title)))
+            said.append(navigate_result(answer, page))
+            if title is not None:
+                self._job_title = title
+                said.append(f'It is for Maya\'s saved job "{title}".')
+        answer = await self._rpc(HIGHLIGHT, highlight_payload(anchor))
+        if isinstance(answer, dict):
+            if answer.get("ok") is True and answer.get("visible") is True:
+                self.screen_moves.append((HIGHLIGHT, highlight_payload(anchor)))
+            said.append(highlight_result(answer, anchor))
+        return True, " ".join(said)
+
+    async def _first_saved_job(self) -> str | None:
+        """The first of the visitor's saved job titles, from the screen's answer (data, not page text)."""
+        answer = await self._rpc(DESCRIBE_SCREEN, {})
+        titles = answer.get("jobTitles") if isinstance(answer, dict) else None
+        if not isinstance(titles, list):
+            return None
+        title = next((title for title in titles if isinstance(title, str) and title.strip()), None)
+        return browser_text(title, MAX_JOB_TITLE) if title is not None else None
 
     async def visitor_pressed_next(self, caller: str) -> str:
         """`guide.next` from the visitor's browser: stop what is being said, move to the next stop (or end
@@ -326,17 +416,67 @@ class DemoGuideRunner:
         if self._moving_on:
             return encode({"ok": False, "error": "The tour is already moving on."})
         self._moving_on = True
+        self._quiet = False  # Next always resumes the tour, even from a practice interview
         try:
             self._interrupt()
             if self.tour.at_last_stop:
                 self.end("completed", speak=True)
                 return encode({"ok": True})
-            await self.next_stop(None)
+            moved = await self._move_on(None)
         finally:
             self._moving_on = False
         self._hear_the_visitor()
-        self._spawn(self._speak(VISITOR_PRESSED_NEXT, tool_choice="auto"))
+        self._spawn(self._code_reply(VISITOR_PRESSED_NEXT + " " + moved))
         return encode({"ok": True})
+
+    async def _code_reply(self, sentence: str) -> None:
+        """Have the model reply to something code tells it (a Next press, a work update). While it does,
+        its next_stop changes nothing: only the visitor moves the tour on."""
+        self._code_replies += 1
+        try:
+            await self._speak(moment_instructions(sentence), tool_choice="auto")
+        finally:
+            self._code_replies -= 1
+
+    @property
+    def quiet(self) -> bool:
+        return self._quiet
+
+    async def work_changed(self, caller: str, payload: str) -> str:
+        """`guide.work_update` from the visitor's browser: real AI work changed. A new status becomes a
+        fixed sentence the model speaks a short line about; `interview`/`active` makes the guide quiet
+        instead. Returns the browser's JSON answer."""
+        if caller != self._visitor:
+            return encode({"ok": False, "error": "Only the visitor can report work."})
+        if self.closing:
+            return encode({"ok": False, "error": "The tour is ending."})
+        try:
+            work, status = read_work_update(payload)
+        except WorkUpdateRefused as error:
+            return encode({"ok": False, "error": str(error)})
+        if not self._work.record(work, status):
+            return encode({"ok": True})  # a repeat: already said
+        if (work, status) == ("interview", "active"):
+            self._go_quiet()
+        elif (work, status) == ("interview", "answered"):
+            pass  # the interviewer's next question follows within seconds, so the guide stays quiet
+        elif (work, status) == ("interview", "left") and not self._quiet:
+            pass  # the visitor left by pressing Next, which the guide is already answering
+        elif self._quiet and work == "interview" and status in ("left", "failed"):
+            self._stop_being_quiet()
+            self._spawn(self._code_reply(WORK_UPDATES[work, status]))
+        elif not self._quiet:
+            self._spawn(self._code_reply(WORK_UPDATES[work, status]))
+        return encode({"ok": True})
+
+    def _go_quiet(self) -> None:
+        self._quiet = True
+        self._stop_hearing_the_visitor()
+        self._interrupt()
+
+    def _stop_being_quiet(self) -> None:
+        self._quiet = False
+        self._hear_the_visitor()
 
     def end_by_model(self, handle) -> None:
         """`end_tour`: the goodbye follows once the tool's own response has ended."""
@@ -364,7 +504,7 @@ class DemoGuideRunner:
         await self._wait_until_nothing_is_spoken()
         if speak and reason in GOODBYES and self._visitor is not None and not self._reporter.ended:
             await self._speak(GOODBYES[reason], tool_choice="none", allow_interruptions=False,
-                              wait_seconds=CLOSING_WAIT_SECONDS)
+                              wait_seconds=CLOSING_WAIT_SECONDS, even_when_quiet=True)
         self._finish(reason)
 
     async def _wait_until_nothing_is_spoken(self) -> None:
@@ -493,7 +633,7 @@ class DemoGuideRunner:
     # ----- Hearing the visitor and keeping the conversation small -----
 
     def _hear_the_visitor(self) -> None:
-        if not self._hearing and not self.closing:
+        if not self._hearing and not self.closing and not self._quiet:
             self._session.input.set_audio_enabled(True)
             self._hearing = True
 
@@ -585,8 +725,9 @@ class DemoGuideAgent(Agent):
         self._runner.start(self)
 
     async def on_user_turn_completed(self, turn_ctx: llm.ChatContext, new_message: llm.ChatMessage) -> None:
-        """No reply of LiveKit's own once the tour is ending: the goodbye is the last thing said."""
-        if self._runner.closing:
+        """No reply of LiveKit's own once the tour is ending (the goodbye is the last thing said) or while
+        the guide is quiet during a practice interview."""
+        if self._runner.closing or self._runner.quiet:
             raise StopResponse()
 
     @function_tool()
@@ -595,7 +736,7 @@ class DemoGuideAgent(Agent):
 
         Args:
             page: The page to open.
-            job_title: For job, job_resume and job_interview only: the saved job's exact title, as
+            job_title: For job, job_resume, job_resume_write and job_interview only: the saved job's exact title, as
                 describe_screen read it on the jobs page.
         """
         return await self._runner.navigate(page, job_title)
@@ -675,7 +816,11 @@ async def run_demo_guide(ctx, *, rails, make_session, clock=time.monotonic, tick
             async def visitor_pressed_next(data: rtc.RpcInvocationData) -> str:
                 return await runner.visitor_pressed_next(data.caller_identity)
 
+            async def work_changed(data: rtc.RpcInvocationData) -> str:
+                return await runner.work_changed(data.caller_identity, data.payload)
+
             ctx.room.local_participant.register_rpc_method(VISITOR_NEXT, visitor_pressed_next)
+            ctx.room.local_participant.register_rpc_method(WORK_UPDATE, work_changed)
             background = [asyncio.create_task(runner.tick_forever(tick_seconds)),
                           asyncio.create_task(runner.heartbeat_forever(heartbeat_seconds))]
     except Exception as error:  # noqa: BLE001 - any start failure ends the job; a claimed one is finished first

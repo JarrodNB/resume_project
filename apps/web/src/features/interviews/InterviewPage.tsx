@@ -7,8 +7,10 @@
  * optional hands-free mode pauses on silence and sends after a countdown the candidate can stop.
  * The History panel keeps its newest message in view unless the candidate scrolled up to reread.
  * Live sessions share preparation and review, but entering the room opens LiveInterviewRoom instead.
+ * A running guided tour hears how a turn-based interview is going (preparing, ready, a question on
+ * screen, an answer submitted, the visitor leaving it); without a tour that does nothing.
  */
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { SaveInterviewAnswer } from './SaveInterviewAnswer'
 import { useStickToBottom } from './useStickToBottom'
@@ -55,6 +57,9 @@ import type { TranscriptionMode } from './transcriptionCapture'
 import { useTranscriptionPreference } from './useTranscriptionPreference'
 import { useInterviewStreaming } from './useInterviewStreaming'
 import { useInterviewSession } from './useInterviewSession'
+import { useGuideWorkReport, useGuideWorkStatus } from '@/features/demo-guide/useGuideWork'
+import type { GuideWorkStatus } from '@/features/demo-guide/guideWork'
+import type { InterviewSnapshotFragment } from '@/graphql/generated/graphql'
 
 export function InterviewPage() {
   const { id } = useParams()
@@ -133,6 +138,13 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const newSpeech = useNewInterviewSpeech(interview)
   const { speech: streamedSpeech, speechStarted: streamedSpeechStarted } = useStreamedInterviewSpeech(interview, newSpeech.consume)
   useFocusMode(interview?.status === 'active' && !state.loadError)
+  const guideWork = interviewGuideWork(interview, Boolean(state.loadError))
+  useGuideWorkStatus('interview', guideWork.status, guideWork.screen)
+  const reportGuideWork = useGuideWorkReport()
+  const wasActive = useRef(false)
+  useEffect(() => { if (interview?.status === 'active') wasActive.current = true }, [interview?.status])
+  // Leaving the page of an interview that got going lets the guide pick the tour up again.
+  useEffect(() => () => { if (wasActive.current) reportGuideWork('interview', 'left') }, [reportGuideWork])
   const recordingWarning = <RecordingUnsavedChanges textDraft={Boolean(draftText)} dirty={!terminal && (Boolean(draftText) || Boolean(recorder.recording) || recorder.status === 'recording' || recorder.status === 'requesting' || recorder.status === 'finalizing')} />
   const autoPrompt = interview ? currentInterviewPrompt(interview).reply : undefined
   const thinkingTime = useAutomaticMicrophone({
@@ -288,7 +300,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
         capturing={answer.capturing}
         autoSend={handsFree.countingDown} onAutoSendEnd={handsFree.endCountdown}
         disabled={!canRecord}
-        onSubmit={async (text) => { const saved = await answer.submit(text); if (saved) setAnswerSubmitted(true); return saved }} />
+        onSubmit={async (text) => { const saved = await answer.submit(text); if (saved) { setAnswerSubmitted(true); reportGuideWork('interview', 'answered') } return saved }} />
       {recorder.recording && <div className="flex flex-wrap gap-3 [&_button]:min-h-11">
           {answer.review.canTranscribe && <Button disabled={!canRecord || savingRecording} aria-busy={savingRecording} onClick={() => { if (canRecord) void answer.transcribe() }}>{savingRecording && <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{savingRecording ? 'Transcribing recording…' : 'Transcribe recording'}</Button>}
           <Button variant="outline" disabled={recordingLocked} onClick={answer.discardRecording}>Discard recording</Button>
@@ -329,6 +341,32 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     </div>
     {interview.status === 'active' && <InterviewPrivacy />}
   </>
+}
+
+type InterviewGuideStatus = GuideWorkStatus<'interview'>
+
+/** The interview's state in the guide's words: what to report (null reports nothing) and what the
+ * page shows for the screen description. While the interviewer works on a submitted answer there is
+ * nothing new to report, but the screen says the answer is in. */
+function interviewGuideWork(interview: InterviewSnapshotFragment | null | undefined, loadError: boolean): {
+  status: InterviewGuideStatus | null
+  screen: { status: InterviewGuideStatus; question?: number; questions?: number } | null
+} {
+  const plain = (status: InterviewGuideStatus) => ({ status, screen: { status } })
+  if (!interview || loadError || interview.executionMode !== 'real') return { status: null, screen: null }
+  const stopped = (status?: string) => status === 'failed' || status === 'expired'
+  if (interview.status === 'preparing') {
+    return plain(stopped(interview.operations.find((item) => item.kind === 'preparation')?.status) ? 'failed' : 'preparing')
+  }
+  if (interview.status === 'ready') return plain('ready')
+  if (interview.status !== 'active') return { status: null, screen: null }
+  const turn = interview.operations.filter((item) => item.kind === 'turn').at(-1)
+  if (stopped(turn?.status)) return plain('failed')
+  if (turn?.status === 'pending' || turn?.status === 'running') return { status: null, screen: { status: 'answered' } }
+  const { question, reply } = currentInterviewPrompt(interview)
+  if (!question || !reply?.content.trim()) return { status: null, screen: null }
+  const number = interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1
+  return { status: 'active', screen: { status: 'active', question: number, questions: interview.questions.length } }
 }
 
 export function ProviderNotice() {

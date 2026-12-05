@@ -194,15 +194,16 @@ skip it. Export indexes are not required.
   transcription models, VAD turn-taking, usage pricing (`live_interviews/usage.py`) and content-free
   tracing as live interviews, but its own small code: `agent.py` (runner, tools, `run_demo_guide`),
   `screen_tools.py` (the contract's page/anchor allowlists, exact RPC payloads, answers turned into
-  short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `reporter.py` (one ordered
+  short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `work_updates.py` (the
+  browser's `guide.work_update` words and repeat check; phase 3), `reporter.py` (one ordered
   queue for heartbeats, tour stops and the finish), `client.py` (the four `/internal/demo_guide/`
   calls) and `worker.py`. Tools `go_to`/`highlight`/`describe_screen` call the visitor's
   `guide.*` RPC methods; failures and timeouts become a sentence and the tour goes on. `next_stop`
   records the stop and swaps in that stop's instructions; `end_tour` hands the goodbye to code. The
   conversation is cut back at each stop and past a cap. Reads no database. Like live interviews it is a
   live speech exception: the visitor's speech and the browser's screen text are not screened; screen
-  text is cleaned of brackets, capped and labelled as page text, not instructions. No evals yet
-  (phase 3 adds navigation and fact-sheet evals). Tests drive a real text-mode `AgentSession`
+  text is cleaned of brackets, capped and labelled as page text, not instructions.
+  `evals/run_demo_guide_evals.py` checks navigation and fact-sheet answers. Tests drive a real text-mode `AgentSession`
   (`tests/demo_guide_fakes.py`); real voice behaviour needs a live check.
 - `mcp_tools/` — the standalone `ai-mcp` MCP tool server (streamable HTTP, token auth, read-only) and the generic client agents use to call it; each tool's server and client halves share one file (see `mcp_tools/AGENTS.md`)
 

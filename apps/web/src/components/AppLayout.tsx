@@ -1,7 +1,8 @@
 /** The workspace frame: a black signage band across the top, then the page and quiet legal links.
  * The band holds the brand, the few sections (see `workspaceSections.ts`), notifications and the
  * account menu. A section with several pages shows them as tabs under the band, and detail routes
- * keep their parent tab selected. Demo accounts get a quiet banner under it and the voice guide's controls. On small screens the sections drop to a second band row that
+ * keep their parent tab selected. Demo accounts get a quiet banner under it and the voice guide's controls;
+ * the layout shares one `GuideWorkContext` hub so pages can tell a running tour about AI work. On small screens the sections drop to a second band row that
  * scrolls sideways. In focus mode (a live interview) the band shrinks to a slim bar with a way out.
  */
 import { useEffect, useRef, useState } from 'react'
@@ -11,6 +12,7 @@ import { useAuth } from '@/features/auth/useAuth'
 import { TaskNotifications } from '@/features/ai-tasks/TaskNotifications'
 import { DemoBanner } from '@/features/demo/DemoBanner'
 import { DemoGuidePanel } from '@/features/demo-guide/DemoGuidePanel'
+import { createGuideWorkHub, GuideWorkContext } from '@/features/demo-guide/guideWork'
 import { PRODUCT_NAME } from '@/lib/productName'
 import { cn } from '@/lib/utils'
 import { AccountMenu } from './AccountMenu'
@@ -26,6 +28,7 @@ export function AppLayout() {
   const { section: currentSection, tab: currentTab } = locateWorkspacePage(pathname)
   const tabsRef = useRef<HTMLElement>(null)
   const [focused, setFocused] = useState(false)
+  const [guideWork] = useState(createGuideWorkHub)
 
   // Keep the selected tab in view when the tab row overflows on small screens.
   useEffect(() => {
@@ -39,6 +42,7 @@ export function AppLayout() {
   // Focus mode swaps only the chrome. The page itself keeps its place in the tree, so a live
   // interview (and any recording in progress) is never remounted when focus turns on or off.
   return (
+    <GuideWorkContext value={guideWork}>
     <div className={cn('workspace', focused && 'is-focused')}>
       <a className="skip-link" href="#main-content">Skip to content</a>
       {focused ? (
@@ -111,5 +115,6 @@ export function AppLayout() {
         </footer>
       )}
     </div>
+    </GuideWorkContext>
   )
 }

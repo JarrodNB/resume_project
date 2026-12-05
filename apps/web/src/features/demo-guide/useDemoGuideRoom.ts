@@ -8,7 +8,9 @@
  * guide's current line from LiveKit's `lk.transcription` text streams and answers the guide's UI
  * tools (`guideTools.ts`) over LiveKit RPC; only the agent participant may call them. `next()` (the
  * Next button) calls the guide's one RPC method, `guide.next`, which moves the tour to its next
- * stop; it is how a visitor without a microphone moves along. `end()` closes
+ * stop; it is how a visitor without a microphone moves along. While connected it also sends the
+ * guide `guide.work_update` when a page reports AI work changing (`guideWork.ts`); a failed send
+ * is dropped and the tour goes on. `end()` closes
  * the room and calls `endDemoGuide`. The tour also ends when the guide leaves the room, when no
  * guide joins within 45 seconds, or when the connection drops for good. Leaving the app
  * (unmounting) ends it too.
@@ -17,13 +19,14 @@
  * the tour in a second tab pushes this tab out with `DUPLICATE_IDENTITY`. That tab then only resets
  * itself: calling `endDemoGuide` would end the tour the other tab is now using.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { use, useCallback, useEffect, useRef, useState } from 'react'
 import { useApolloClient, useMutation } from '@apollo/client/react'
 import { DisconnectReason, Room, RoomEvent, Track, type Participant, type RemoteTrack, type RpcInvocationData } from 'livekit-client'
 import { useLocation, useNavigate } from 'react-router'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
 import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
 import { createGuideTools, GUIDE_RPC_METHODS } from './guideTools'
+import { GUIDE_WORK_UPDATE_METHOD, GuideWorkContext } from './guideWork'
 import { clearTourHighlight } from './tourHighlight'
 
 export type DemoGuideStatus = 'idle' | 'joining' | 'connecting' | 'connected' | 'reconnecting' | 'failed'
@@ -78,6 +81,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
   const [join] = useMutation(JOIN_DEMO_GUIDE)
   const [endGuide] = useMutation(END_DEMO_GUIDE)
   const client = useApolloClient()
+  const work = use(GuideWorkContext)
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const [state, setState] = useState<DemoGuideState>(IDLE)
@@ -106,12 +110,13 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     const connectionId = connectionRef.current
     roomRef.current = null
     connectionRef.current = null
+    if (livekit) work.connect(null)
     if (agentTimerRef.current) clearTimeout(agentTimerRef.current)
     agentTimerRef.current = null
     clearTourHighlight()
     if (livekit) void livekit.disconnect()
     return connectionId
-  }, [])
+  }, [work])
 
   /** Leaves the room and tells Rails, once per room. Resolves whether Rails confirmed the end. */
   const closeRoom = useCallback(async () => {
@@ -174,7 +179,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     roomRef.current = livekit
     const current = () => roomRef.current === livekit
     const audio: HTMLMediaElement[] = []
-    const tools = createGuideTools({ client, currentPath: () => pathRef.current, navigate: (path) => navigateRef.current(path) })
+    const tools = createGuideTools({ client, currentPath: () => pathRef.current, navigate: (path) => navigateRef.current(path), workOnScreen: work.onScreen })
     for (const method of GUIDE_RPC_METHODS) {
       livekit.registerRpcMethod(method, async ({ callerIdentity, payload: body }: RpcInvocationData) => {
         if (!livekit.remoteParticipants.get(callerIdentity)?.isAgent) return JSON.stringify({ ok: false, error: 'Only the guide can use this.' })
@@ -236,6 +241,14 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     }
     if (!current()) return
     update({ status: 'connected', audioBlocked: !livekit.canPlaybackAudio })
+    work.connect((kind, status) => {
+      const guide = [...livekit.remoteParticipants.values()].find((participant) => participant.isAgent)
+      if (!current() || !guide) return false
+      const payload = JSON.stringify({ work: kind, status })
+      // A lost update only means the guide says less; the tour goes on.
+      livekit.localParticipant.performRpc({ destinationIdentity: guide.identity, method: GUIDE_WORK_UPDATE_METHOD, payload }).catch(() => {})
+      return true
+    })
     agentTimerRef.current = setTimeout(() => { if (current()) void finish(DEMO_GUIDE_NO_AGENT_MESSAGE) }, DEMO_GUIDE_AGENT_WAIT_MS)
     livekit.remoteParticipants.forEach(noticeGuide)
     try {
@@ -245,7 +258,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
       // Denied or missing: the visitor can still listen.
       if (current()) update({ microphone: 'unavailable' })
     }
-  }, [client, closeRoom, dropRoom, endGuide, finish, join, update])
+  }, [client, closeRoom, dropRoom, endGuide, finish, join, update, work])
 
   const end = useCallback(async () => {
     const attempt = ++attemptRef.current

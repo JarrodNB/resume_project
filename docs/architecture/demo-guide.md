@@ -271,11 +271,23 @@ visitor isn't on. `guide.highlight` waits up to 1.5 seconds for a page that is s
 The agent passes the browser's error text and screen descriptions to the model cleaned,
 shortened and labelled as page text, not instructions.
 
+### Next (browser → agent, LiveKit RPC)
+
+The bar's Next button calls `guide.next` (empty payload) on the agent → `{ ok }`, or
+`{ ok: false, error }` when the caller isn't the visitor, the tour is ending, or a Next press is
+already moving the tour on. Code, not the model, moves the tour: it stops what is being said,
+moves to the next stop (records it with Rails and swaps in that stop's instructions), or ends
+the tour as `completed` at `wrap_up`, then tells the model the visitor pressed Next and to carry
+on. It is the way on for a visitor without a microphone, who can't answer "ready to begin?".
+No visitor text reaches the model this way, so LiveKit's room text input (`lk.chat`) stays
+off: typed text would reach the model unscreened.
+
 ### What the visitor sees
 
 A guide panel for demo accounts: a "Start the guided tour" button (asks for the microphone),
-then a small status bar with what the guide is saying (its live transcript), a mute button and
-an end button. Without a microphone the visitor can still listen; spoken questions need one.
+then a small status bar with what the guide is saying (its live transcript), a Next button, a
+mute button and an end button. Without a microphone the visitor listens and presses Next to move
+along; spoken questions need a microphone.
 
 The tour ends when the visitor presses End, the guide leaves the room, or the connection drops.
 If no guide joins within 45 seconds the page says "The guide couldn't start" and ends the room.

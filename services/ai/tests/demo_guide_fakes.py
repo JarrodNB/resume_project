@@ -80,11 +80,16 @@ class FakeRails:
 
 
 class FakeLocalParticipant:
-    """The agent's own participant: records RPC calls to the visitor and answers them from a script."""
+    """The agent's own participant: records RPC calls to the visitor and answers them from a script, and
+    keeps the RPC methods the agent registers for the visitor to call."""
 
     def __init__(self):
         self.rpc_calls: list[tuple[str, str, dict]] = []
         self.answers: list[Any] = []  # str answers or exceptions, used in order; then a default answer
+        self.rpc_methods: dict[str, Any] = {}
+
+    def register_rpc_method(self, method_name, handler):
+        self.rpc_methods[method_name] = handler
 
     async def perform_rpc(self, *, destination_identity, method, payload, response_timeout=None):
         self.rpc_calls.append((destination_identity, method, json.loads(payload)))

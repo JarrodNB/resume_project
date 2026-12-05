@@ -1,11 +1,12 @@
 /** The voice guide's controls, shown only to demo accounts. Before the tour it is a quiet strip
  * under the demo banner with a "Start the guided tour" button. During the tour it becomes a slim
  * black bar fixed to the bottom of the screen (so it stays put while the guide moves between pages)
- * with what the guide is saying, a mute button and an End button. See useDemoGuideRoom for the room.
+ * with what the guide is saying, a Next button (moves the tour to its next stop; the way on for a
+ * visitor without a microphone), a mute button and an End button. See useDemoGuideRoom for the room.
  * Focus follows the swap: Start moves it to End, and the tour ending moves it back to Start, but
  * only when it would otherwise be lost (the focused button was removed), never away from the page. */
 import { useEffect, useRef, type RefObject } from 'react'
-import { Mic, MicOff, Volume2 } from 'lucide-react'
+import { ChevronRight, Mic, MicOff, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { useAuth } from '@/features/auth/useAuth'
 import { isDemoUser } from '@/features/demo/demoAccount'
@@ -70,6 +71,10 @@ function DemoGuideBar({ guide, endRef }: { guide: DemoGuideRoom; endRef: RefObje
         {guide.audioBlocked && connected && (
           <Button type="button" variant="ghost" size="sm" onClick={() => void guide.enableAudio()}><Volume2 aria-hidden /> Play audio</Button>
         )}
+        <Button type="button" variant="ghost" size="sm" disabled={!connected || !guide.guideJoined || guide.ending || guide.movingOn}
+          onClick={() => void guide.next()}>
+          Next <ChevronRight aria-hidden />
+        </Button>
         <Button type="button" variant="ghost" size="sm" disabled={!connected || guide.ending || guide.microphone === 'pending'}
           onClick={() => void guide.mute(!muted && !noMicrophone)}>
           {muted || noMicrophone ? <MicOff aria-hidden /> : <Mic aria-hidden />}
@@ -78,6 +83,6 @@ function DemoGuideBar({ guide, endRef }: { guide: DemoGuideRoom; endRef: RefObje
         <Button ref={endRef} type="button" variant="outline" size="sm" disabled={guide.ending} onClick={() => void guide.end()}>End tour</Button>
       </div>
     </div>
-    {noMicrophone && <p className="demo-guide-note">Your microphone is off, so the guide can't hear you. You can still listen; spoken questions need a microphone.</p>}
+    {noMicrophone && <p className="demo-guide-note">Your microphone is off, so the guide can't hear you. Press Next to move the tour along.</p>}
   </section>
 }

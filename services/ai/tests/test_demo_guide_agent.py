@@ -8,6 +8,7 @@ how well the real model guides (that needs a live voice check).
 
 import asyncio
 import json
+from types import SimpleNamespace
 
 from livekit import rtc
 from livekit.agents import CloseEvent, llm
@@ -25,7 +26,7 @@ from demo_guide.agent import (
 )
 from demo_guide.client import GuideHeartbeatReply
 from demo_guide.screen_tools import NO_ANSWER, NO_SCREEN, TIMED_OUT
-from prompts.demo_guide_instructions import GOODBYES, OPENING, STOP_SECTIONS
+from prompts.demo_guide_instructions import GOODBYES, OPENING, STOP_SECTIONS, VISITOR_PRESSED_NEXT
 from tests.demo_guide_fakes import (
     CONNECTION_ID,
     GOODBYE_TEXT,
@@ -94,6 +95,13 @@ class Tour:
                 break
             await asyncio.sleep(0.02)
         await settle()
+
+    async def press_next(self, caller=VISITOR):
+        """The visitor presses Next in the bar: the browser calls the agent's `guide.next` RPC method."""
+        handler = self.ctx.room.local_participant.rpc_methods["guide.next"]
+        answer = json.loads(await handler(SimpleNamespace(caller_identity=caller, payload="")))
+        await self.idle()
+        return answer
 
     def tool_outputs(self, name=None):
         """What each tool call answered the model, from the session's history."""
@@ -502,3 +510,34 @@ def _runner_stub():
         class tour:
             stop = "welcome"
     return Stub()
+
+
+@with_tour
+async def test_next_moves_a_visitor_without_a_microphone_to_the_next_stop(tour):
+    await tour.start()
+    assert await tour.press_next() == {"ok": True}
+    assert tour.runner.tour.stop == "library"
+    assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}, {"stop": "library"}]
+    assert "Current stop: the career library" in tour.session.current_agent.instructions
+    assert any(VISITOR_PRESSED_NEXT in text for request in tour.llm.requests for text in request["texts"] if text)
+    assert tour.runner._hearing
+
+
+@with_tour
+async def test_next_at_the_last_stop_says_goodbye_and_finishes_completed(tour):
+    await tour.start()
+    await tour.say("Skip to the end.", Call("next_stop", {"skip_to": "wrap_up"}))
+    assert await tour.press_next() == {"ok": True}
+    await tour.idle()
+    assert tour.rails.bodies("finish") == [{"reason": "completed", "final_sequence": 1}]
+
+
+@with_tour
+async def test_next_from_anyone_but_the_visitor_or_after_the_end_does_nothing(tour):
+    await tour.start()
+    refused = await tour.press_next(caller="someone-else")
+    assert refused["ok"] is False and tour.runner.tour.stop == "welcome"
+    await tour.say("Bye.", Call("end_tour"))
+    ending = await tour.press_next()
+    assert ending["ok"] is False and tour.runner.tour.stop == "welcome"
+    assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}]

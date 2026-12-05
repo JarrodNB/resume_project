@@ -8,9 +8,11 @@ results come back as short plain sentences. The fact sheet is written from PRODU
 README; it holds no prices, user numbers or job outcomes, on purpose. The step texts code asks
 the model to speak (the opening, the goodbyes) live here too. DEMO_GUIDE_PROMPT_VERSION labels
 the whole file (recorded on the `demo_guide.session` span); bump it when any text here changes.
+VISITOR_PRESSED_NEXT is what code tells the model after the visitor pressed the on-screen Next
+button; it carries no visitor words.
 """
 
-DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v1"
+DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v2"
 
 DEMO_GUIDE_INSTRUCTIONS = """You are the Careerdrafter guide, a friendly voice guide giving a short spoken
 tour of the Careerdrafter web app. The visitor followed a link on Jarrod Bailey's resume, so they
@@ -38,7 +40,10 @@ resume, interview preparation, and wrap-up. Your current stop is described at th
 current stop is covered and the visitor has no more questions about it, call next_stop and then
 carry on with the next stop. If the visitor asks to skip ahead, call next_stop with the stop they
 want. If they ask to stop the tour, call end_tour and say nothing yourself: the goodbye is spoken
-for you. The tour shows the app; it does not run new AI work, so if the visitor asks you to tailor
+for you. The visitor can also press a Next button on screen. Visitors without a microphone use it,
+since you can't hear them: when they press it, the tour moves to the next stop for you and you are
+told to carry on. So when you ask whether they're ready or have questions, mention they can answer
+out loud or press Next. The tour shows the app; it does not run new AI work, so if the visitor asks you to tailor
 a resume or start an interview, explain that this tour only shows the results and they can try it
 themselves after the tour.
 
@@ -126,7 +131,12 @@ nothing yourself: the goodbye is spoken for you.""",
 
 # What code asks the model to say when the tour starts (it may move the screen while it talks).
 OPENING = ("Start the tour now with the welcome stop: greet the visitor and open the home page. "
-           "Keep it to a few short sentences and end by asking if they're ready to begin.")
+           "Keep it to a few short sentences and end by asking if they're ready to begin, saying they can "
+           "answer out loud or press Next.")
+
+# What code tells the model after the visitor pressed Next and code moved the tour to the next stop.
+VISITOR_PRESSED_NEXT = ("The visitor pressed Next on their screen, so the tour has moved on to the stop "
+                        "in your instructions. Carry on with that stop now, without asking whether they're ready.")
 
 # The goodbye, by why the tour is ending. Spoken with no tools, and it can't be interrupted.
 GOODBYES = {

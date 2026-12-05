@@ -18,7 +18,7 @@ type TextHandler = (reader: AsyncIterable<string> & { info: { id: string; attrib
 interface FakeRoom {
   handlers: Map<string, (...values: unknown[]) => void>; textHandlers: Map<string, TextHandler>; rpc: Map<string, RpcHandler>
   connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; setMicrophoneEnabled: ReturnType<typeof vi.fn>; startAudio: ReturnType<typeof vi.fn>
-  canPlaybackAudio: boolean; remoteParticipants: Map<string, { identity: string; isAgent: boolean }>
+  performRpc: ReturnType<typeof vi.fn>; canPlaybackAudio: boolean; remoteParticipants: Map<string, { identity: string; isAgent: boolean }>
 }
 const { rooms, prepareRoom } = vi.hoisted(() => ({ rooms: [] as FakeRoom[], prepareRoom: { next: null as ((room: FakeRoom) => void) | null } }))
 vi.mock('livekit-client', () => {
@@ -30,9 +30,10 @@ vi.mock('livekit-client', () => {
     disconnect = vi.fn().mockResolvedValue(undefined)
     setMicrophoneEnabled = vi.fn().mockResolvedValue(undefined)
     startAudio = vi.fn().mockResolvedValue(undefined)
+    performRpc = vi.fn().mockResolvedValue('{"ok":true}')
     canPlaybackAudio = true
     remoteParticipants = new Map()
-    localParticipant = { identity: 'demo-visitor-1', setMicrophoneEnabled: this.setMicrophoneEnabled }
+    localParticipant = { identity: 'demo-visitor-1', setMicrophoneEnabled: this.setMicrophoneEnabled, performRpc: this.performRpc }
     constructor() { rooms.push(this); prepareRoom.next?.(this as unknown as FakeRoom) }
     on(event: string, handler: (...values: unknown[]) => void) { this.handlers.set(event, handler); return this }
     registerTextStreamHandler(topic: string, handler: TextHandler) { this.textHandlers.set(topic, handler) }
@@ -149,15 +150,29 @@ it('tells Rails the tour ended when LiveKit refuses the connection', async () =>
   expect(rooms[0].disconnect).toHaveBeenCalled()
 })
 
-it('keeps the tour going without a microphone and explains spoken questions need one', async () => {
+it('keeps the tour going without a microphone and points to Next', async () => {
   prepareRoom.next = (room) => room.setMicrophoneEnabled.mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
   const { room } = await startTour()
-  expect(await screen.findByText(/You can still listen; spoken questions need a microphone\./)).toBeVisible()
+  expect(await screen.findByText(/Press Next to move the tour along\./)).toBeVisible()
   expect(room.disconnect).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'Try microphone' }))
   expect(room.setMicrophoneEnabled).toHaveBeenLastCalledWith(true)
   expect(await screen.findByRole('button', { name: 'Mute' })).toBeEnabled()
-  expect(screen.queryByText(/spoken questions need a microphone/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/Press Next to move the tour along/)).not.toBeInTheDocument()
+})
+
+it('asks the guide to move on when Next is pressed, once the guide has joined', async () => {
+  const { room } = await startTour()
+  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  let answer: (text: string) => void = () => {}
+  room.performRpc.mockReturnValueOnce(new Promise<string>((resolve) => { answer = resolve }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  expect(room.performRpc).toHaveBeenCalledWith({ destinationIdentity: GUIDE.identity, method: 'guide.next', payload: '' })
+  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled()
+  await act(async () => answer('{"ok":true}'))
+  expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled()
 })
 
 it('mutes and unmutes the microphone', async () => {

@@ -12,6 +12,11 @@ payloads, after checking the contract's page and anchor lists here too (demo_gui
 instructions. `end_tour` hands the goodbye to code. Every tool answers the model with one short plain
 sentence, never JSON; a screen call that fails or times out becomes a sentence and the tour goes on.
 
+The visitor's browser can call one method on the agent: `guide.next`, the bar's Next button. It is
+how a visitor without a microphone moves the tour on. Code (not the model) moves to the next stop,
+or ends the tour at the last one, then tells the model to carry on. No visitor text reaches the
+model this way, which is why room text input stays off.
+
 Cost stays bounded: the model reads only the current stop's instructions, and its conversation is
 cut back to the last few items at each new stop and whenever it grows past a cap, at a moment when
 nothing is being said. The tour ends on Rails' heartbeat `wrap_up` (15 counted minutes or the guide's
@@ -85,6 +90,7 @@ from prompts.demo_guide_instructions import (
     GOODBYES,
     OPENING,
     STOP_SECTIONS,
+    VISITOR_PRESSED_NEXT,
     guide_instructions,
 )
 from telemetry.provider_costs import record_provider_cost
@@ -106,6 +112,7 @@ GUIDE_LANGUAGE = "en"
 SILENCE_MS = 1_500  # the visitor's turn ends after this much quiet (a tour is quicker talk than an interview)
 MAX_TOOL_STEPS = 6  # tool calls the model may chain in one turn (open a page, read it, highlight, ...)
 RPC_TIMEOUT_SECONDS = 5.0  # longest wait for the visitor's browser to answer a screen call
+VISITOR_NEXT = "guide.next"  # the one RPC method the visitor's browser calls on the agent (the Next button)
 AWAY_GRACE_SECONDS = 60  # how long the guide waits for a visitor whose connection dropped
 WALL_CLOCK_SECONDS = 25 * 60  # hard cap from the claim, whatever Rails' counted clock says
 REPLY_SECONDS = 60.0  # longest wait for a reply code asked for (the opening) to finish
@@ -176,6 +183,7 @@ class DemoGuideRunner:
         self._hearing = False
         self._session.input.set_audio_enabled(False)  # nothing is heard until the opening has been said
         self._trim_wanted = self._trimming = False
+        self._moving_on = False  # a Next press is moving the tour on
         self._tasks: set[asyncio.Task] = set()
         self._reporter = GuideReporter(rails, connection_id, usage_totals=self.usage_totals,
                                        on_heartbeat=self._heartbeat_replied, on_ended=self._rails_ended,
@@ -210,7 +218,7 @@ class DemoGuideRunner:
 
     async def _open(self) -> None:
         spoken = await self._speak(OPENING, tool_choice="auto")
-        if not spoken and not self.closing:
+        if not spoken and not self.closing and self.tour.stop == "welcome":  # a Next press cuts the opening short
             logger.warning("Demo guide opening did not play")
             self.end("failed", speak=False)
             return
@@ -307,6 +315,28 @@ class DemoGuideRunner:
             logger.warning("Demo guide instructions not updated for the new stop: %s", type(error).__name__)
             return f"The tour is now at the {STOP_WORDS[stop]} stop. " + STOP_SECTIONS[stop].split("\n", 1)[1]
         return f"The tour is now at the {STOP_WORDS[stop]} stop. Carry on with it as your instructions describe."
+
+    async def visitor_pressed_next(self, caller: str) -> str:
+        """`guide.next` from the visitor's browser: stop what is being said, move to the next stop (or end
+        the tour at the last one) and have the model carry on. Returns the browser's JSON answer."""
+        if caller != self._visitor:
+            return encode({"ok": False, "error": "Only the visitor can move the tour on."})
+        if self.closing:
+            return encode({"ok": False, "error": "The tour is ending."})
+        if self._moving_on:
+            return encode({"ok": False, "error": "The tour is already moving on."})
+        self._moving_on = True
+        try:
+            self._interrupt()
+            if self.tour.at_last_stop:
+                self.end("completed", speak=True)
+                return encode({"ok": True})
+            await self.next_stop(None)
+        finally:
+            self._moving_on = False
+        self._hear_the_visitor()
+        self._spawn(self._speak(VISITOR_PRESSED_NEXT, tool_choice="auto"))
+        return encode({"ok": True})
 
     def end_by_model(self, handle) -> None:
         """`end_tour`: the goodbye follows once the tool's own response has ended."""
@@ -641,6 +671,11 @@ async def run_demo_guide(ctx, *, rails, make_session, clock=time.monotonic, tick
             # Voice only: room text (LiveKit's `lk.chat` topic) would reach the model as visitor words.
             room_options = room_io.RoomOptions(close_on_disconnect=False, text_input=False)
             await session.start(DemoGuideAgent(runner=runner), room=ctx.room, record=False, room_options=room_options)
+
+            async def visitor_pressed_next(data: rtc.RpcInvocationData) -> str:
+                return await runner.visitor_pressed_next(data.caller_identity)
+
+            ctx.room.local_participant.register_rpc_method(VISITOR_NEXT, visitor_pressed_next)
             background = [asyncio.create_task(runner.tick_forever(tick_seconds)),
                           asyncio.create_task(runner.heartbeat_forever(heartbeat_seconds))]
     except Exception as error:  # noqa: BLE001 - any start failure ends the job; a claimed one is finished first

@@ -6,7 +6,9 @@
  * microphone does not stop the tour: the visitor can still listen, and `microphone` says
  * `unavailable` so the bar can explain that spoken questions need one. While connected it keeps the
  * guide's current line from LiveKit's `lk.transcription` text streams and answers the guide's UI
- * tools (`guideTools.ts`) over LiveKit RPC; only the agent participant may call them. `end()` closes
+ * tools (`guideTools.ts`) over LiveKit RPC; only the agent participant may call them. `next()` (the
+ * Next button) calls the guide's one RPC method, `guide.next`, which moves the tour to its next
+ * stop; it is how a visitor without a microphone moves along. `end()` closes
  * the room and calls `endDemoGuide`. The tour also ends when the guide leaves the room, when no
  * guide joins within 45 seconds, or when the connection drops for good. Leaving the app
  * (unmounting) ends it too.
@@ -41,11 +43,15 @@ interface DemoGuideState {
   /** The browser blocked autoplay; `enableAudio` must be called from a click. */
   audioBlocked: boolean
   ending: boolean
+  /** A Next press is waiting for the guide's answer. */
+  movingOn: boolean
 }
 
 export interface DemoGuideRoom extends DemoGuideState {
   start: () => Promise<void>
   end: () => Promise<void>
+  /** Asks the guide to move on to the next stop. */
+  next: () => Promise<void>
   /** Mutes or unmutes the microphone; unmuting also retries a microphone that was unavailable. */
   mute: (on: boolean) => Promise<void>
   enableAudio: () => Promise<void>
@@ -55,10 +61,12 @@ export const DEMO_GUIDE_LIMIT_MESSAGE = "The guided tour isn't available right n
 export const DEMO_GUIDE_ENDED_MESSAGE = 'The guided tour has ended.'
 export const DEMO_GUIDE_MOVED_MESSAGE = 'The tour moved to another tab.'
 export const DEMO_GUIDE_NO_AGENT_MESSAGE = "The guide couldn't start. Try again in a minute."
+/** The RPC method the guide agent answers when the visitor presses Next. */
+export const GUIDE_NEXT_METHOD = 'guide.next'
 /** How long to wait, after connecting, for the guide agent to join the room. */
 export const DEMO_GUIDE_AGENT_WAIT_MS = 45_000
 const JOIN_FAILED_MESSAGE = "The guided tour couldn't start. Try again in a moment."
-const IDLE: DemoGuideState = { status: 'idle', error: null, notice: null, guideJoined: false, guideLine: '', microphone: 'pending', audioBlocked: false, ending: false }
+const IDLE: DemoGuideState = { status: 'idle', error: null, notice: null, guideJoined: false, guideLine: '', microphone: 'pending', audioBlocked: false, ending: false, movingOn: false }
 
 function joinRefusal(errorCode: string | null | undefined, errors: string[] | undefined) {
   if (errorCode === 'DEMO_GUIDE_LIMIT') return DEMO_GUIDE_LIMIT_MESSAGE
@@ -246,6 +254,19 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     if (attempt === attemptRef.current) setState({ ...IDLE, notice: confirmed ? null : "The tour stopped. If it didn't close properly, it closes on its own in a few minutes." })
   }, [closeRoom, update])
 
+  const next = useCallback(async () => {
+    const livekit = roomRef.current
+    const guide = livekit ? [...livekit.remoteParticipants.values()].find((participant) => participant.isAgent) : undefined
+    if (!livekit || !guide) return
+    update({ movingOn: true })
+    try {
+      // What the guide says next is the visitor's feedback, so its answer is not shown.
+      await livekit.localParticipant.performRpc({ destinationIdentity: guide.identity, method: GUIDE_NEXT_METHOD, payload: '' })
+    } catch { /* The visitor can press Next again. */ } finally {
+      if (roomRef.current === livekit) update({ movingOn: false })
+    }
+  }, [update])
+
   const mute = useCallback(async (on: boolean) => {
     const livekit = roomRef.current
     if (!livekit) return
@@ -266,5 +287,5 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     } catch { /* The button stays so the visitor can try again. */ }
   }, [update])
 
-  return { ...state, start, end, mute, enableAudio }
+  return { ...state, start, end, next, mute, enableAudio }
 }

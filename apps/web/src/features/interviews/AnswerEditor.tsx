@@ -2,6 +2,7 @@
  * Submission is explicit, or in hands-free mode follows a short "Sending in 3…" countdown that the
  * candidate can stop (Keep editing) or skip (Send now); both use the same submit as the button.
  * A rejected or ambiguous save keeps the draft available; the caller owns durable recovery.
+ * The answer box carries the voice guide's `interview-answer` anchor.
  */
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -53,7 +54,7 @@ export function AnswerEditor({ recordingControls, text, onTextChange, disabled, 
   }
   return <div className="grid gap-3">
     <label className="grid gap-2 text-sm" htmlFor="interview-answer">Your answer
-      <Textarea id="interview-answer" rows={5} maxLength={4_000} value={text} aria-invalid={text.length > 4_000} aria-describedby={text.length > 4_000 ? 'interview-answer-limit' : undefined}
+      <Textarea id="interview-answer" data-tour="interview-answer" rows={5} maxLength={4_000} value={text} aria-invalid={text.length > 4_000} aria-describedby={text.length > 4_000 ? 'interview-answer-limit' : undefined}
         placeholder="Your answer will appear here as you speak. Review and edit the text here, or type your answer."
         onChange={(event) => onTextChange(event.target.value)} disabled={disabled || submitting} />
     </label>

@@ -2,7 +2,8 @@
  * Checks the job workspace's resume pages. The Resume tab only shows what exists and never starts
  * generation; the write route starts or restores whole-draft generation, follows completion and
  * failure, and returns to the tab after saving. Editing, exclusion, saving, saved-resume editing
- * and deletion are covered too. Both render inside the real workspace layout; the PDF preview is mocked.
+ * and deletion are covered too, as are the updates a running guided tour hears about the draft. Both
+ * render inside the real workspace layout; the PDF preview is mocked.
  */
 import { downloadResumePdf, downloadResumeDocx } from './resumeDownload'
 import { act, screen, waitFor } from '@testing-library/react'
@@ -13,6 +14,7 @@ import { renderPage } from '@/test/renderPage'
 import { DELETE_RESUME_MUTATION } from '@/features/resumes/resumesOperations'
 import { JOB_QUERY } from '@/features/jobs/jobsOperations'
 import { JobWorkspaceLayout } from '@/features/jobs/JobWorkspaceLayout'
+import { createGuideWorkHub, GuideWorkContext, type GuideWorkHub } from '@/features/demo-guide/guideWork'
 import { JobResumeTab, WriteJobResumePage } from './JobResumeTab'
 import { SAVE_TAILORED_RESUME_MUTATION, START_RESUME_TAILORING_MUTATION, TAILOR_JOB_QUERY, UPDATE_RESUME_MUTATION } from './tailorOperations'
 
@@ -98,10 +100,10 @@ function workspaceJobMock(resume: Record<string, unknown> | null = null) {
 type Mocks = NonNullable<Parameters<typeof renderPage>[0]['mocks']>
 
 /** Renders the workspace with both resume routes; defaults to the write route, which may start a draft. */
-function renderResume(mocks: Mocks, { url = '/jobs/job-1/resume/write', resume = null as Record<string, unknown> | null, confirmStart = false } = {}) {
+function renderResume(mocks: Mocks, { url = '/jobs/job-1/resume/write', resume = null as Record<string, unknown> | null, confirmStart = false, guide = null as GuideWorkHub | null } = {}) {
   // Writing a fresh draft waits for the user's confirmation; this clicks it once the prompt appears.
   const rendered = renderPage({
-    path: '/jobs/:id', url, element: <JobWorkspaceLayout />,
+    path: '/jobs/:id', url, element: guide ? <GuideWorkContext value={guide}><JobWorkspaceLayout /></GuideWorkContext> : <JobWorkspaceLayout />,
     children: [
       { path: 'resume', element: <JobResumeTab /> },
       { path: 'resume/write', element: <WriteJobResumePage /> },
@@ -517,4 +519,48 @@ it('recovers a newly generated unsaved draft after visiting the library without 
   expect(screen.getByRole('textbox', { name: 'Summary' })).toHaveValue('Recoverable draft.')
   expect(recovery).toHaveBeenCalledOnce()
   expect(start).toHaveBeenCalledOnce()
+})
+
+/** A guided tour's hub with a guide listening; returns the updates it heard. */
+function runningTour() {
+  const guide = createGuideWorkHub()
+  const heard: string[] = []
+  guide.connect((work, status) => { heard.push(`${work} ${status}`); return true })
+  return { guide, heard }
+}
+
+it('tells a running guided tour when the draft starts and when it is ready, marking the parts the guide points at', async () => {
+  const user = userEvent.setup()
+  const { guide, heard } = runningTour()
+  const result = { sections: [{ section_type: 'summary', title: 'Summary', content: { text: 'Backend engineer.' } }], warnings: [] }
+  renderResume([
+    jobMock(null),
+    startMock({ data: { startResumeTailoring: { __typename: 'StartResumeTailoringPayload', aiTask: { __typename: 'AiTask', id: 'task-1', status: 'QUEUED' }, errors: [] } } }),
+    { ...subscription({ status: 'COMPLETED', result }), delay: 200 },
+  ], { guide })
+
+  const startWriting = await screen.findByRole('button', { name: 'Start writing' })
+  expect(startWriting).toHaveAttribute('data-tour', 'resume-start-writing')
+  expect(heard).toEqual([])
+  await user.click(startWriting)
+  const waiting = await screen.findByText('Writing your complete draft…')
+  expect(waiting.closest('[data-tour="resume-draft"]')).not.toBeNull()
+  expect(heard).toEqual(['tailor_resume started'])
+  expect(guide.onScreen()).toEqual([expect.objectContaining({ work: 'tailor_resume', status: 'started' })])
+  const editSections = await screen.findByRole('button', { name: 'Edit sections' })
+  expect(editSections.closest('[data-tour="resume-draft"]')).not.toBeNull()
+  expect(heard).toEqual(['tailor_resume started', 'tailor_resume completed'])
+  expect(guide.onScreen()).toEqual([expect.objectContaining({ work: 'tailor_resume', status: 'completed' })])
+})
+
+it('tells a running guided tour when the draft could not start, and forgets the page once it closes', async () => {
+  const { guide, heard } = runningTour()
+  const { unmount } = renderResume([jobMock(null),
+    startMock({ data: { startResumeTailoring: { __typename: 'StartResumeTailoringPayload', aiTask: null, errors: ['AI limit reached.'], errorCode: null } } }),
+  ], { confirmStart: true, guide })
+
+  expect(await screen.findByText('AI limit reached.')).toBeInTheDocument()
+  await waitFor(() => expect(heard).toEqual(['tailor_resume refused']))
+  unmount()
+  expect(guide.onScreen()).toEqual([])
 })

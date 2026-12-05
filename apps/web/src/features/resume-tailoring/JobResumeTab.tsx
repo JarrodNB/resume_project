@@ -4,6 +4,10 @@
  * The write route (`/jobs/:id/resume/write`) asks the user to confirm (and needs a job
  * description) before it starts a whole-draft tailor task when there isn't one, follows it live,
  * and returns to the Resume tab once the draft is saved.
+ *
+ * Both routes tell a running guided tour how the draft is going (started, completed, failed, or
+ * refused when it couldn't start); without a tour that does nothing. The Start writing button and
+ * the draft (its waiting line, then the editor) carry the guide's `data-tour` anchors.
  */
 import { ContentSkeleton } from '@/components/ContentSkeleton'
 import { useState } from 'react'
@@ -15,6 +19,8 @@ import { MutationErrorAlert } from '@/features/billing/PlanBillingLink'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { useJobWorkspace } from '@/features/jobs/useJobWorkspace'
+import { useGuideWorkStatus } from '@/features/demo-guide/useGuideWork'
+import type { GuideWorkStatus } from '@/features/demo-guide/guideWork'
 import { WriteResumeAction } from '@/features/jobs/WriteResumeAction'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
 import { FinalResumeEditor } from './FinalResumeEditor'
@@ -46,6 +52,7 @@ function JobResume({ autoStart }: { autoStart: boolean }) {
     if (autoStart) void navigate(`/jobs/${id}/resume`, { replace: true })
   })
   const resumeTab = `/jobs/${id}/resume`
+  useGuideWorkStatus('tailor_resume', tailorWorkStatus(Boolean(job && !job.resume), task, startErrors.length > 0))
 
   // The write route is only for starting or following a draft; a saved resume lives on the tab.
   if (autoStart && job?.resume) return <Navigate to={resumeTab} replace />
@@ -106,7 +113,7 @@ function JobResume({ autoStart }: { autoStart: boolean }) {
                   The AI will write a complete draft from your career library and this job's description. It usually takes under a minute. You review and edit every section before anything is saved.
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Button type="button" onClick={() => setConfirmed(true)}>Start writing</Button>
+                  <Button type="button" data-tour="resume-start-writing" onClick={() => setConfirmed(true)}>Start writing</Button>
                   <Button asChild variant="outline"><Link to={resumeTab}>Cancel</Link></Button>
                 </div>
               </>
@@ -118,6 +125,20 @@ function JobResume({ autoStart }: { autoStart: boolean }) {
       )}
     </div>
   )
+}
+
+/** The draft's state in the guide's words, or null when no draft is being written or shown. */
+function tailorWorkStatus(
+  draftPossible: boolean,
+  task: ReturnType<typeof useResumeTailoring>['task'],
+  startRefused: boolean,
+): GuideWorkStatus<'tailor_resume'> | null {
+  if (!draftPossible) return null
+  if (startRefused) return 'refused'
+  if (!task || task.acceptedAt !== null) return null
+  if (task.status === 'FAILED') return 'failed'
+  if (task.status !== 'COMPLETED') return 'started'
+  return finishedSectionsFromResult(task.result).length > 0 ? 'completed' : 'failed'
 }
 
 /** Why writing is unavailable without a job description, with a way to add one. */
@@ -158,6 +179,7 @@ function TailorProgress({
       )
     }
     return (
+      <div data-tour="resume-draft" className="grid min-w-0">
       <FinalResumeEditor
         key={task.id}
         jobId={jobId}
@@ -168,11 +190,12 @@ function TailorProgress({
         errors={actions.errors}
         onSave={actions.saveResume}
       />
+      </div>
     )
   }
 
   return (
-    <Card className="border-dashed bg-transparent shadow-none">
+    <Card className="border-dashed bg-transparent shadow-none" data-tour="resume-draft">
       <CardContent className="grid gap-2">
         <AiWaitingLine
           statusLabel="Writing your complete draft…"

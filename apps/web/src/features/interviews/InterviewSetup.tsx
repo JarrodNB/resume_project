@@ -5,6 +5,8 @@
  * limit of its own: nothing about it shows until it is reached, then Live can't start and the reason shows,
  * then a settings step for how answers are captured, with the round summary beside Start interview.
  * Preparation saves the round choices before review. Settings stay local to this account.
+ * The next button (Continue to settings, then Start interview) carries the voice guide's
+ * `interview-start` anchor, so the guide can point at whichever step is showing.
  */
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@apollo/client/react'
@@ -15,6 +17,7 @@ import { MultiSelect } from '@/components/MultiSelect'
 import { useAuth } from '@/features/auth/useAuth'
 import { MutationErrorAlert } from '@/features/billing/PlanBillingLink'
 import { useStartInterview } from './useInterviewSession'
+import { useGuideWorkStatus } from '@/features/demo-guide/useGuideWork'
 import { useInterviewMicSettings } from './useInterviewMicSettings'
 import { InterviewAnswerSettings } from './InterviewAnswerSettings'
 import { SetupRow, Switch } from './InterviewSetupControls'
@@ -59,6 +62,8 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
   }
   const minutes = selected.length.description.split(' · ')[1]
   const busy = loading || pending
+  // The refusal itself is reported by useStartInterview; this keeps it in the guide's screen description.
+  useGuideWorkStatus('interview', null, step === 'settings' && error ? { status: 'refused' } : null)
   async function prepare() {
     if (submitting.current) return
     submitting.current = true; setPending(true)
@@ -112,8 +117,8 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
       {/* Distinct keys matter: React would otherwise reuse one DOM button and flip its type to
           "submit" mid-click, so the Continue click would also submit the form and start preparation. */}
       {step === 'round'
-        ? <Button key="continue" type="button" size="lg" className="min-h-11" disabled={liveBlocked} aria-describedby={liveBlocked ? liveRefusalId : undefined} onClick={() => setStep('settings')}>Continue to settings</Button>
-        : <Button key="start" type="submit" size="lg" className="min-h-11" disabled={busy || liveBlocked} aria-busy={busy} aria-describedby={liveBlocked ? liveRefusalId : undefined}>{busy ? 'Starting…' : 'Start interview'}</Button>}
+        ? <Button key="continue" type="button" size="lg" className="min-h-11" data-tour="interview-start" disabled={liveBlocked} aria-describedby={liveBlocked ? liveRefusalId : undefined} onClick={() => setStep('settings')}>Continue to settings</Button>
+        : <Button key="start" type="submit" size="lg" className="min-h-11" data-tour="interview-start" disabled={busy || liveBlocked} aria-busy={busy} aria-describedby={liveBlocked ? liveRefusalId : undefined}>{busy ? 'Starting…' : 'Start interview'}</Button>}
     </div>
     {liveBlocked && <p id={liveRefusalId} className="text-sm font-semibold text-destructive">{liveRefusal}</p>}
     {step === 'settings' && error && <MutationErrorAlert errors={[error]} errorCode={errorCode} />}

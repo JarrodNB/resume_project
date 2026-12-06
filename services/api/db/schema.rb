@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_11_06_010000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_06_010000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "vector"
@@ -527,6 +527,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_06_010000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.text "acknowledgement"
+    t.jsonb "coaching", default: {}, null: false
     t.index ["interview_session_id", "id"], name: "interview_message_session_identity", unique: true
     t.index ["interview_session_id", "position"], name: "idx_on_interview_session_id_position_fb18f0ea41", unique: true
     t.index ["interview_session_id", "question_id", "id"], name: "interview_session_message_owner_identity", unique: true
@@ -568,6 +569,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_11_06_010000) do
     t.string "transcription_mode", default: "recorded", null: false
     t.uuid "recovery_job_id"
     t.uuid "delivery_job_id"
+    t.jsonb "pending_response", default: {}, null: false
+    t.datetime "continued_at"
     t.index ["ai_task_id"], name: "interview_operation_unique_task", unique: true
     t.index ["interview_session_id", "question_id", "id"], name: "interview_operation_media_identity", unique: true
     t.index ["interview_session_id", "submission_key"], name: "interview_session_submission_identity", unique: true, where: "((kind)::text = 'turn'::text)"

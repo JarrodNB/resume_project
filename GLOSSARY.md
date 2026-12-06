@@ -68,7 +68,11 @@ or HR Screening. It is separate from the session's interview type.
 
 **Basic Interview**:
 The initial turn-based interview type, using prepared questions and limited
-follow-ups without coaching.
+follow-ups, with answer coaching to review before continuing.
+
+**Answer coaching**:
+Strengths, improvements and an illustrative example for a submitted answer. It helps
+the candidate practice and is separate from what the interviewer says.
 
 **Interview preparation**:
 The preparation of questions and role context from the user's saved career details,

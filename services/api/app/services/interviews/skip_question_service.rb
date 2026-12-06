@@ -22,6 +22,7 @@ module Interviews
           next previous.id == @question_id && previous.skip_expected_revision == @expected_revision ? success(@interview) : failure("Skip key conflicts with its original inputs")
         end
         next failure("Interview is not active") unless @interview.active? && @interview.expires_at > Time.current
+        next failure("Finish reviewing the previous answer first") if TurnReview.pending_operation(@interview)
         next failure("Interview revision is stale") unless @interview.revision == @expected_revision
         question = questions.find { |candidate| candidate.id == @question_id && candidate.position == @interview.current_question_position }
         next failure("Question is not current") unless question

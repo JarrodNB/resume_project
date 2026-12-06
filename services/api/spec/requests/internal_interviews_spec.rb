@@ -122,6 +122,31 @@ RSpec.describe "Internal interview callbacks", type: :request do
     expect(turn.ai_task.cost_microdollars).to eq(0)
   end
 
+  it "accepts bounded coaching from the authenticated executor and replays it without progressing" do
+    post "#{path}/claim", headers: headers, as: :json
+    claim = response.parsed_body.slice("attempt_id", "claim_generation")
+    coaching = { strengths: [ "Specific action." ], improvements: [ "Add a result." ], example_answer: "I helped my team by [add your real action]." }
+    payload = claim.merge(transcript: "I helped my team.", decision: "advance", coaching: coaching)
+    2.times do
+      post "#{path}/accept", params: payload, headers: headers, as: :json
+      expect(response).to have_http_status(:ok)
+    end
+    expect(interview.reload.status).to eq("active")
+    expect(interview.messages.answer.last.coaching).to eq(coaching.stringify_keys)
+    expect(turn.reload.pending_response["decision"]).to eq("advance")
+    expect(interview.messages.closing).to be_empty
+  end
+
+  it "rejects malformed coaching without a server error or a saved answer" do
+    post "#{path}/claim", headers: headers, as: :json
+    claim = response.parsed_body.slice("attempt_id", "claim_generation")
+    [ "invalid", [], { strengths: [] } ].each do |coaching|
+      post "#{path}/accept", params: claim.merge(transcript: "I helped.", decision: "advance", coaching: coaching), headers: headers, as: :json
+      expect(response).to have_http_status(:conflict)
+    end
+    expect(interview.messages.answer).to be_empty
+  end
+
   # Speech is only queued while the interview continues, so this needs a second question.
   context "with a second question to move on to" do
     let(:interview) { Interviews::CreateFixtureService.call(user: create(:user), question_count: 2).value }

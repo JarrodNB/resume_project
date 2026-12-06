@@ -8,11 +8,11 @@ module Interviews
     CLOSING = "Thank you. This interview is complete.".freeze
 
     def initialize(operation:, attempt_id:, claim_generation:, transcript:, decision:, reply: nil,
-      acknowledgement: nil)
+      acknowledgement: nil, coaching: nil)
       @operation = operation
       @attempt_id, @claim_generation = attempt_id, claim_generation
       @transcript, @decision, @reply = transcript, decision, reply
-      @acknowledgement = acknowledgement
+      @acknowledgement, @coaching = acknowledgement, coaching
     end
 
     # Receives an already-authorized internal operation, not a browser-supplied owner ID.
@@ -42,20 +42,26 @@ module Interviews
         end
         next failure("Reviewed answer differs from submitted text") if @operation.transcription_mode == "typed" && @transcript != @operation.candidate_transcript
         next failure("Interview is not active") unless interview.active? && interview.expires_at > Time.current
+        next failure("Finish reviewing the previous answer first") if TurnReview.pending_operation(interview)
         next failure("Interview revision is stale") unless @operation.expected_revision == interview.revision && question.position == interview.current_question_position
 
         message_position = (interview.messages.maximum(:position) || -1) + 1
         answer = interview.messages.create!(question: question, kind: "answer", position: message_position,
-          semantic_key: "turn:#{@operation.id}:answer", content: @transcript)
-        response = save_response(interview, question, message_position + 1)
+          semantic_key: "turn:#{@operation.id}:answer", content: @transcript, coaching: @coaching || {})
+        if @coaching
+          prompt = interview.messages.where(question: question, kind: %w[opening follow_up]).order(:position).last
+          @operation.pending_response = { "decision" => @decision, "reply" => @reply,
+            "acknowledgement" => @acknowledgement, "answer_message_id" => answer.id, "prompt_message_id" => prompt.id }
+        else
+          # Old in-flight executors omit coaching and retain their original acceptance contract.
+          response = TurnResponse.save(interview: interview, question: question, questions: @questions, operation: @operation,
+            decision: @decision, reply: @reply, acknowledgement: @acknowledgement,
+            answer_count: question.accepted_answer_count + 1)
+        end
         question.update!(accepted_answer_count: question.accepted_answer_count + 1)
         interview.update!(revision: interview.revision + 1)
-        if interview.active? && SpeechPlayback.provider?(interview)
-          speech = interview.operations.create!(kind: "speech", question: response.question, message: response)
-          ScheduleOperationService.call(operation: speech)
-        end
         receipt = { "revision" => interview.revision, "status" => interview.status,
-          "message_ids" => [ answer.id, response.id ], "question_id" => question.id }
+          "message_ids" => [ answer.id, response&.id ].compact, "question_id" => question.id }
         @operation.update!(status: "accepted", accepted_at: Time.current, result_fingerprint: fingerprint, accepted_result: receipt)
         AiTasks::UpdateTaskService.call(task: @operation.ai_task, attributes: { status: "completed", completed_at: Time.current }) if @operation.ai_task
         InterviewSessionMedia.where(id: @operation.recording_id, interview_session: interview, kind: "recording")
@@ -67,25 +73,6 @@ module Interviews
     end
 
     private
-
-    def save_response(interview, question, position)
-      if @decision == "advance" || question.accepted_answer_count + 1 >= interview.answer_cap
-        next_question = @questions.find { |candidate| candidate.position == question.position + 1 }
-        if next_question
-          interview.current_question_position = next_question.position
-          interview.messages.create!(question: next_question, kind: "opening", position: position,
-            semantic_key: "question:#{next_question.id}:opening", content: next_question.content, acknowledgement: @acknowledgement)
-        else
-          interview.status = "completed"
-          interview.completed_at = Time.current
-          interview.messages.create!(question: question, kind: "closing", position: position,
-            semantic_key: "interview:closing", content: CLOSING, acknowledgement: @acknowledgement)
-        end
-      else
-        interview.messages.create!(question: question, kind: "follow_up", position: position,
-          semantic_key: "turn:#{@operation.id}:reply", content: @reply, acknowledgement: @acknowledgement)
-      end
-    end
 
     def valid_reply?
       return @reply.nil? || (@reply.is_a?(String) && @reply.length <= TextLimits::PROSE) if @decision == "advance"
@@ -107,7 +94,8 @@ module Interviews
 
     def valid_payload?
       @transcript.is_a?(String) && @transcript.present? && @transcript.length <= TextLimits::PROSE &&
-        %w[continue advance].include?(@decision) && valid_reply? && valid_acknowledgement?
+        %w[continue advance].include?(@decision) && valid_reply? && valid_acknowledgement? &&
+        (@coaching.nil? || TurnReview.valid_coaching?(@coaching))
     end
 
     # Turns accepted before model history was retired saved a fingerprint that included
@@ -135,6 +123,7 @@ module Interviews
         decision: @decision, reply: @reply }.merge(legacy_fields)
       # Omitted acknowledgements keep historical fingerprints replayable.
       payload[:acknowledgement] = @acknowledgement unless @acknowledgement.nil?
+      payload[:coaching] = @coaching unless @coaching.nil?
       normalize.call(payload)
     end
   end

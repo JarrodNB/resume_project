@@ -1044,6 +1044,37 @@ assessment was performed during the initial implementation.
 
 ## Completed interview coaching
 
+### Coaching between turns
+
+New real turn outputs include bounded `coaching` alongside the interviewer decision:
+one to three strengths, one to three improvements, and an illustrative example answer.
+Each point is at most 1,000 characters; the example is at most 4,000 characters.
+Examples use the submitted answer and accepted dialogue as evidence, use placeholders
+for missing personal facts, and never turn fictional role requirements into candidate experience.
+This is the same accounted model run and durable turn operation; there is no second task
+or scheduling path. Interviewer acknowledgement and speech remain free of coaching.
+
+Rails saves coaching on the accepted answer message and the proposed interviewer response
+on its operation. The operation records the exact answered prompt and answer identities.
+The session stays active at its current question until the owner calls `continueInterview`
+with the review operation identity and current revision. That service atomically publishes
+the saved follow-up, advances to the next prepared question, or completes the interview,
+then clears the pending response. Repeated Continue calls do not publish twice. The final
+answer has the same review phase before completion. Failed Continue leaves the saved review intact.
+
+The public `review` snapshot contains operation, answer and prompt identities plus coaching;
+private proposed output stays hidden until Continue. Typed/spoken answer capture, skip,
+clarification and career references cannot bypass the review phase. The browser pauses
+next-prompt playback and automatic microphone capture while review is open. Reload restores
+the same saved review. Retained per-answer coaching remains readable in completed review;
+the separate explicitly requested whole-interview coaching below remains available.
+
+Executors already in flight may omit coaching and retain their original immediate progression
+and fingerprint contract. Earlier accepted answers do not trigger retroactive provider calls.
+Coaching never enters the canonical interviewer/candidate dialogue loaded for model context.
+Expiry purges both message coaching and operation pending response; deleting the interview
+removes them with their parent records. User data export includes retained answer coaching.
+
 Completed interviews keep their read-only questions and accepted dialogue. Coaching starts
 only when the owner chooses **Generate feedback** in the completed review; completion itself
 never starts feedback. Older retained completed interviews are eligible too. A session with no

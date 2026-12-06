@@ -84,7 +84,7 @@ module Interviews
             AiTasks::UpdateTaskService.call(task: operation.ai_task, attributes: attributes)
           end
           state = operation.pending? || operation.running? ? "expired" : operation.status
-          operation.update!(status: state, candidate_transcript: nil, accepted_result: {}, retry_at: nil, checkpoint: nil)
+          operation.update!(status: state, candidate_transcript: nil, accepted_result: {}, pending_response: {}, retry_at: nil, checkpoint: nil)
         end
         interview.career_references.update_all(references: [])
         interview.clarifications.update_all(explanation: nil)
@@ -96,7 +96,7 @@ module Interviews
           end
         end
         interview.questions.update_all(content: "[expired]")
-        interview.messages.update_all(content: "[expired]", acknowledgement: nil)
+        interview.messages.update_all(content: "[expired]", acknowledgement: nil, coaching: {})
         interview.update!(status: interview.abandoned? ? "abandoned" : "expired", fixture_context: {}, career_focus: "", prepared_role: {}, content_purged_at: Time.current)
       end
       true

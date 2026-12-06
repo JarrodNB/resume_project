@@ -48,8 +48,11 @@ module Internal
     end
 
     def accept
+      coaching = params[:coaching]
+      coaching = coaching.to_unsafe_h if coaching.is_a?(ActionController::Parameters)
       respond Interviews::AcceptTurnService.call(operation: @operation, **claim_identity,
-        transcript: params.require(:transcript), decision: params.require(:decision), reply: params[:reply], acknowledgement: params[:acknowledgement])
+        transcript: params.require(:transcript), decision: params.require(:decision), reply: params[:reply],
+        acknowledgement: params[:acknowledgement], coaching: coaching)
     end
 
     def accept_transcription

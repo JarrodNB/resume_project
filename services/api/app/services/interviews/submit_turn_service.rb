@@ -30,6 +30,7 @@ module Interviews
         end
         next failure("Final transcript is unavailable. Check saved status before submitting the recording as fallback.") if @transcript_digest && !@candidate_transcript
         next failure("Interview is not active") unless @interview.active? && @interview.expires_at > Time.current
+        next failure("Finish reviewing the previous answer first") if TurnReview.pending_operation(@interview)
         next failure("Interview revision is stale") unless @expected_revision == @interview.revision
 
         question = @interview.questions.lock.find_by(id: @question_id, position: @interview.current_question_position)

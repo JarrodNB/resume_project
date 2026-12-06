@@ -1044,7 +1044,7 @@ saves the report only when requested. Errors and mismatched labels fail visibly.
 assessment was performed during the initial implementation.
 
 
-## Completed interview coaching
+## Interview coaching
 
 ### Coaching between turns
 
@@ -1108,7 +1108,9 @@ Coaching never enters the canonical interviewer/candidate dialogue loaded for mo
 Expiry purges both message coaching and operation pending response; deleting the interview
 removes them with their parent records. User data export includes retained answer coaching.
 
-Completed interviews keep their read-only questions and accepted dialogue. Coaching starts
+### Completed-session coaching
+
+Completed interviews keep their read-only questions and accepted dialogue. Whole-interview coaching starts
 only when the owner chooses **Generate feedback** in the completed review; completion itself
 never starts feedback. Older retained completed interviews are eligible too. A session with no
 accepted answers explains why feedback is unavailable. No audio is required.

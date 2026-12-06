@@ -26,6 +26,23 @@ async function submit() { await userEvent.click(screen.getByRole('button', { nam
 afterEach(cleanup)
 
 describe('SaveInterviewAnswer', () => {
+  it('saves an independent open preview without marking a newer answer version as copied', async () => {
+    const answer = message(), saved = saveMock(undefined, 'My edited preview.')
+    const interview = { messages: [message({ id: 'prompt', position: 1, kind: 'opening', content: 'Describe an improvement.' }), answer] } as InterviewSnapshotFragment
+    const view = render(<MockedProvider mocks={[saved]}><SaveInterviewAnswer interview={interview} message={answer} /></MockedProvider>)
+    await open()
+    fireEvent.change(screen.getByLabelText('Response'), { target: { value: 'My edited preview.' } })
+    const replacement = { ...answer, content: 'New canonical answer from another tab.' }
+    view.rerender(<MockedProvider mocks={[saved]}><SaveInterviewAnswer interview={{ ...interview, messages: [interview.messages[0], replacement] }} message={replacement} /></MockedProvider>)
+    expect(screen.getByLabelText('Response')).toHaveValue('My edited preview.')
+    await submit()
+    await screen.findByRole('button', { name: 'Save to Career context' })
+    expect(screen.queryByText('Saved to Career context.')).not.toBeInTheDocument()
+    expect(saved.result).toHaveBeenCalledOnce()
+    await open()
+    expect(screen.getByLabelText('Response')).toHaveValue(replacement.content)
+  })
+
   it('offers a new library copy after a retry replaces the same answer message', async () => {
     const answer = message(), saved = saveMock()
     const interview = { messages: [message({ id: 'prompt', position: 1, kind: 'opening', content: 'Describe an improvement.' }), answer] } as InterviewSnapshotFragment

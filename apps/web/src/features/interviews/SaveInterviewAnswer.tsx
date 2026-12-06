@@ -11,7 +11,8 @@ import { CareerContextFormDialog } from '@/features/career-library/CareerContext
 type InterviewMessage = InterviewSnapshotFragment['messages'][number]
 
 export function SaveInterviewAnswer({ interview, message, onPreviewOpenChange }: { interview: InterviewSnapshotFragment; message: InterviewMessage; onPreviewOpenChange?: (open: boolean) => void }) {
-  const [open, setOpen] = useState(false)
+  const [previewSource, setPreviewSource] = useState<string | null>(null)
+  const open = previewSource !== null
   const [savedContent, setSavedContent] = useState<string | null>(null)
   const saved = savedContent === message.content
   if (message.kind !== 'answer' || !retained(message.content)) return null
@@ -21,7 +22,7 @@ export function SaveInterviewAnswer({ interview, message, onPreviewOpenChange }:
   if (!prompt || !retained(prompt.content)) return null
 
   function changeOpen(next: boolean) {
-    setOpen(next)
+    setPreviewSource(next ? message.content : null)
     onPreviewOpenChange?.(next)
   }
 
@@ -29,7 +30,7 @@ export function SaveInterviewAnswer({ interview, message, onPreviewOpenChange }:
     {!saved && <Button type="button" variant="outline" size="sm" onClick={() => changeOpen(true)}>Save to Career context</Button>}
     {saved && <p role="status" className="text-sm text-muted-foreground">Saved to Career context.</p>}
     <CareerContextFormDialog open={open} onOpenChange={changeOpen} context={null}
-      initialValues={{ requirement: prompt.content, response: message.content }} onSaved={() => setSavedContent(message.content)} />
+      initialValues={{ requirement: prompt.content, response: message.content }} onSaved={() => setSavedContent(previewSource)} />
   </div>
 }
 

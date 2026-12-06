@@ -88,6 +88,10 @@ export function useInterviewSession(id: string, ownerId: string) {
   useEffect(() => {
     if (pending && interview?.operations.some((operation) => operation.submissionKey === pending.submissionKey)) {
       clearPendingSubmission(ownerId, id)
+      if (retainedText.current?.submissionKey === pending.submissionKey) retainedText.current = null
+      // A canonical receipt ends recovery even when it arrives through a subscription.
+      // oxlint-disable-next-line react/set-state-in-effect
+      setPending((current) => current?.submissionKey === pending.submissionKey ? null : current)
     }
   }, [pending, interview, ownerId, id])
 

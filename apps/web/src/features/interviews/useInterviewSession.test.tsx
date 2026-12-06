@@ -39,6 +39,29 @@ it('starts preparation with the selected length and trimmed career focus', async
 })
 
 describe('useInterviewSession', () => {
+  it('releases a lost retry identity recognized by a subscription even when processing failed', async () => {
+    const identity = { ...pending, expectedRevision: 1, retryOperationId: 'accepted-turn' }
+    savePendingSubmission('owner', 'session', identity)
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: {} }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const failed = { ...reviewed, operations: [{ __typename: 'InterviewSessionOperation', id: 'retry', questionId: 'question', messageId: 'answer', kind: 'turn', reviewTranscript: null, expectedRevision: 1, status: 'failed', failureCode: 'execution_failed', checkpoint: null, submissionKey: identity.submissionKey, canRetry: false }] }
+    const continued = vi.fn(() => ({ data: { continueInterview: { __typename: 'ContinueInterviewPayload', errors: [], interview: { ...snapshot, revision: 2 } } } }))
+    const mocks = [
+      { request: query, delay: 0, result: { data: { interviewSession: reviewed } } },
+      { request: { query: INTERVIEW_UPDATED, variables: { id: 'session' } }, delay: 100, result: { data: { interviewSessionUpdated: failed } } },
+      { request: { query: CONTINUE_INTERVIEW, variables: { interviewId: 'session', operationId: 'accepted-turn', expectedRevision: 1 } }, result: continued },
+    ]
+    const { result } = renderHook(() => useInterviewSession('session', 'owner'), { wrapper: ({ children }) => <MockedProvider mocks={mocks}>{children}</MockedProvider> })
+    await waitFor(() => expect(result.current.retryOperationId).toBe('accepted-turn'))
+    await waitFor(() => expect(result.current.interview?.operations[0]?.status).toBe('failed'))
+    expect(result.current.unresolved).toBeNull()
+    expect(loadPendingSubmission('owner', 'session')).toBeNull()
+    act(() => { expect(result.current.cancelAnswerRetry()).toBe(true) })
+    expect(result.current.retryOperationId).toBeNull()
+    await act(async () => { expect(await result.current.continueInterview()).toBe(true) })
+    expect(continued).toHaveBeenCalledOnce()
+  })
+
   it('authorizes and transcribes retry audio against the same review without replacing it yet', async () => {
     const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { example_answer: 'Saved example.' } }
     const reviewed = { ...snapshot, revision: 1, review }

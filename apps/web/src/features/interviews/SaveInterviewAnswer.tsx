@@ -1,7 +1,7 @@
 /** Copy one accepted answer into the career library after an editable preview.
  * Pair only retained saved dialogue, never drafts or interviewer acknowledgements.
  * The copy has its own lifetime; saving does not change interview state or references.
- * Once saved, the button goes away so the same answer cannot be saved twice.
+ * Once saved, the button goes away until a successful retry changes this answer's content.
  */
 import { useState } from 'react'
 import type { InterviewSnapshotFragment } from '@/graphql/generated/graphql'
@@ -12,7 +12,8 @@ type InterviewMessage = InterviewSnapshotFragment['messages'][number]
 
 export function SaveInterviewAnswer({ interview, message, onPreviewOpenChange }: { interview: InterviewSnapshotFragment; message: InterviewMessage; onPreviewOpenChange?: (open: boolean) => void }) {
   const [open, setOpen] = useState(false)
-  const [saved, setSaved] = useState(false)
+  const [savedContent, setSavedContent] = useState<string | null>(null)
+  const saved = savedContent === message.content
   if (message.kind !== 'answer' || !retained(message.content)) return null
   const prompt = interview.messages
     .filter((item) => item.questionId === message.questionId && item.position < message.position && ['opening', 'follow_up'].includes(item.kind))
@@ -28,7 +29,7 @@ export function SaveInterviewAnswer({ interview, message, onPreviewOpenChange }:
     {!saved && <Button type="button" variant="outline" size="sm" onClick={() => changeOpen(true)}>Save to Career context</Button>}
     {saved && <p role="status" className="text-sm text-muted-foreground">Saved to Career context.</p>}
     <CareerContextFormDialog open={open} onOpenChange={changeOpen} context={null}
-      initialValues={{ requirement: prompt.content, response: message.content }} onSaved={() => setSaved(true)} />
+      initialValues={{ requirement: prompt.content, response: message.content }} onSaved={() => setSavedContent(message.content)} />
   </div>
 }
 

@@ -13,11 +13,13 @@ function coachingContent(value: unknown) {
   return strengths.length || improvements.length || example ? { strengths, improvements, example } : null
 }
 
-export function InterviewAnswerFeedback({ coaching, answer, busy = false, onContinue, sectionId }: {
+export function InterviewAnswerFeedback({ coaching, answer, busy = false, continueDisabled = false, onContinue, onRetry, sectionId }: {
   coaching: unknown
   answer?: string
   busy?: boolean
+  continueDisabled?: boolean
   onContinue?: () => void
+  onRetry?: () => void
   sectionId?: string
 }) {
   const content = coachingContent(coaching)
@@ -35,7 +37,10 @@ export function InterviewAnswerFeedback({ coaching, answer, busy = false, onCont
         <p className="max-w-prose whitespace-pre-wrap break-words leading-relaxed">{content.example}</p>
       </div>}
     </> : <p>Your answer is saved. Feedback is unavailable; you can continue the interview.</p>}
-    {onContinue && <Button className="justify-self-start" disabled={busy} onClick={onContinue}>{busy ? 'Continuing…' : 'Continue'}</Button>}
+    {onContinue && <div className="flex flex-wrap gap-3">
+      <Button disabled={busy || continueDisabled} onClick={onContinue}>{busy ? 'Continuing…' : 'Continue'}</Button>
+      {onRetry && <Button variant="outline" disabled={busy || continueDisabled} onClick={onRetry}>Retry question</Button>}
+    </div>}
   </div>
   return onContinue ? <section aria-label="Answer feedback" className="grid gap-4 rounded-md border bg-muted/30 p-4 text-sm">
     <h3 className="text-base font-semibold">Answer feedback</h3>{body}

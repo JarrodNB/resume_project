@@ -39,6 +39,112 @@ it('starts preparation with the selected length and trimmed career focus', async
 })
 
 describe('useInterviewSession', () => {
+  it('authorizes and transcribes retry audio against the same review without replacing it yet', async () => {
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { example_answer: 'Saved example.' } }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const put = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', put)
+    const submitted = vi.fn()
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: AUTHORIZE_RECORDING, variables: { input: { interviewId: 'session', questionId: 'question', expectedRevision: 1, retryOperationId: 'accepted-turn', contentType: 'audio/webm', byteSize: 3, checksum: 'kAFQmDzST7DWlj99KOF/cg==' } } }, result: { data: { authorizeInterviewRecording: { __typename: 'AuthorizeInterviewRecordingPayload', errors: [], upload: { __typename: 'InterviewRecordingUpload', mediaId: 'recording', uploadUrl: 'https://storage.test/upload', headers: { 'Content-Type': 'audio/webm' }, expiresIn: 60 } } } } },
+      { request: { query: REGISTER_RECORDING, variables: { input: { interviewId: 'session', mediaId: 'recording' } } }, result: { data: { registerInterviewRecording: { __typename: 'RegisterInterviewRecordingPayload', interview: reviewed, errors: [] } } } },
+      { request: { query: START_RECORDED_TRANSCRIPTION, variables: { input: { interviewId: 'session', questionId: 'question', expectedRevision: 1, recordingId: 'recording', retryOperationId: 'accepted-turn' } } }, result: { data: { startRecordedTranscription: { __typename: 'StartRecordedTranscriptionPayload', operationId: 'capture', interview: reviewed, errors: [] } } } },
+      { request: { query: SUBMIT_TURN, variables: () => true }, result: submitted },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    act(() => { result.current.startAnswerRetry() })
+    const blob = new Blob(['abc'], { type: 'audio/webm' })
+    await act(async () => { expect(await result.current.transcribeRecording(blob)).toBe('capture') })
+    expect(put).toHaveBeenCalledOnce()
+    expect(submitted).not.toHaveBeenCalled()
+    expect(result.current.interview?.review?.coaching).toEqual(review.coaching)
+  })
+
+  it('preserves retry scope when recovering a recording after reload', async () => {
+    const key = '11111111-1111-4111-8111-111111111111'
+    vi.spyOn(crypto, 'randomUUID').mockReturnValue(key)
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: {} }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const retained = { ...pending, expectedRevision: 1, transcriptionMode: 'browser' as const, transcriptDigest: 'a'.repeat(64), retryOperationId: 'accepted-turn' }
+    savePendingSubmission('owner', 'session', retained)
+    const fallback = { questionId: 'question', recordingId: 'recording', expectedRevision: 1, submissionKey: key, retryOperationId: 'accepted-turn' }
+    const processing = { ...reviewed, operations: [{ __typename: 'InterviewSessionOperation', id: 'retry', questionId: 'question', messageId: 'answer', kind: 'turn', reviewTranscript: null, expectedRevision: 1, status: 'pending', failureCode: null, checkpoint: null, submissionKey: key, canRetry: false }] }
+    const submitted = vi.fn(() => ({ data: { submitInterviewTurn: { __typename: 'SubmitInterviewTurnPayload', errors: [], interview: processing } } }))
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: SUBMIT_TURN, variables: { input: { interviewId: 'session', ...fallback } } }, result: submitted },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    expect(result.current.retryOperationId).toBe('accepted-turn')
+    await act(() => result.current.checkSavedStatus(true))
+    expect(submitted).toHaveBeenCalledOnce()
+    expect(result.current.interview?.review?.operationId).toBe('accepted-turn')
+    expect(result.current.retryOperationId).toBe('accepted-turn')
+  })
+
+  it('allows Continue after a rejected retry is cancelled without losing the saved review', async () => {
+    vi.stubGlobal('crypto', { randomUUID: () => 'retry-key', subtle: { digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(1).buffer) } })
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { example_answer: 'Saved example.' } }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const continued = vi.fn(() => ({ data: { continueInterview: { __typename: 'ContinueInterviewPayload', errors: [], interview: { ...snapshot, revision: 2 } } } }))
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: SUBMIT_TURN, variables: () => true }, result: { data: { submitInterviewTurn: { __typename: 'SubmitInterviewTurnPayload', interview: reviewed, errors: ['This question reached its answer submission limit.'] } } } },
+      { request: { query: CONTINUE_INTERVIEW, variables: { interviewId: 'session', operationId: 'accepted-turn', expectedRevision: 1 } }, result: continued },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    act(() => { result.current.startAnswerRetry() })
+    await act(async () => { expect(await result.current.answerText('My retry.')).toBe(false) })
+    expect(result.current.interview?.review?.coaching).toEqual(review.coaching)
+    act(() => { expect(result.current.cancelAnswerRetry()).toBe(true) })
+    await act(async () => { expect(await result.current.continueInterview()).toBe(true) })
+    expect(continued).toHaveBeenCalledOnce()
+  })
+
+  it('clears a lost Continue identity when a newer replacement review arrives', async () => {
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: {} }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const replacement = { ...reviewed, revision: 2, review: { ...review, operationId: 'replacement-turn' } }
+    const continued = vi.fn(() => ({ data: { continueInterview: { __typename: 'ContinueInterviewPayload', errors: [], interview: { ...snapshot, revision: 3 } } } }))
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: CONTINUE_INTERVIEW, variables: { interviewId: 'session', operationId: 'accepted-turn', expectedRevision: 1 } }, error: new Error('Lost response') },
+      { request: query, result: { data: { interviewSession: replacement } } },
+      { request: { query: CONTINUE_INTERVIEW, variables: { interviewId: 'session', operationId: 'replacement-turn', expectedRevision: 2 } }, result: continued },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    await act(async () => { expect(await result.current.continueInterview()).toBe(false) })
+    await act(() => result.current.checkSavedStatus())
+    await act(async () => { expect(await result.current.continueInterview()).toBe(true) })
+    expect(continued).toHaveBeenCalledOnce()
+  })
+
+  it('submits a scoped retry, preserves saved coaching while processing and prevents Continue', async () => {
+    const key = '11111111-1111-4111-8111-111111111111'
+    vi.stubGlobal('crypto', { randomUUID: () => key, subtle: { digest: vi.fn().mockResolvedValue(new Uint8Array(32).fill(1).buffer) } })
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const identity = { questionId: 'question', expectedRevision: 1, submissionKey: key, transcriptionMode: 'typed', transcriptDigest: '01'.repeat(32), retryOperationId: 'accepted-turn' }
+    const processing = { ...reviewed, operations: [{ __typename: 'InterviewSessionOperation', id: 'retry', questionId: 'question', messageId: 'answer', kind: 'turn', reviewTranscript: null, expectedRevision: 1, status: 'pending', failureCode: null, checkpoint: null, submissionKey: key, canRetry: false }] }
+    const submit = vi.fn(() => ({ data: { submitInterviewTurn: { __typename: 'SubmitInterviewTurnPayload', errors: [], interview: processing } } }))
+    const continued = vi.fn()
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: SUBMIT_TURN, variables: { input: { interviewId: 'session', ...identity, candidateTranscript: 'My improved answer.' } } }, result: submit },
+      { request: { query: CONTINUE_INTERVIEW, variables: () => true }, result: continued },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    act(() => { expect(result.current.startAnswerRetry()).toBe(true) })
+    expect(result.current.retryOperationId).toBe('accepted-turn')
+    await act(async () => { expect(await result.current.answerText('My improved answer.')).toBe(true) })
+    expect(submit).toHaveBeenCalledOnce()
+    expect(result.current.interview?.review?.coaching).toEqual(review.coaching)
+    await act(async () => { expect(await result.current.continueInterview()).toBe(false) })
+    expect(continued).not.toHaveBeenCalled()
+  })
+
   it('continues the same reviewed operation after a lost receipt and ignores duplicate clicks', async () => {
     const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } }
     const reviewed = { ...snapshot, revision: 1, review }

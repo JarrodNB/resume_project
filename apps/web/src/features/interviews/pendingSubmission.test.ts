@@ -4,6 +4,11 @@ import { loadPendingSubmission, savePendingSubmission, clearPendingSubmission } 
 
 const pending = { questionId: 'question', recordingId: 'recording', expectedRevision: 0, submissionKey: 'stable-key' }
 describe('pending interview submission', () => {
+  it('restores the exact retry review identity across reloads', () => {
+    const retry = { ...pending, retryOperationId: 'reviewed-turn' }
+    savePendingSubmission('retry-owner', 'retry-session', retry)
+    expect(loadPendingSubmission('retry-owner', 'retry-session')).toEqual(retry)
+  })
   it('restores the same identity only for the same owner and interview', () => {
     savePendingSubmission('owner', 'session', pending)
     expect(loadPendingSubmission('owner', 'session')).toEqual(pending)

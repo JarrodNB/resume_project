@@ -11,7 +11,7 @@ import { InterviewPage } from './InterviewPage'
 import { AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES } from './interviewOperations'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 const { state, recorder, start } = vi.hoisted(() => ({
-  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null, unresolved: null as unknown, transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), continueInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
+  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null, unresolved: null as unknown, retryOperationId: null as string | null, startAnswerRetry: vi.fn(), cancelAnswerRetry: vi.fn(), transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), continueInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
   recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), refresh: (() => {}) as () => void },
   start: vi.fn(),
 }))
@@ -50,9 +50,44 @@ function playbackMock(messageId = 'opening') {
     interviewPlayback: { __typename: 'InterviewPlaybackPayload', errors: [], playback: { __typename: 'InterviewPlayback', playbackUrl: 'https://storage.test/speech', expiresIn: 60, contentType: 'audio/wav' } },
   } } }
 }
-beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.unresolved = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
+beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('InterviewPage', () => {
+  it('retries the exact follow-up while retaining saved feedback and allows cancelling the draft', async () => {
+    const coaching = { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'We saved [verified impact].' }
+    state.interview = { ...snapshot, revision: 2, review: { operationId: 'turn-2', answerMessageId: 'answer-2', promptMessageId: 'follow-up', coaching }, messages: [
+      ...snapshot.messages,
+      { id: 'follow-up', questionId: 'question', kind: 'follow_up', position: 2, content: 'How did you measure its impact?' },
+      { id: 'answer-2', questionId: 'question', kind: 'answer', position: 3, content: 'Our old saved answer.', coaching },
+    ] }
+    state.startAnswerRetry.mockImplementation(() => { state.retryOperationId = 'turn-2'; recorder.refresh(); return true })
+    state.cancelAnswerRetry.mockImplementation(() => { state.retryOperationId = null; recorder.refresh(); return true })
+    renderInterview()
+    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    await userEvent.click(within(feedback).getByRole('button', { name: 'Retry question' }))
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('')
+    expect(screen.getAllByText('How did you measure its impact?')).not.toHaveLength(0)
+    expect(within(feedback).getByText('Our old saved answer.')).toBeVisible()
+    expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
+    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'My new draft')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel retry' }))
+    expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument()
+    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeEnabled()
+    expect(state.answerText).not.toHaveBeenCalled()
+  })
+
+  it('does not show a failed retry from a previous review after continuing', () => {
+    state.interview = { ...snapshot, revision: 3, operations: [...snapshot.operations, {
+      id: 'failed-retry', questionId: 'question', messageId: 'answer', kind: 'turn', status: 'failed', expectedRevision: 1,
+      failureCode: 'execution_failed', checkpoint: null, submissionKey: 'retry', canRetry: false,
+    }] }
+    renderInterview()
+    expect(screen.queryByText(/Answer failed:/)).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toBeEnabled()
+  })
+
   it('restores saved answer coaching and waits for Continue before another answer', async () => {
     const coaching = { strengths: ['Clear personal contribution.'], improvements: ['Give the outcome.'], example_answer: 'I built the scheduler and reduced delays by [verified result].' }
     state.interview = { ...snapshot, revision: 1, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching }, messages: [

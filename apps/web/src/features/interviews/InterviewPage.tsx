@@ -82,7 +82,8 @@ function OwnedInterview({ id }: { id: string }) {
   const [transcriptionMode, setTranscriptionMode] = useTranscriptionPreference(user?.id ?? '')
   const interview = state.interview
   const reviewExpired = useInterviewDeadline(interview?.review ? interview.expiresAt : null)
-  const startStreaming = useInterviewStreaming(interview)
+  const startStreaming = useInterviewStreaming(interview, state.retryOperationId)
+  const retrying = Boolean(state.retryOperationId)
   const [abandoned, setAbandoned] = useState(false)
   const answer = useInterviewAnswerCapture({ session: state, abandoned: abandoned || reviewExpired, mode: transcriptionMode, startStreaming, onModeChange: setTranscriptionMode })
   const { recorder, text: draftText, terminal, start: startCapture } = answer
@@ -137,20 +138,21 @@ function OwnedInterview({ id }: { id: string }) {
   if (interview.status === 'preparing' || interview.status === 'ready') return <>{recordingWarning}<InterviewPreparation interview={interview} busy={state.busy} error={state.error} disconnected={Boolean(state.subscriptionError)} retry={state.retryOperation} refresh={() => state.checkSavedStatus()} begin={state.beginInterview} />{abandonControl}<InterviewPrivacy /></>
   const browserSpeech = interview.speechPlaybackMode === 'browser'
   const operations = interview.operations
-  const currentTurn = operations.filter((operation) => operation.kind === 'turn').at(-1)
+  const currentTurn = operations.filter((operation) => operation.kind === 'turn' &&
+    (operation.expectedRevision == null || operation.expectedRevision === interview.revision)).at(-1)
   const { question, reply } = currentInterviewPrompt(interview)
   const speech = reply && operations.find((operation) => operation.messageId === reply.id && operation.kind === 'speech')
   const turnActive = currentTurn?.status === 'pending' || currentTurn?.status === 'running'
   const hasQuestionText = Boolean(question && reply?.content.trim())
   const historyMessages = interview.messages
-  const canRecord = !interview.review && interview.status === 'active' && hasQuestionText && !state.loading && !state.loadError && !state.busy && !state.unresolved && !state.skipPending && !turnActive && !speechPlaying
+  const canRecord = (!interview.review || retrying) && interview.status === 'active' && hasQuestionText && !state.loading && !state.loadError && !state.busy && !state.unresolved && !state.skipPending && !turnActive && !speechPlaying
   const recordingLocked = state.busy || savingRecording || Boolean(state.unresolved)
   const transcriptionSettingsLocked = ['requesting', 'recording', 'finalizing'].includes(recorder.status) || recordingLocked || turnActive
   function switchTranscriptionMode(mode: TranscriptionMode) {
     answer.changeMode(mode)
     setPendingTranscriptionMode(null)
   }
-  const roomTitle = interview.review ? 'Review your feedback'
+  const roomTitle = interview.review && !retrying ? 'Review your feedback'
     : interview.status === 'completed' ? 'Interview complete'
     : savingRecording || reviewPending ? 'Transcribing your recording'
     : state.unresolved && !state.busy ? 'Check your submission'
@@ -220,7 +222,7 @@ function OwnedInterview({ id }: { id: string }) {
       <div className="interview-question-actions" role="group" aria-label="Question controls">
       {interview.status === 'active' && interview.executionMode === 'real' && <InterviewClarification key={`clarification:${reply.id}`} interviewId={id} message={reply} disabled={Boolean(interview.review) || turnActive || state.busy} />}
       {interview.status === 'active' && interview.executionMode === 'real' && (reply.kind === 'opening' || reply.kind === 'follow_up') && <AvoidInterviewPromptButton key={`avoid:${reply.id}`} interviewId={id} messageId={reply.id} avoided={reply.avoided} disabled={Boolean(interview.review) || turnActive || state.busy} />}
-      {interview.status === 'active' && <SkipInterviewQuestionButton pending={state.skipPending} dirty={Boolean(draftText) || Boolean(recorder.recording)} disabled={(!canRecord && !state.skipPending) || turnActive || state.loading || Boolean(state.loadError) || Boolean(state.unresolved) || speechPlaying || reviewPending || savingRecording || recorder.status === "recording" || recorder.status === "requesting" || recorder.status === "finalizing"} busy={state.busy} error={state.error} skip={state.skipQuestion} onOpenChange={setSkipOpen} onSkipped={answer.clear} />}
+      {interview.status === 'active' && <SkipInterviewQuestionButton pending={state.skipPending} dirty={Boolean(draftText) || Boolean(recorder.recording)} disabled={Boolean(interview.review) || (!canRecord && !state.skipPending) || turnActive || state.loading || Boolean(state.loadError) || Boolean(state.unresolved) || speechPlaying || reviewPending || savingRecording || recorder.status === "recording" || recorder.status === "requesting" || recorder.status === "finalizing"} busy={state.busy} error={state.error} skip={state.skipQuestion} onOpenChange={setSkipOpen} onSkipped={answer.clear} />}
       {browserSpeech && <BrowserInterviewSpeech key={reply.id} messageId={reply.id} text={reply.spokenContent ?? reply.content} automatic={!interview.review && newSpeech.messageId === reply.id} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== reply.id} onPlayingChange={playbackChanged} />}
       {!browserSpeech && speech?.status === 'accepted' && <InterviewAudio key={reply.id} interviewId={id} messageId={reply.id} automatic={!interview.review && newSpeech.messageId === reply.id} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== reply.id} onPlayingChange={playbackChanged} />}
       <Button variant="ghost" size="icon" className="size-11" aria-label={muted ? 'Unmute interviewer' : 'Mute interviewer'} title={muted ? 'Unmute interviewer' : 'Mute interviewer'} aria-pressed={muted} onClick={() => setMuted(!muted)}>{muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}</Button>
@@ -230,8 +232,9 @@ function OwnedInterview({ id }: { id: string }) {
     </div>}
     {state.unresolved && !savingRecording && !state.busy && <div className="grid gap-3 border-t pt-5"><p role="alert">The submission response was not confirmed. Check saved status before retrying. If an unsaved answer cannot be recovered, you will need to type it again after reloading. Your reviewed text is never replaced by recording transcription.</p><div className="flex flex-wrap gap-3"><Button variant="outline" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button><Button disabled={state.busy || state.loading || Boolean(state.loadError)} onClick={() => void state.checkSavedStatus(true)}>Retry same submission</Button></div></div>}
     {(currentTurn?.status === 'failed' || currentTurn?.status === 'expired') && <div className="grid gap-2"><p role="alert">Answer failed: {currentTurn.failureCode?.replaceAll('_', ' ') || 'execution failed'}.</p>{currentTurn.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(currentTurn.id)}>Retry answer processing</Button> : <p className="text-sm">Record a new answer to continue.</p>}</div>}
-    {interview.review && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} onContinue={() => void state.continueInterview()} />}
-    {interview.status === 'active' && !interview.review && <div className="grid gap-4 border-t pt-5">
+    {interview.review && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} continueDisabled={retrying || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onContinue={() => void state.continueInterview()} onRetry={() => { if (state.startAnswerRetry()) answer.clear() }} />}
+    {interview.status === 'active' && (!interview.review || retrying) && <div className="grid gap-4 border-t pt-5">
+      {retrying && <div className="grid justify-items-start gap-3"><p className="text-sm text-muted-foreground">Answer this same question again. Your saved answer and feedback stay until your new answer succeeds.</p><Button variant="outline" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button></div>}
       <AnswerEditor recordingControls={recorder.status === 'recording' ? <Button variant="outline" onClick={answer.stop}><Pause size={20} aria-hidden="true" />Pause recording</Button> : <Button variant="outline" disabled={!canRecord || (recorder.status === 'requesting' || recorder.status === 'finalizing') || savingRecording || reviewPending} onClick={recorder.status === 'ready' ? answer.resume : startCapture}><Mic size={20} aria-hidden="true" />{recorder.status === 'finalizing' ? 'Pausing recording…' : recorder.status === 'requesting' ? 'Requesting microphone…' : recorder.status === 'ready' ? 'Continue recording' : 'Record answer'}</Button>} text={draftText} onTextChange={answer.edit}
         capturing={answer.capturing}
         disabled={!canRecord}

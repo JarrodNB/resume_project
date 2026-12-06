@@ -10,6 +10,7 @@ export interface PendingSubmission {
   submissionKey: string
   transcriptionMode?: 'browser' | 'streaming' | 'recorded' | 'typed'
   transcriptDigest?: string
+  retryOperationId?: string
 }
 function storageKey(ownerId: string, interviewId: string) { return `${PRODUCT_NAME}:interview-submit:${ownerId}:${interviewId}` }
 
@@ -23,7 +24,8 @@ export function loadPendingSubmission(ownerId: string, interviewId: string): Pen
     if (value.transcriptionMode !== undefined && !['browser', 'streaming', 'recorded', 'typed'].includes(value.transcriptionMode)) return null
     if (value.transcriptDigest !== undefined && (typeof value.transcriptDigest !== 'string' || !/^[0-9a-f]{64}$/.test(value.transcriptDigest))) return null
     if (value.transcriptionMode === 'typed' && !value.transcriptDigest) return null
-    return { ...(value.recordingId ? { recordingId: value.recordingId } : {}), ...(value.transcriptionMode ? { transcriptionMode: value.transcriptionMode } : {}), ...(value.transcriptDigest ? { transcriptDigest: value.transcriptDigest } : {}), questionId: value.questionId, expectedRevision: Number(value.expectedRevision), submissionKey: value.submissionKey }
+    if (value.retryOperationId !== undefined && (typeof value.retryOperationId !== 'string' || !value.retryOperationId)) return null
+    return { ...(value.recordingId ? { recordingId: value.recordingId } : {}), ...(value.transcriptionMode ? { transcriptionMode: value.transcriptionMode } : {}), ...(value.transcriptDigest ? { transcriptDigest: value.transcriptDigest } : {}), ...(value.retryOperationId ? { retryOperationId: value.retryOperationId } : {}), questionId: value.questionId, expectedRevision: Number(value.expectedRevision), submissionKey: value.submissionKey }
   } catch { return null }
 }
 /** Returns false when reload-safe persistence is unavailable; do not submit in that case. */

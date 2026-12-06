@@ -62,8 +62,28 @@ export function useInterviewSession(id: string, ownerId: string) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingSubmission | null>(() => loadPendingSubmission(ownerId, id))
+  const [selectedRetry, setSelectedRetry] = useState<string | null>(null)
   const interview = query.data?.interviewSession ?? null
   const unresolved = pending && !interview?.operations.some((operation) => operation.submissionKey === pending.submissionKey) ? pending : null
+  const retryProcessing = Boolean(interview?.review && interview.operations.some((operation) => operation.kind === 'turn' &&
+    operation.messageId === interview.review?.answerMessageId && ['pending', 'running'].includes(operation.status)))
+  const retryOperationId = interview?.review && (selectedRetry === interview.review.operationId || pending?.retryOperationId === interview.review.operationId || retryProcessing)
+    ? interview.review.operationId : null
+  const retryInput = retryOperationId ? { retryOperationId } : {}
+
+  function startAnswerRetry() {
+    if (!interview?.review || unresolved || busy || retryProcessing) return false
+    continueIdentity.current = null
+    setSelectedRetry(interview.review.operationId)
+    setError(null)
+    return true
+  }
+  function cancelAnswerRetry() {
+    if (busy || unresolved || retryProcessing) return false
+    setSelectedRetry(null)
+    setError(null)
+    return true
+  }
 
   useEffect(() => {
     if (pending && interview?.operations.some((operation) => operation.submissionKey === pending.submissionKey)) {
@@ -103,6 +123,7 @@ export function useInterviewSession(id: string, ownerId: string) {
     const checksum = btoa(digest)
     const grant = requirePayload((await authorize({ variables: { input: {
       interviewId: id, questionId: question.id, expectedRevision: snapshot.revision, contentType, byteSize: blob.size, checksum,
+      ...retryInput,
     } } })).data?.authorizeInterviewRecording).upload
     if (!grant) throw new Error('No recording upload was authorized.')
     const headers = grant.headers
@@ -115,7 +136,7 @@ export function useInterviewSession(id: string, ownerId: string) {
   async function transcribeRecording(blob: Blob) {
     let operationId: string | null = null
     await run(async () => {
-      if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before transcribing.')
+      if (!interview || (interview.review && !retryOperationId) || unresolved || skipIdentity.current) throw new Error('Check saved status before transcribing.')
       const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
       if (!question) throw new Error('This interview has no active question.')
       if (captureUpload.current?.blob !== blob || captureUpload.current.revision !== interview.revision) {
@@ -124,6 +145,7 @@ export function useInterviewSession(id: string, ownerId: string) {
       const mediaId = captureUpload.current.mediaId
       const result = requirePayload((await startTranscription({ variables: { input: {
         interviewId: id, questionId: question.id, expectedRevision: interview.revision, recordingId: mediaId,
+        ...retryInput,
       } } })).data?.startRecordedTranscription)
       update(result.interview)
       operationId = result.operationId ?? null
@@ -137,12 +159,12 @@ export function useInterviewSession(id: string, ownerId: string) {
   async function answer(blob: Blob, candidateTranscript?: string | null, transcriptionMode: TranscriptionMode = 'recorded') {
     let durable = false
     const saved = await run(async () => {
-      if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before recording another answer.')
+      if (!interview || (interview.review && !retryOperationId) || unresolved || skipIdentity.current) throw new Error('Check saved status before recording another answer.')
       const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
       if (!question) throw new Error('This interview has no active question.')
       const mediaId = await uploadRecording(blob, interview)
       const transcriptDigest = candidateTranscript ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(candidateTranscript))), (byte) => byte.toString(16).padStart(2, '0')).join('') : undefined
-      const input = { ...(transcriptDigest ? { transcriptDigest, transcriptionMode } : {}), questionId: question.id, recordingId: mediaId, expectedRevision: interview.revision, submissionKey: crypto.randomUUID() }
+      const input = { ...retryInput, ...(transcriptDigest ? { transcriptDigest, transcriptionMode } : {}), questionId: question.id, recordingId: mediaId, expectedRevision: interview.revision, submissionKey: crypto.randomUUID() }
       if (!savePendingSubmission(ownerId, id, input)) throw new Error('Browser storage is unavailable. Enable it before submitting so reloads can recover safely.')
       durable = true
       setPending(input)
@@ -160,12 +182,12 @@ export function useInterviewSession(id: string, ownerId: string) {
     submittingText.current = true
     try {
       return await run(async () => {
-        if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before submitting another answer.')
+        if (!interview || (interview.review && !retryOperationId) || unresolved || skipIdentity.current) throw new Error('Check saved status before submitting another answer.')
         if (!text.trim() || text.length > 4_000) throw new Error('Enter an answer between 1 and 4,000 characters.')
         const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
         if (!question) throw new Error('This interview has no active question.')
         const transcriptDigest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))), (byte) => byte.toString(16).padStart(2, '0')).join('')
-        const input: PendingSubmission = { questionId: question.id, expectedRevision: interview.revision, submissionKey: crypto.randomUUID(), transcriptionMode: 'typed', transcriptDigest }
+        const input: PendingSubmission = { ...retryInput, questionId: question.id, expectedRevision: interview.revision, submissionKey: crypto.randomUUID(), transcriptionMode: 'typed', transcriptDigest }
         if (!savePendingSubmission(ownerId, id, input)) throw new Error('Browser storage is unavailable. Enable it before submitting so reloads can recover safely.')
         retainedText.current = { submissionKey: input.submissionKey, text }
         setPending(input)
@@ -193,7 +215,7 @@ export function useInterviewSession(id: string, ownerId: string) {
         // Text stays out of browser storage. An owned fresh read confirmed the old
         // identity absent; explicitly retry its retained recording as a new batch turn.
         if (pending.transcriptDigest) {
-          const fallback = { questionId: pending.questionId, recordingId: pending.recordingId, expectedRevision: pending.expectedRevision, submissionKey: crypto.randomUUID() }
+          const fallback = { ...(pending.retryOperationId ? { retryOperationId: pending.retryOperationId } : {}), questionId: pending.questionId, recordingId: pending.recordingId, expectedRevision: pending.expectedRevision, submissionKey: crypto.randomUUID() }
           if (!savePendingSubmission(ownerId, id, fallback)) throw new Error('Browser storage is unavailable.')
           setPending(fallback)
           await send(fallback)
@@ -215,7 +237,8 @@ export function useInterviewSession(id: string, ownerId: string) {
     continuing.current = true
     try {
       return await run(async () => {
-        if (!interview || unresolved) throw new Error('Check saved status before continuing.')
+        if (!interview || unresolved || retryOperationId) throw new Error('Finish or cancel your retry before continuing.')
+        if (interview.review && continueIdentity.current?.operationId !== interview.review.operationId) continueIdentity.current = null
         if (!continueIdentity.current) {
           if (!interview.review) throw new Error('No saved answer is awaiting review. Check saved status.')
           continueIdentity.current = { operationId: interview.review.operationId, expectedRevision: interview.revision }
@@ -264,5 +287,5 @@ export function useInterviewSession(id: string, ownerId: string) {
       })
     } finally { skipping.current = false }
   }
-  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, unresolved, skipPending, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, continueInterview, abandonInterview, skipQuestion }
+  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, unresolved, skipPending, retryOperationId, startAnswerRetry, cancelAnswerRetry, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, continueInterview, abandonInterview, skipQuestion }
 }

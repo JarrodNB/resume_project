@@ -2,7 +2,7 @@
 
 Interview sessions own spoken interview dialogue and progress, separate from written
 InterviewPrep. Basic Interview is the first supported type in the app.
-New sessions prepare 5, 8 or 12 typed main questions from the owner's career library,
+New sessions prepare 3, 5, 8 or 12 typed main questions from the owner's career library,
 using either an owned saved job or a fictional role, then begin explicitly after review. Each question allows at most three accepted
 answers (two for Warm-up difficulty). Older fixture sessions keep their one/two questions and two-answer cap. Real providers
 run in the normal local Compose stack when its credentials are configured.
@@ -182,7 +182,7 @@ A `preparing` session has one `preparation` operation with no question, recordin
 The existing private command, lease, heartbeat, failure, retry and accounting contracts
 apply. The preparation claim contains versioned owner/session IDs and bounded candidate `setup`;
 it requires no storage capability. New starts default to eight main questions and accept only
-5, 8 or 12. Rails saves this separately from provider execution configuration in `setup_config`;
+3, 5, 8 or 12. Rails saves this separately from provider execution configuration in `setup_config`;
 public snapshots expose the safe setup, so reload and retry preserve the selected length.
 The setup also freezes `question_format`: Mixed cycles behavioral/technical/knowledge;
 Behavioral uses behavioral questions only; Technical / Role alternates technical and knowledge;

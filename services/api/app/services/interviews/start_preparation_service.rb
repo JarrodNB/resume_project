@@ -10,7 +10,7 @@ module Interviews
 
     # @return [ServiceResult<InterviewSession>] preparing session with source IDs and bounded choices
     def call
-      return failure("Choose supported interview settings and 5, 8 or 12 questions") unless SetupConfiguration.valid?(@setup)
+      return failure("Choose supported interview settings and 3, 5, 8 or 12 questions") unless SetupConfiguration.valid?(@setup)
       return failure("Career focus must be at most 200 characters") if @career_focus.length > 200
       return failure("Record not found") if @job && @job.user_id != @user.id
       @user.with_lock do

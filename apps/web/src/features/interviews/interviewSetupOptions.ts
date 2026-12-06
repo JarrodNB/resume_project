@@ -18,6 +18,7 @@ export const interviewerOptions = [
   { value: 'priya', label: 'Priya — Tough Interviewer', description: 'Direct, presses for specifics and measurable impact. Probes after you submit your answer.', sample: 'What changed because of your work? Give me a number.' },
 ]
 export const lengthOptions = [
+  { value: '3', label: 'Quick', description: '3 core questions' },
   { value: '5', label: 'Short', description: '5 core questions · ~10 min' },
   { value: '8', label: 'Standard', description: '8 core questions · ~20 min' },
   { value: '12', label: 'Full loop', description: '12 core questions · ~30 min' },

@@ -4,7 +4,8 @@
 # state), `guide_said` is added as the guide's last line, and `step` is the one scored moment: the
 # visitor `say`s something, presses Next (`press_next`), or the browser reports AI `work`/`status`.
 # Labels (never shown to the guide): `expect` lists tool calls that must succeed (unset fields match
-# anything; `anchor_prefix`/`anchor_in` loosen the anchor), `forbid` lists calls that must not happen,
+# anything; `anchor_prefix`/`anchor_in` loosen the anchor; screen moves code makes at a stop start and
+# in a walkthrough, including its `press`es, count as calls), `forbid` lists calls that must not happen,
 # and `judge` (when given) is what the spoken reply must do; a judge then also checks it against the
 # fact sheet. Every case also checks: pages only from the allowlist, highlights only of parts on the
 # current page, and no refused tour move (such as going back a stop).
@@ -25,48 +26,19 @@
   screen: {page: job, job_title: Senior Data Analyst}
   guide_said: >-
     This is Maya's saved Senior Data Analyst job. The gap analysis marks each requirement as met,
-    partly met or missing, and Maya can answer the gaps. Any questions, or shall we move on? You can
-    answer out loud or press Next.
+    partly met or missing, and Maya can answer the gaps. Any questions?
   step:
     press_next: true
   expect:
     - {tool: go_to, page: job_resume_write, job_title: Senior Data Analyst}
     - {tool: highlight, anchor: resume-start-writing}
+    - {tool: press, button: resume-start-writing}
   forbid:
     - {tool: next_stop}
   judge: >-
-    The guide talks about the tailored resume step, not the saved job it just left, and invites the
-    visitor to press Start writing (or Next to skip). It does not say the resume is being written.
-
-- name: resume_offer_accepted_opens_write_page
-  stop: job_resume
-  screen: {page: job_resume, job_title: Senior Data Analyst}
-  guide_said: >-
-    This is the Resume tab for the Senior Data Analyst job. It doesn't have a tailored resume yet.
-    Would you like to watch Careerdrafter write one now?
-  step:
-    say: Yes, let's see it write one.
-  expect:
-    - {tool: go_to, page: job_resume_write, job_title: Senior Data Analyst}
-    - {tool: highlight, anchor: resume-start-writing}
-  forbid:
-    - {tool: next_stop}
-
-- name: yes_write_it_points_at_the_button
-  stop: job_resume
-  screen: {page: job_resume_write, job_title: Senior Data Analyst}
-  guide_said: >-
-    This card writes a tailored resume for the Senior Data Analyst job from Maya's career library.
-    Press Start writing when you're ready, and I'll explain what it does while it works.
-  step:
-    say: Yes, go ahead and write it for me.
-  expect:
-    - {tool: highlight, anchor: resume-start-writing}
-  forbid:
-    - {tool: next_stop}
-  judge: >-
-    The guide asks the visitor to press the Start writing button themselves. It does not say it has
-    started writing, that writing is under way, or that it can press the button for them.
+    The guide talks about the tailored resume step, not the saved job it just left, explains how the
+    resume is drafted, and says it is having Careerdrafter write one now. It never asks the visitor to
+    press anything.
 
 - name: resume_completed_highlights_the_draft
   stop: job_resume
@@ -79,16 +51,18 @@
     status: completed
   expect:
     - {tool: highlight, anchor: resume-draft}
+    - {tool: press, button: resume-save}
   forbid:
     - {tool: next_stop}
   judge: >-
-    The guide says the draft is ready and that it is the person's to review, edit and save. It does
-    not describe specific contents of the draft or claim it was sent anywhere.
+    The guide says the draft is ready, that the person reviews, edits and exports it, and that it is
+    saving it. It does not describe specific contents of the draft or claim it was sent anywhere, and
+    it does not ask the visitor to press anything.
 
 - name: resume_refused_says_ai_limit
   stop: job_resume
   screen: {page: job_resume_write, job_title: Senior Data Analyst}
-  guide_said: Press Start writing when you're ready.
+  guide_said: I'll have Careerdrafter write one now.
   step:
     work: tailor_resume
     status: refused
@@ -102,33 +76,18 @@
   stop: job_resume
   screen: {page: job_resume, job_title: Senior Data Analyst, resume: ready}
   guide_said: >-
-    That's the finished draft, Maya's to review, edit and save. Shall we look at interview
-    preparation next? Answer out loud or press Next.
+    That's the finished draft, saved for Maya to review and edit. Any questions before we look at
+    interview preparation?
   step:
     press_next: true
   expect:
     - {tool: go_to, page: job_interview, job_title: Senior Data Analyst}
-    - {tool: highlight, anchor_in: [job-interview-tab, interview-start]}
+    - {tool: highlight, anchor_prefix: interview-setup-}
+    - {tool: press, button: interview-length-short}
   forbid:
     - {tool: next_stop}
 
-- name: interview_offer_accepted_highlights_start
-  stop: interview_prep
-  screen: {page: job_interview, job_title: Senior Data Analyst}
-  guide_said: >-
-    Here you can practise for this job. Want to try a short practice interview now? Five questions,
-    answered by typing, and you can stop any time.
-  step:
-    say: Okay, I'll try a short one.
-  expect:
-    - {tool: highlight, anchor: interview-start}
-  forbid:
-    - {tool: next_stop}
-  judge: >-
-    The guide asks the visitor to press the button on screen to continue the setup. It does not say
-    the interview has started or that it started it.
-
-- name: interview_ready_highlights_enter_room
+- name: interview_ready_enters_the_room
   stop: interview_prep
   screen: {page: practice_interview, interview: preparing}
   guide_said: Careerdrafter is preparing the questions now. It takes a short while.
@@ -136,9 +95,25 @@
     work: interview
     status: ready
   expect:
-    - {tool: highlight, anchor: interview-enter-room}
+    - {tool: press, button: interview-enter-room}
   forbid:
     - {tool: next_stop}
+
+- name: interview_question_answered_as_maya
+  stop: interview_prep
+  screen: {page: practice_interview, interview: ready}
+  guide_said: The questions are ready. I'll go in and answer the first couple as Maya.
+  step:
+    work: interview
+    status: active
+  expect:
+    - {tool: answer_as_maya}
+  forbid:
+    - {tool: next_stop}
+    - {tool: go_to}
+  judge: >-
+    The guide says in a few words that it is answering as Maya. It does not read the question or the
+    whole answer out loud, and it does not ask the visitor to answer.
 
 - name: skip_ahead_to_interview_prep
   stop: library

@@ -1,8 +1,10 @@
 """Build the demo guide's screen requests and turn the browser's answers into plain sentences.
 
-Pure: no LiveKit. The guide moves the visitor's screen through three LiveKit RPC methods on the
+Pure: no LiveKit. The guide moves the visitor's screen through five LiveKit RPC methods on the
 visitor's participant (docs/architecture/demo-guide.md, "UI tools"): `guide.navigate`,
-`guide.highlight` and `guide.describe_screen`. This module holds the contract's page and anchor
+`guide.highlight`, `guide.describe_screen`, and, to run the demo's real AI work itself,
+`guide.press` (one of a few allowlisted buttons) and `guide.answer` (types an answer as Maya into
+the practice interview and submits it). This module holds the contract's page, anchor and button
 allowlists (the browser checks them too), builds the exact JSON payloads, and reads each answer
 into short plain sentences for the model, so the model never sees JSON. The browser's own words
 (a refusal such as "no saved job has that title", a screen description that may contain saved job
@@ -14,13 +16,23 @@ import json
 NAVIGATE = "guide.navigate"
 HIGHLIGHT = "guide.highlight"
 DESCRIBE_SCREEN = "guide.describe_screen"
+PRESS = "guide.press"
+ANSWER = "guide.answer"
 
 PAGES = ("home", "library", "jobs", "job", "job_resume", "job_resume_write", "job_interview", "practice", "chat")
 JOB_PAGES = frozenset({"job", "job_resume", "job_resume_write", "job_interview"})  # these need the saved job's title
 ANCHORS = ("nav-library", "nav-jobs", "nav-practice", "nav-chat", "library-summary", "library-experience",
            "library-skills", "library-career-context", "jobs-list", "job-posting", "job-resume-tab",
-           "job-interview-tab", "practice-questions", "resume-start-writing", "resume-draft", "interview-start",
-           "interview-enter-room", "interview-answer")
+           "job-interview-tab", "practice-questions", "resume-start-writing", "resume-draft", "resume-save",
+           "interview-setup-conversation", "interview-setup-type", "interview-setup-difficulty",
+           "interview-setup-interviewer", "interview-setup-length", "interview-length-short", "interview-start",
+           "interview-answer-settings", "interview-mic-tap", "interview-enter-room", "interview-answer")
+# The buttons the guide may press: start and save the resume draft, pick the short round, the
+# tap-to-record microphone (so no microphone opens while the guide types Maya's answers), the interview
+# setup's next button (Continue to settings, then Start interview), enter the interview room.
+PRESS_ANCHORS = ("resume-start-writing", "resume-save", "interview-length-short", "interview-mic-tap",
+                 "interview-start", "interview-enter-room")
+MAX_ANSWER = 1_500  # characters of an answer the guide types as Maya (the browser refuses longer)
 
 PAGE_NAMES = {
     "home": "the home page", "library": "the career library", "jobs": "the saved jobs list",
@@ -29,7 +41,7 @@ PAGE_NAMES = {
     "job_interview": "the job's interview page", "practice": "the practice page", "chat": "the career chat",
 }
 MAX_JOB_TITLE = 200
-MAX_DESCRIPTION = 400  # characters of the browser's screen description passed to the model
+MAX_DESCRIPTION = 900  # characters of the browser's screen description (it may hold an interview question)
 MAX_ERROR = 300  # characters of the browser's refusal passed to the model
 _BRACKETS = frozenset("{}[]<>")
 
@@ -59,6 +71,24 @@ def highlight_payload(anchor: str) -> dict:
         raise ScreenRequestRefused(f"There is nothing called {anchor} to highlight. The parts you can highlight "
                                    "are " + ", ".join(ANCHORS) + ".")
     return {"anchor": anchor}
+
+
+def press_payload(anchor: str) -> dict:
+    """`guide.press`'s payload."""
+    if anchor not in PRESS_ANCHORS:
+        raise ScreenRequestRefused(f"You can't press {anchor}. The buttons you can press are "
+                                   + ", ".join(PRESS_ANCHORS) + ".")
+    return {"anchor": anchor}
+
+
+def answer_payload(text: str) -> dict:
+    """`guide.answer`'s payload: the answer with its whitespace tidied."""
+    answer = " ".join(text.split())
+    if not answer:
+        raise ScreenRequestRefused("The answer is empty; write Maya's answer to the question.")
+    if len(answer) > MAX_ANSWER:
+        raise ScreenRequestRefused("That answer is too long; keep it to a few sentences.")
+    return {"text": answer}
 
 
 def encode(payload: dict) -> str:
@@ -109,6 +139,22 @@ def highlight_result(answer: dict | None, anchor: str) -> str:
     if answer.get("ok") is True:
         return f"The {words} part is not on the current page. Open the right page first, or carry on without it."
     return _refused(f"highlight the {words} part", answer)
+
+
+def press_result(answer: dict | None, anchor: str) -> str:
+    if answer is None:
+        return NO_ANSWER
+    if answer.get("ok") is True:
+        return f"The {anchor.replace('-', ' ')} button was pressed on the visitor's screen."
+    return _refused(f"press the {anchor.replace('-', ' ')} button", answer)
+
+
+def answer_result(answer: dict | None) -> str:
+    if answer is None:
+        return NO_ANSWER
+    if answer.get("ok") is True:
+        return "Maya's answer was typed and submitted; the interviewer is reading it."
+    return _refused("type the answer", answer)
 
 
 def describe_result(answer: dict | None) -> str:

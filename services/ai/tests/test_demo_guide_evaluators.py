@@ -97,15 +97,17 @@ def test_browser_shows_only_the_current_pages_parts():
 
 
 def test_case_runner_drives_the_production_guide(monkeypatch):
-    """A scripted model stands in for the realtime model: the opening, then the scored visitor line."""
+    """A scripted model stands in for the realtime model for the scored visitor line (the opening calls no tools,
+    so the stand-in answers it on its own)."""
     model = ScriptedGuideLLM()
-    model.plan.extend([Say("Welcome to Careerdrafter."), Call("highlight", {"anchor": "resume-start-writing"}),
-                       Call("go_to", {"page": "jobs"}), Say("Press Start writing when you're ready.")])
+    model.plan.extend([Call("highlight", {"anchor": "job-resume-tab"}),
+                       Call("go_to", {"page": "library"}), Say("Here's the career library again.")])
     monkeypatch.setattr("livekit.plugins.openai.realtime.RealtimeModel", lambda **_options: model)
     monkeypatch.setattr(runner_module, "QUIET_SECONDS", 0.2)
-    case = next(case for case in load_demo_guide_dataset().cases if case.name == "yes_write_it_points_at_the_button")
+    case = next(case for case in load_demo_guide_dataset().cases
+                if case.name == "going_back_opens_page_without_moving_the_stop")
     result = asyncio.run(run_case(case.inputs))
     assert [call.name for call in result.calls] == ["highlight", "go_to"]
     assert all(call.succeeded for call in result.calls)
-    assert "Press Start writing" in result.said and result.stop_after == "job_resume"
+    assert "career library" in result.said and result.stop_after == case.inputs.stop
     assert all(_scores(case.metadata, result.calls).values())

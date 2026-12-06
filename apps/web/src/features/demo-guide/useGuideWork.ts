@@ -19,15 +19,16 @@ export function useGuideWorkReport() {
 export function useGuideWorkStatus<W extends GuideWork>(
   work: W,
   status: GuideWorkStatus<W> | null,
-  screen?: { status: GuideWorkStatus<W>; question?: number; questions?: number } | null,
+  screen?: { status: GuideWorkStatus<W>; question?: number; questions?: number; questionText?: string } | null,
 ) {
   const hub = use(GuideWorkContext)
   useEffect(() => { if (status) hub.report(work, status) }, [hub, work, status])
   const shown = screen === undefined ? status : screen?.status ?? null
   const question = screen?.question
   const questions = screen?.questions
+  const questionText = screen?.questionText
   useEffect(() => {
     if (!shown) return
-    return hub.show({ work, status: shown, question, questions })
-  }, [hub, work, shown, question, questions])
+    return hub.show({ work, status: shown, question, questions, questionText })
+  }, [hub, work, shown, question, questions, questionText])
 }

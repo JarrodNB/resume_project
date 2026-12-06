@@ -2,7 +2,8 @@
  * Submission is explicit, or in hands-free mode follows a short "Sending in 3…" countdown that the
  * candidate can stop (Keep editing) or skip (Send now); both use the same submit as the button.
  * A rejected or ambiguous save keeps the draft available; the caller owns durable recovery.
- * The answer box carries the voice guide's `interview-answer` anchor.
+ * The answer box carries the voice guide's `interview-answer` anchor and Submit answer its
+ * `interview-submit` anchor (the demo guide types an answer and submits it there).
  */
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/button'
@@ -62,7 +63,7 @@ export function AnswerEditor({ recordingControls, text, onTextChange, disabled, 
     {text.length > 4_000 && <p id="interview-answer-limit" role="alert" className="text-sm text-destructive">Shorten your answer to 4,000 characters before submitting.</p>}
     <div role="group" aria-label="Answer controls" className="flex flex-wrap items-center gap-3 [&_button]:min-h-11">
       {recordingControls}
-      <Button disabled={disabled || capturing || submitting || !text.trim() || text.length > 4_000} aria-busy={submitting} onClick={() => void submit()}>{submitting ? 'Submitting answer…' : 'Submit answer'}</Button>
+      <Button data-tour="interview-submit" disabled={disabled || capturing || submitting || !text.trim() || text.length > 4_000} aria-busy={submitting} onClick={() => void submit()}>{submitting ? 'Submitting answer…' : 'Submit answer'}</Button>
       <Button variant="outline" disabled={disabled || submitting || !text} onClick={() => onTextChange('')}>Clear answer</Button>
     </div>
   </div>

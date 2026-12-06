@@ -81,9 +81,11 @@ describe('InterviewPage', () => {
     state.answerText.mockResolvedValue(true)
     const { unmount } = renderInterview(undefined, [], undefined, undefined, guide)
     expect(heard).toEqual(['interview active'])
-    expect(guide.onScreen()).toEqual([{ work: 'interview', status: 'active', question: 1, questions: 1 }])
+    // The question itself is in the screen description, so the demo guide can answer it as Maya.
+    expect(guide.onScreen()).toEqual([{ work: 'interview', status: 'active', question: 1, questions: 1, questionText: expect.stringMatching(/\S/) }])
     const answerBox = screen.getByRole('textbox', { name: 'Your answer' })
     expect(answerBox).toHaveAttribute('data-tour', 'interview-answer')
+    expect(screen.getByRole('button', { name: 'Submit answer' })).toHaveAttribute('data-tour', 'interview-submit')
     fireEvent.change(answerBox, { target: { value: 'My typed answer.' } })
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit answer' })) })
     expect(heard).toEqual(['interview active', 'interview answered'])

@@ -1,7 +1,9 @@
 /** Finds and outlines the page parts the voice guide points at.
  *
- * A part is any element marked `data-tour="<anchor>"`. Highlighting scrolls it into view and adds
- * the `tour-highlight` class (an ink ring, see index.css) for a few seconds. Only one part is
+ * A part is any element marked `data-tour="<anchor>"`. Highlighting adds the `tour-highlight` class
+ * (an ink ring, see index.css) for a few seconds and scrolls only when the part isn't fully on
+ * screen: a short part to the middle, a tall one (most of the screen) to its top, so the page
+ * around it stays in sight instead of jumping to a part's far end. Only one part is
  * outlined at a time; `clearTourHighlight` removes it early, which the guide does on navigation.
  */
 import { TOUR_ANCHORS, type TourAnchor } from './tourTargets'
@@ -9,6 +11,8 @@ import { TOUR_ANCHORS, type TourAnchor } from './tourTargets'
 /** How long an outline stays on. */
 export const TOUR_HIGHLIGHT_MS = 5_000
 const HIGHLIGHT_CLASS = 'tour-highlight'
+/** A part taller than this share of the window scrolls to its top rather than its middle. */
+const TALL_SHARE = 0.6
 
 let current: { element: HTMLElement; timer: ReturnType<typeof setTimeout> } | null = null
 
@@ -28,9 +32,10 @@ export function highlightTourAnchor(anchor: TourAnchor): boolean {
   clearTourHighlight()
   const element = findTourAnchor(anchor)
   if (!element) return false
-  if (typeof element.scrollIntoView === 'function') {
+  if (typeof element.scrollIntoView === 'function' && !fullyOnScreen(element)) {
     const reduceMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    element.scrollIntoView({ block: 'center', inline: 'center', behavior: reduceMotion ? 'auto' : 'smooth' })
+    const tall = element.getBoundingClientRect().height > window.innerHeight * TALL_SHARE
+    element.scrollIntoView({ block: tall ? 'start' : 'center', inline: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' })
   }
   element.classList.add(HIGHLIGHT_CLASS)
   current = { element, timer: setTimeout(clearTourHighlight, TOUR_HIGHLIGHT_MS) }
@@ -43,6 +48,11 @@ export function clearTourHighlight() {
   clearTimeout(current.timer)
   current.element.classList.remove(HIGHLIGHT_CLASS)
   current = null
+}
+
+function fullyOnScreen(element: HTMLElement) {
+  const box = element.getBoundingClientRect()
+  return box.height > 0 && box.top >= 0 && box.bottom <= window.innerHeight
 }
 
 /** In the document and not hidden. Uses the browser's own visibility check where it exists. */

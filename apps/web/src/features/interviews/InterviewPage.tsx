@@ -138,7 +138,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const newSpeech = useNewInterviewSpeech(interview)
   const { speech: streamedSpeech, speechStarted: streamedSpeechStarted } = useStreamedInterviewSpeech(interview, newSpeech.consume)
   useFocusMode(interview?.status === 'active' && !state.loadError)
-  const guideWork = interviewGuideWork(interview, Boolean(state.loadError))
+  const guideWork = interviewGuideWork(interview, Boolean(state.loadError), speechPlaying)
   useGuideWorkStatus('interview', guideWork.status, guideWork.screen)
   const reportGuideWork = useGuideWorkReport()
   const wasActive = useRef(false)
@@ -348,9 +348,11 @@ type InterviewGuideStatus = GuideWorkStatus<'interview'>
 /** The interview's state in the guide's words: what to report (null reports nothing) and what the
  * page shows for the screen description. While the interviewer works on a submitted answer there is
  * nothing new to report, but the screen says the answer is in. */
-function interviewGuideWork(interview: InterviewSnapshotFragment | null | undefined, loadError: boolean): {
+/** What the voice guide is told about this interview. A question counts as on screen (`active`)
+ * only once the interviewer has finished reading it out, so the demo guide doesn't talk over it. */
+function interviewGuideWork(interview: InterviewSnapshotFragment | null | undefined, loadError: boolean, speechPlaying: boolean): {
   status: InterviewGuideStatus | null
-  screen: { status: InterviewGuideStatus; question?: number; questions?: number } | null
+  screen: { status: InterviewGuideStatus; question?: number; questions?: number; questionText?: string } | null
 } {
   const plain = (status: InterviewGuideStatus) => ({ status, screen: { status } })
   if (!interview || loadError || interview.executionMode !== 'real') return { status: null, screen: null }
@@ -366,7 +368,8 @@ function interviewGuideWork(interview: InterviewSnapshotFragment | null | undefi
   const { question, reply } = currentInterviewPrompt(interview)
   if (!question || !reply?.content.trim()) return { status: null, screen: null }
   const number = interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1
-  return { status: 'active', screen: { status: 'active', question: number, questions: interview.questions.length } }
+  const screen = { status: 'active' as const, question: number, questions: interview.questions.length, questionText: reply.content }
+  return { status: speechPlaying ? null : 'active', screen }
 }
 
 export function ProviderNotice() {

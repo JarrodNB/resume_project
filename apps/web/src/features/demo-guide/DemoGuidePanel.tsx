@@ -1,15 +1,21 @@
 /** The voice guide's controls, shown only to demo accounts. Before the tour it is a quiet strip
- * under the demo banner with a "Start the guided tour" button. During the tour it becomes a slim
- * black bar fixed to the bottom of the screen (so it stays put while the guide moves between pages)
- * with what the guide is saying, a Next button (moves the tour to its next stop; the way on for a
+ * under the demo banner with a "Start the guided tour" button. During the tour it becomes a black
+ * bar with a blue top rule, fixed to the bottom of the screen (so it stays put while the guide moves
+ * between pages), with a signal light for what the guide is doing (speaking, thinking, listening),
+ * what it is saying, a Next button (moves the tour to its next stop; the way on for a
  * visitor without a microphone), a mute button and an End button. See useDemoGuideRoom for the room.
+ * Right after a demo link opens, the tour starts on its own (guideAutoStart.ts). Until the visitor
+ * clicks or types on the page the browser plays no sound, so a dialog asks for that click: "Start the
+ * tour", or "Explore on my own", which ends the tour.
  * Focus follows the swap: Start moves it to End, and the tour ending moves it back to Start, but
  * only when it would otherwise be lost (the focused button was removed), never away from the page. */
 import { useEffect, useRef, type RefObject } from 'react'
 import { ChevronRight, Mic, MicOff, Volume2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useAuth } from '@/features/auth/useAuth'
 import { isDemoUser } from '@/features/demo/demoAccount'
+import { clearGuideAutoStart, guideAutoStartRequested } from './guideAutoStart'
 import { useDemoGuideRoom, type DemoGuideRoom } from './useDemoGuideRoom'
 
 export function DemoGuidePanel() {
@@ -24,6 +30,16 @@ function DemoGuideControls() {
   const startRef = useRef<HTMLButtonElement>(null)
   const endRef = useRef<HTMLButtonElement>(null)
   const wasInTour = useRef(inTour)
+  const { start } = guide
+  useEffect(() => {
+    if (!guideAutoStartRequested()) return
+    // A tick later, so React's development double mount can't start a tour and cancel it at once.
+    const timer = setTimeout(() => {
+      clearGuideAutoStart()
+      void start()
+    }, 0)
+    return () => clearTimeout(timer)
+  }, [start])
   useEffect(() => {
     if (inTour === wasInTour.current) return
     wasInTour.current = inTour
@@ -49,8 +65,34 @@ function statusText(guide: DemoGuideRoom) {
   if (guide.ending) return 'Ending the tour…'
   if (guide.status === 'joining' || guide.status === 'connecting') return 'Connecting to your guide…'
   if (guide.status === 'reconnecting') return 'Reconnecting…'
+  if (guide.soundOff) return 'Click anywhere to hear your guide.'
   if (!guide.guideJoined) return 'Waiting for your guide…'
   return guide.guideLine ? null : 'Your guide is here.'
+}
+
+const ACTIVITY_WORDS = { speaking: 'Speaking', thinking: 'Thinking', listening: 'Listening' } as const
+
+/** Asks for the click browsers need before they play sound. Any click or key press turns the sound on
+ * (useDemoGuideRoom), which closes this; "Explore on my own" ends the tour instead. */
+function SoundPrompt({ guide }: { guide: DemoGuideRoom }) {
+  const open = guide.soundOff && (guide.status === 'connected' || guide.status === 'reconnecting') && !guide.ending
+  return <Dialog open={open}>
+    <DialogContent showCloseButton={false} className="demo-guide-prompt" onEscapeKeyDown={(event) => event.preventDefault()}
+      onPointerDownOutside={(event) => event.preventDefault()}>
+      <DialogHeader>
+        <p className="demo-guide-prompt-kicker"><span className="demo-guide-signal" aria-hidden /> Guided tour</p>
+        <DialogTitle className="demo-guide-prompt-title">Your voice guide is ready</DialogTitle>
+        <DialogDescription>
+          A short spoken tour of Careerdrafter. The guide moves the screen as it talks, shows real AI
+          work on sample data, and answers questions out loud. Turn your sound on.
+        </DialogDescription>
+      </DialogHeader>
+      <DialogFooter>
+        <Button type="button" variant="ghost" data-guide-decline onClick={() => void guide.end()}>Explore on my own</Button>
+        <Button type="button" size="lg" onClick={() => void guide.enableAudio()}><Volume2 aria-hidden /> Start the tour</Button>
+      </DialogFooter>
+    </DialogContent>
+  </Dialog>
 }
 
 function DemoGuideBar({ guide, endRef }: { guide: DemoGuideRoom; endRef: RefObject<HTMLButtonElement | null> }) {
@@ -58,20 +100,22 @@ function DemoGuideBar({ guide, endRef }: { guide: DemoGuideRoom; endRef: RefObje
   const connected = guide.status === 'connected' || guide.status === 'reconnecting'
   const muted = guide.microphone === 'muted'
   const noMicrophone = guide.microphone === 'unavailable'
-  return <section className="demo-guide-bar" aria-label="Guided tour">
+  const activity = guide.guideJoined && !guide.soundOff ? guide.guideActivity : null
+  return <section className="demo-guide-bar" aria-label="Guided tour" data-activity={activity ?? 'idle'}>
+    <SoundPrompt guide={guide} />
     <div className="demo-guide-bar-inner">
-      <span className="band-bullet" aria-hidden />
+      <span className="demo-guide-signal" aria-hidden />
       <div className="demo-guide-line">
-        <span className="demo-guide-label">Guide</span>
+        <span className="demo-guide-label">Guide{activity && <span className="demo-guide-activity"> · {ACTIVITY_WORDS[activity]}</span>}</span>
         {/* The guide is heard; only status changes are announced, not every word of the transcript. */}
         <p role="status">{status}</p>
         {!status && <p className="demo-guide-words">{guide.guideLine}</p>}
       </div>
       <div className="demo-guide-actions">
-        {guide.audioBlocked && connected && (
-          <Button type="button" variant="ghost" size="sm" onClick={() => void guide.enableAudio()}><Volume2 aria-hidden /> Play audio</Button>
+        {(guide.audioBlocked || guide.soundOff) && connected && (
+          <Button type="button" variant="ghost" size="sm" onClick={() => void guide.enableAudio()}><Volume2 aria-hidden /> {guide.soundOff ? 'Hear your guide' : 'Play audio'}</Button>
         )}
-        <Button type="button" variant="ghost" size="sm" disabled={!connected || !guide.guideJoined || guide.ending || guide.movingOn}
+        <Button type="button" variant="outline" size="sm" data-guide-next disabled={!connected || !guide.guideJoined || guide.ending || guide.movingOn}
           onClick={() => void guide.next()}>
           Next <ChevronRight aria-hidden />
         </Button>
@@ -80,9 +124,9 @@ function DemoGuideBar({ guide, endRef }: { guide: DemoGuideRoom; endRef: RefObje
           {muted || noMicrophone ? <MicOff aria-hidden /> : <Mic aria-hidden />}
           {noMicrophone ? 'Try microphone' : muted ? 'Unmute' : 'Mute'}
         </Button>
-        <Button ref={endRef} type="button" variant="outline" size="sm" disabled={guide.ending} onClick={() => void guide.end()}>End tour</Button>
+        <Button ref={endRef} type="button" variant="ghost" size="sm" disabled={guide.ending} onClick={() => void guide.end()}>End tour</Button>
       </div>
     </div>
-    {noMicrophone && <p className="demo-guide-note">Your microphone is off, so the guide can't hear you. Press Next to move the tour along.</p>}
+    {noMicrophone && <p className="demo-guide-note">Your microphone is off, so the guide can't hear you. The tour carries on by itself; press Next to skip ahead.</p>}
   </section>
 }

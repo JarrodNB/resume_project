@@ -3,11 +3,11 @@
 Runs the production guide (demo_guide/agent.py `run_demo_guide`: its runner, tools, RPC handlers,
 prompts and the realtime model from demo_guide/settings.py) in text mode, once per synthetic case in
 datasets/demo_guide_cases.yaml, with stand-ins for Rails and the visitor's browser. The stand-in
-browser keeps a current page and answers `guide.navigate`, `guide.highlight` and
-`guide.describe_screen` the way the web app does (same page names, anchors per page, saved job titles,
-AI work sentences). Each case lets the guide give its real opening, places the tour at a stop (the
-runner's own `next_stop`, as a skip would), optionally adds the guide's last line, then plays one
-scored moment: a visitor line, a Next press (`guide.next`) or a work update (`guide.work_update`).
+browser keeps a current page and answers `guide.navigate`, `guide.highlight`,
+`guide.describe_screen`, `guide.press` and `guide.answer` the way the web app does (same page names,
+anchors per page, saved job titles, AI work sentences, the interviewer's question). Each case lets
+the guide give its real opening, places the tour at a stop (as a skip would, without that stop's
+walkthrough), optionally adds the guide's last line, then plays one scored moment: a visitor line, a Next press (`guide.next`) or a work update (`guide.work_update`).
 `GuideToolChoice` checks the tool calls of that moment deterministically; `GuideAnswerJudge` checks the
 spoken reply against the fact sheet for cases with a `judge` note (evals/demo_guide_evaluators.py).
 
@@ -80,11 +80,16 @@ PAGE_WORDS = {"home": "Home", "library": "the career library", "jobs": "the save
               PRACTICE_INTERVIEW: "a practice interview"}  # the web app's TOUR_PAGE_NAMES (apps/web/src/features/demo-guide/tourTargets.ts)
 RESUME_WORDS = {"writing": "A resume draft is being written; it usually takes about a minute.",
                 "ready": "The resume draft is ready to review."}
-INTERVIEW_WORDS = {"preparing": "The interview questions are being prepared.", "ready": "The interview is ready to enter."}
+INTERVIEW_WORDS = {"preparing": "The interview questions are being prepared.", "ready": "The interview is ready to enter.",
+                   "active": 'The interview is on question 1 of 5. The interviewer asked: "Tell me about a time '
+                             'your analysis changed a decision your team was about to make."'}
+SETUP_ANCHORS = ("interview-setup-conversation", "interview-setup-type", "interview-setup-difficulty",
+                 "interview-setup-interviewer", "interview-setup-length", "interview-length-short", "interview-start")
 SCREEN_AFTER_WORK = {("tailor_resume", "started"): ("resume", "writing"),
                      ("tailor_resume", "completed"): ("resume", "ready"),
                      ("interview", "preparing"): ("interview", "preparing"),
-                     ("interview", "ready"): ("interview", "ready")}
+                     ("interview", "ready"): ("interview", "ready"),
+                     ("interview", "active"): ("interview", "active")}
 
 
 class EvalBrowser:
@@ -109,10 +114,14 @@ class EvalBrowser:
             anchors.append("resume-start-writing")
         if screen.page in ("job_resume", "job_resume_write") and screen.resume != "none":
             anchors.append("resume-draft")
+        if screen.page in ("job_resume", "job_resume_write") and screen.resume == "ready":
+            anchors.append("resume-save")
         if screen.page == "job_interview" and screen.interview == "none":
-            anchors.append("interview-start")
+            anchors += SETUP_ANCHORS  # the setup's first step (the answer settings step isn't modelled)
         if screen.page == PRACTICE_INTERVIEW and screen.interview == "ready":
             anchors.append("interview-enter-room")
+        if screen.page == PRACTICE_INTERVIEW and screen.interview == "active":
+            anchors.append("interview-answer")
         return anchors
 
     def describe(self) -> str:
@@ -148,6 +157,14 @@ class EvalBrowser:
             return json.dumps({"ok": True, "page": page})
         if method == "guide.highlight":
             return json.dumps({"ok": True, "visible": request["anchor"] in self.anchors_on_screen()})
+        if method == "guide.press":  # pressed when on screen; the work it starts is a later, scored moment
+            if request["anchor"] in self.anchors_on_screen():
+                return json.dumps({"ok": True, "pressed": True})
+            return json.dumps({"ok": False, "error": f"The {request['anchor']} button isn't on screen."})
+        if method == "guide.answer":
+            if self.screen.page == PRACTICE_INTERVIEW and self.screen.interview == "active":
+                return json.dumps({"ok": True, "submitted": True})
+            return json.dumps({"ok": False, "error": "There's no interview answer box to type in right now."})
         page = "other" if self.screen.page == PRACTICE_INTERVIEW else self.screen.page
         return json.dumps({"ok": True, "page": page, "description": self.describe(), "jobTitles": list(SAVED_JOBS)})
 
@@ -221,10 +238,12 @@ async def wait_until_quiet(session, runner, timeout: float = STEP_TIMEOUT_SECOND
 
 
 def code_move_call(method: str, payload: dict) -> ToolCall:
-    """A screen move code made (at a stop start), as the tool call it stands for."""
+    """A screen move code made (a stop start or a walkthrough step), as the tool call it stands for."""
     if method == "guide.navigate":
         arguments = {"page": payload["page"], "job_title": payload.get("jobTitle")}
         return ToolCall(name="go_to", arguments=arguments, output="opened by code", succeeded=True)
+    if method == "guide.press":
+        return ToolCall(name="press", arguments={"button": payload["anchor"]}, output="pressed by code", succeeded=True)
     return ToolCall(name="highlight", arguments={"anchor": payload["anchor"]}, output="highlighted by code",
                     succeeded=True)
 
@@ -256,12 +275,17 @@ async def run_case(case: GuideCase) -> GuideResult:
     ctx = EvalContext()
     browser = ctx.room.local_participant
     try:
+        # Each case plays one scored moment, so the tour never moves on by itself.
         await run_demo_guide(ctx, rails=EvalRails(), make_session=lambda: session, tick_seconds=3600,
-                             heartbeat_seconds=3600)
+                             heartbeat_seconds=3600, auto_advance_seconds=3600)
         runner = session.current_agent._runner
+        # The visitor has clicked on the page, so the browser plays sound and the opening can start.
+        await browser.rpc_methods["guide.sound_on"](SimpleNamespace(caller_identity=VISITOR, payload=""))
         await wait_until_quiet(session, runner)  # the real opening (welcome stop) is said first
         if case.stop != runner.tour.stop:
-            await runner.next_stop(case.stop)  # as the guide's own skip would; swaps in the stop's instructions
+            # As a skip would (swaps in the stop's instructions), without its walkthrough: the case's
+            # `guide_said` stands for where the walkthrough had got to.
+            await runner._move_on(case.stop, walk=False)
         browser.screen = SimpleNamespace(**case.screen.model_dump())
         if case.screen.job_title:
             runner._job_title = case.screen.job_title  # the saved job the tour has been showing
@@ -281,7 +305,7 @@ async def run_case(case: GuideCase) -> GuideResult:
             field_name, value = SCREEN_AFTER_WORK.get((step.work, step.status), (None, None))
             if field_name is not None:  # the page shows the change before the browser reports it
                 setattr(browser.screen, field_name, value)
-            if step.work == "interview" and step.status in ("preparing", "ready"):
+            if step.work == "interview" and step.status in ("preparing", "ready", "active"):
                 browser.screen.page, browser.screen.job_title = PRACTICE_INTERVIEW, None  # Start interview opened it
             payload = json.dumps({"work": step.work, "status": step.status})
             await browser.rpc_methods["guide.work_update"](SimpleNamespace(caller_identity=VISITOR, payload=payload))

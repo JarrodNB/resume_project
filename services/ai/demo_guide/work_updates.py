@@ -48,3 +48,6 @@ class WorkLog:
             return False
         self._last[work] = status
         return True
+
+    def last(self, work: str) -> str | None:
+        return self._last.get(work)

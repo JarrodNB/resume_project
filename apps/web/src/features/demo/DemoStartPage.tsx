@@ -4,7 +4,8 @@
  * automatically, but only once per code per page load: the session provider unmounts this page
  * whenever it reloads the session, so the guard lives outside React. Every later attempt is a click.
  * Someone signed in to a real account is asked first, because opening the demo signs them out.
- * A link that is unknown, switched off, expired or full shows one message; it never says which. */
+ * A link that is unknown, switched off, expired or full shows one message; it never says which.
+ * Once the demo account is ready it asks for the voice guide to start on its own (guideAutoStart.ts). */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { LoaderCircle } from 'lucide-react'
@@ -13,6 +14,7 @@ import { ErrorAlert } from '@/components/ErrorAlert'
 import { AuthPageShell } from '@/features/auth/AuthPageShell'
 import { AuthRequestError } from '@/features/auth/authApi'
 import { useAuth } from '@/features/auth/useAuth'
+import { requestGuideAutoStart } from '@/features/demo-guide/guideAutoStart'
 import { TOO_MANY_REQUESTS_MESSAGE } from '@/graphql/requestErrorMessage'
 import { isDemoUser } from './demoAccount'
 
@@ -53,6 +55,7 @@ export function DemoStartPage() {
     try {
       await startDemo(code)
       lastFailures.delete(code)
+      requestGuideAutoStart()
       navigate('/', { replace: true })
     } catch (error) {
       const next = describeFailure(error)

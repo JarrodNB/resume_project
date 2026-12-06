@@ -18,20 +18,28 @@ from pydantic_ai.models import Model
 from pydantic_ai.usage import UsageLimits
 from pydantic_evals.evaluators import EvaluationReason, Evaluator, EvaluatorContext
 
-from demo_guide.screen_tools import ANCHORS, PAGES, highlight_result, navigate_result
+from demo_guide.screen_tools import (
+    ANCHORS,
+    PAGES,
+    PRESS_ANCHORS,
+    answer_result,
+    highlight_result,
+    navigate_result,
+    press_result,
+)
 from demo_guide.tour_state import STOPS
 from demo_guide.work_updates import WORK_STATUSES
 from evals.interview_judge import RubricScore, single_attempt_model
 from llm.model_prices import MODEL_PRICES, estimate_cost_microdollars
 from model_inputs.blocks import source_block
 from prompts.demo_guide_instructions import (
-    VISITOR_PRESSED_NEXT,
     WORK_UPDATES,
+    WORK_WALKTHROUGHS,
     guide_instructions,
 )
 from prompts.demo_guide_judge_instructions import DEMO_GUIDE_JUDGE_INSTRUCTIONS, DEMO_GUIDE_RUBRICS
 
-GUIDE_TOOLS = ("go_to", "highlight", "describe_screen", "next_stop", "end_tour")
+GUIDE_TOOLS = ("go_to", "highlight", "describe_screen", "press", "answer_as_maya", "next_stop", "end_tour")
 
 
 # ----- Case inputs -----
@@ -48,7 +56,7 @@ class Screen(BaseModel):
     page: str = "home"
     job_title: str | None = None  # the saved job open on a job page
     resume: Literal["none", "writing", "ready"] = "none"  # the open job's tailored resume
-    interview: Literal["none", "preparing", "ready"] = "none"  # the open job's practice interview
+    interview: Literal["none", "preparing", "ready", "active"] = "none"  # the open job's practice interview
 
     @field_validator("page")
     @classmethod
@@ -74,7 +82,7 @@ class Step(BaseModel):
             raise ValueError("a step is exactly one of say, press_next or work")
         if self.work is not None and self.status not in WORK_STATUSES.get(self.work, ()):
             raise ValueError(f"unknown work update {self.work}/{self.status}")
-        if self.work is not None and (self.work, self.status) not in WORK_UPDATES:
+        if self.work is not None and (self.work, self.status) not in {**WORK_UPDATES, **WORK_WALKTHROUGHS}:
             raise ValueError("pick a work update the guide speaks about")
         return self
 
@@ -83,7 +91,11 @@ class Step(BaseModel):
         if self.say is not None:
             return "The visitor said: " + self.say
         if self.press_next:
-            return "The visitor pressed Next. Code told the guide: " + VISITOR_PRESSED_NEXT
+            return ("The visitor pressed Next. Code moved the tour to the next stop and walked through it, "
+                    "showing one part at a time and telling the guide what to say about each.")
+        if (self.work, self.status) in WORK_WALKTHROUGHS:
+            return ("The visitor's browser reported AI work finished. Code walked through it, telling the guide: "
+                    + " Then: ".join(line for _, _, line in WORK_WALKTHROUGHS[self.work, self.status]))
         return "The visitor's browser reported AI work. Code told the guide: " + WORK_UPDATES[self.work, self.status]
 
 
@@ -117,6 +129,7 @@ class CallSpec(BaseModel):
     anchor: str | None = None
     anchor_prefix: str | None = None
     anchor_in: list[str] | None = None
+    button: str | None = None  # press's button
     skip_to: str | None = None
 
     @model_validator(mode="after")
@@ -128,6 +141,8 @@ class CallSpec(BaseModel):
             raise ValueError("pages and anchors must be on the contract's lists")
         if self.anchor_prefix is not None and not any(anchor.startswith(self.anchor_prefix) for anchor in ANCHORS):
             raise ValueError(f"no anchor starts with {self.anchor_prefix}")
+        if self.button is not None and self.button not in PRESS_ANCHORS:
+            raise ValueError(f"{self.button} is not a button the guide can press")
         if self.skip_to is not None and self.skip_to not in STOPS:
             raise ValueError(f"unknown stop {self.skip_to}")
         return self
@@ -142,6 +157,7 @@ class CallSpec(BaseModel):
                 and (self.anchor is None or anchor == self.anchor)
                 and (self.anchor_prefix is None or str(anchor or "").startswith(self.anchor_prefix))
                 and (self.anchor_in is None or anchor in self.anchor_in)
+                and (self.button is None or args.get("button") == self.button)
                 and (self.skip_to is None or args.get("skip_to") == self.skip_to))
 
     def example_call(self) -> "ToolCall":
@@ -155,6 +171,8 @@ class CallSpec(BaseModel):
             (anchor for anchor in ANCHORS if self.anchor_prefix and anchor.startswith(self.anchor_prefix)), None)
         if anchor is not None:
             arguments["anchor"] = anchor
+        if self.button is not None:
+            arguments["button"] = self.button
         if self.skip_to is not None:
             arguments["skip_to"] = self.skip_to
         return ToolCall(name=self.tool, arguments=arguments, succeeded=True)
@@ -189,6 +207,11 @@ def call_succeeded(name: str, arguments: dict, output: str, error: bool) -> bool
     if name == "highlight":
         anchor = arguments.get("anchor")
         return anchor in ANCHORS and output == highlight_result({"ok": True, "visible": True}, anchor)
+    if name == "press":
+        button = arguments.get("button")
+        return button in PRESS_ANCHORS and output == press_result({"ok": True}, button)
+    if name == "answer_as_maya":
+        return output == answer_result({"ok": True})
     return True
 
 

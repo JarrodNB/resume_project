@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { AuthProvider } from '@/features/auth/AuthProvider'
 import { RequireAuth } from '@/features/auth/RequireAuth'
 import { useAuth } from '@/features/auth/useAuth'
+import { clearGuideAutoStart, guideAutoStartRequested } from '@/features/demo-guide/guideAutoStart'
 import { DemoStartPage } from './DemoStartPage'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
@@ -52,13 +53,14 @@ function stubFetch(demoReplies: (() => Response | Promise<Response>)[], session:
   return { fetch, demoCalls: () => fetch.mock.calls.filter(([url]) => String(url).endsWith('/auth/demo')) }
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => { vi.unstubAllGlobals(); clearGuideAutoStart() })
 
 it('creates one demo account, switches the session and goes home', async () => {
   const { demoCalls } = stubFetch([() => json(demoSession)])
   const router = renderDemoLink('acme-2026')
   expect(await screen.findByText('Home for Maya Okafor')).toBeVisible()
   expect(router.state.location.pathname).toBe('/')
+  expect(guideAutoStartRequested()).toBe(true)
   expect(demoCalls()).toHaveLength(1)
   expect(demoCalls()[0][1]).toEqual(expect.objectContaining({
     method: 'POST', credentials: 'include', body: JSON.stringify({ code: 'acme-2026' }),
@@ -77,6 +79,7 @@ it('explains an inactive link and points to sign-up', async () => {
   renderDemoLink('old-link')
   expect(await screen.findByRole('heading', { name: "This demo link isn't active" })).toBeVisible()
   expect(screen.queryByText('demo_link_unavailable')).not.toBeInTheDocument()
+  expect(guideAutoStartRequested()).toBe(false)
   await userEvent.click(screen.getByRole('link', { name: 'Create an account' }))
   expect(await screen.findByText('Sign up page')).toBeVisible()
 })

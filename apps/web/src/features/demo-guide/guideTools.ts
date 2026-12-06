@@ -1,8 +1,8 @@
 /** The voice guide's UI tools: what the browser does when the guide agent calls it over LiveKit RPC.
  *
- * There are exactly three methods (`guide.navigate`, `guide.highlight`, `guide.describe_screen`),
- * each taking a small JSON object and answering a small JSON object. Only the pages and anchors in
- * `tourTargets.ts` are allowed; anything else, malformed JSON or unknown fields answer
+ * There are exactly five methods (`guide.navigate`, `guide.highlight`, `guide.describe_screen`,
+ * `guide.press`, `guide.answer`), each taking a small JSON object and answering a small JSON
+ * object. Only the pages, anchors and pressable buttons in `tourTargets.ts` are allowed; anything else, malformed JSON or unknown fields answer
  * `{ "ok": false, "error": "..." }` instead of doing something. Job pages open the visitor's own
  * saved job whose title matches (ignoring case and extra spaces), found through the saved jobs query.
  *
@@ -12,16 +12,22 @@
  * guide just opened may still be loading. Every answer comes well inside the agent's 5 s RPC timeout.
  * The screen description also says, in fixed sentences, what AI work the page shows (a resume
  * being written or ready, an interview preparing or on question N of M), read from what the pages
- * report through `guideWork.ts`. Nothing here starts AI work or changes saved data; see
- * docs/architecture/demo-guide.md.
+ * report through `guideWork.ts`, and on an interview question, the question itself.
+ *
+ * The demo guide runs the real AI work itself, so the visitor only has to watch. `guide.press`
+ * outlines one allowlisted button (Start writing, Save resume, the Short round, the interview
+ * setup's next button, Enter interview room) and clicks it a moment later, through the app's own
+ * button and code path. `guide.answer` types the guide's answer as Maya into the interview answer
+ * box and presses Submit answer. Both refuse rather than act over the visitor: while a dialog is
+ * open, or when the answer box already holds text. See docs/architecture/demo-guide.md.
  */
 import type { ApolloClient } from '@apollo/client'
 import { JOB_QUERY, JOBS_QUERY } from '@/features/jobs/jobsOperations'
 import type { GuideWorkScreen } from './guideWork'
 import { clearTourHighlight, findTourAnchor, highlightTourAnchor, visibleTourAnchors } from './tourHighlight'
-import { isInterviewRoomPath, isJobTourPage, isTourAnchor, isTourPage, TOUR_PAGE_NAMES, tourPageForPath, tourPagePath } from './tourTargets'
+import { isInterviewRoomPath, isJobTourPage, isTourAnchor, isTourPage, isTourPressAnchor, TOUR_PAGE_NAMES, tourPageForPath, tourPagePath } from './tourTargets'
 
-export const GUIDE_RPC_METHODS = ['guide.navigate', 'guide.highlight', 'guide.describe_screen'] as const
+export const GUIDE_RPC_METHODS = ['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer'] as const
 export type GuideRpcMethod = (typeof GUIDE_RPC_METHODS)[number]
 
 export interface GuideToolContext {
@@ -42,13 +48,21 @@ export const NAVIGATE_WAIT_MS = 1_000
 /** How long a highlight waits for its part to appear on the page. */
 export const HIGHLIGHT_WAIT_MS = 1_500
 const POLL_MS = 50
+/** How long a pressed button stays outlined before it is clicked, so the visitor sees what happens. */
+export const PRESS_SHOW_MS = 700
+/** How long a press waits for its button to become enabled (a form still settling). */
+export const ENABLE_WAIT_MS = 1_500
+/** Longest answer the guide may type, in characters (the answer box takes 4,000). */
+export const MAX_GUIDE_ANSWER_LENGTH = 1_500
+/** Characters of the interviewer's question read back in the screen description. */
+const MAX_QUESTION_READ = 600
 export const UNSAVED_CHANGES_ERROR = 'The visitor has unsaved changes on this page.'
 export const DIALOG_OPEN_ERROR = 'The visitor has a dialog open. Wait until they close it.'
 export const TYPING_ERROR = 'The visitor is typing in a text field. Wait until they finish.'
 
 class ToolRefusal extends Error {}
 
-/** Builds the three handlers. Each takes the raw RPC payload and resolves to the JSON answer. */
+/** Builds the five handlers. Each takes the raw RPC payload and resolves to the JSON answer. */
 export function createGuideTools(context: GuideToolContext): Record<GuideRpcMethod, (payload: string) => Promise<string>> {
   return {
     'guide.navigate': (payload) => answer(() => navigateTo(context, readPayload(payload, ['page', 'jobTitle']))),
@@ -66,7 +80,57 @@ export function createGuideTools(context: GuideToolContext): Record<GuideRpcMeth
       const jobTitles = await savedJobTitles(context.client)
       return { page, description: describeScreen(context.client, path, page, jobId, context.workOnScreen?.() ?? []), jobTitles }
     }),
+    'guide.press': (payload) => answer(async () => {
+      const { anchor } = readPayload(payload, ['anchor'])
+      if (!isTourPressAnchor(anchor)) throw new ToolRefusal(`The guide can't press ${describeValue(anchor)}.`)
+      if (dialogOpen()) throw new ToolRefusal(DIALOG_OPEN_ERROR)
+      const button = await enabledControl(() => findTourAnchor(anchor))
+      if (!button) throw new ToolRefusal(`The ${anchor} button isn't on screen or can't be pressed right now.`)
+      highlightTourAnchor(anchor)
+      await new Promise((resolve) => setTimeout(resolve, PRESS_SHOW_MS))
+      if (!button.isConnected) throw new ToolRefusal(`The ${anchor} button went away before it was pressed.`)
+      button.click()
+      return { pressed: true }
+    }),
+    'guide.answer': (payload) => answer(async () => {
+      const { text } = readPayload(payload, ['text'])
+      if (typeof text !== 'string' || !text.trim()) throw new ToolRefusal('The answer needs some text.')
+      if (text.length > MAX_GUIDE_ANSWER_LENGTH) throw new ToolRefusal(`Keep the answer under ${MAX_GUIDE_ANSWER_LENGTH} characters.`)
+      if (dialogOpen()) throw new ToolRefusal(DIALOG_OPEN_ERROR)
+      const box = findTourAnchor('interview-answer')
+      if (!(box instanceof HTMLTextAreaElement) || box.disabled) throw new ToolRefusal("There's no interview answer box to type in right now.")
+      if (box.value.trim()) throw new ToolRefusal(TYPING_ERROR)
+      typeInto(box, text.trim())
+      highlightTourAnchor('interview-answer')
+      const submit = await enabledControl(() => document.querySelector<HTMLElement>('[data-tour="interview-submit"]'))
+      if (!submit) throw new ToolRefusal("The answer was typed, but Submit answer can't be pressed right now.")
+      await new Promise((resolve) => setTimeout(resolve, PRESS_SHOW_MS))
+      submit.click()
+      return { submitted: true }
+    }),
   }
+}
+
+/** The control once it is on screen and enabled (a disabled button, or a label around a disabled
+ * input, waits), or null when that doesn't happen in time. */
+async function enabledControl(find: () => HTMLElement | null): Promise<HTMLElement | null> {
+  const usable = () => {
+    const control = find()
+    if (!control) return false
+    const input = control instanceof HTMLLabelElement ? control.querySelector('input') : control
+    return !(input as HTMLButtonElement | HTMLInputElement | null)?.disabled
+  }
+  return await waitUntil(usable, HIGHLIGHT_WAIT_MS + ENABLE_WAIT_MS) ? find() : null
+}
+
+/** Sets a React-controlled text box's value the way typing would, so the app's own state updates. */
+function typeInto(box: HTMLTextAreaElement, text: string) {
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set?.call(box, text)
+  box.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function dialogOpen() {
+  return document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]') !== null
 }
 
 async function answer(run: () => Promise<Record<string, unknown>>) {
@@ -118,7 +182,7 @@ async function navigateTo(context: GuideToolContext, { page, jobTitle }: Record<
 /** Why moving the page now would get in the visitor's way, or null when it wouldn't. Some edit
  * dialogs have no unsaved changes warning, so an open dialog or a filled-in focused field means wait. */
 function visitorBusyReason(): string | null {
-  if (document.querySelector('[role="dialog"], [role="alertdialog"], dialog[open]')) return DIALOG_OPEN_ERROR
+  if (dialogOpen()) return DIALOG_OPEN_ERROR
   const active = document.activeElement
   const typed = active instanceof HTMLTextAreaElement
     || (active instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(active.type))
@@ -181,7 +245,8 @@ function describeScreen(client: ApolloClient, path: string, page: ReturnType<typ
   return [where, `${shown.join('; ')}.`, ...work.map(describeWork).filter(Boolean)].join(' ')
 }
 
-/** A fixed sentence for the AI work a page shows. Only numbers come from the page. */
+/** A fixed sentence for the AI work a page shows. Only numbers and the interviewer's question (the
+ * app's own generated text) come from the page. */
 function describeWork(screen: GuideWorkScreen): string {
   if (screen.work === 'tailor_resume') {
     switch (screen.status) {
@@ -196,7 +261,7 @@ function describeWork(screen: GuideWorkScreen): string {
     case 'preparing': return 'The interview questions are being prepared.'
     case 'ready': return 'The interview is ready to enter.'
     case 'active': return screen.question && screen.questions
-      ? `The interview is on question ${screen.question} of ${screen.questions}.`
+      ? `The interview is on question ${screen.question} of ${screen.questions}.${screen.questionText?.trim() ? ` The interviewer asked: "${screen.questionText.trim().slice(0, MAX_QUESTION_READ)}"` : ''}`
       : 'The interview is waiting for its next question.'
     case 'answered': return 'The visitor submitted an answer and the interviewer is replying.'
     case 'failed': return 'The interview hit a problem.'

@@ -29,10 +29,14 @@ from demo_guide.client import GuideHeartbeatReply
 from demo_guide.screen_tools import NO_ANSWER, NO_SCREEN, TIMED_OUT
 from prompts.demo_guide_instructions import (
     GOODBYES,
+    INTERVIEW_SHOWN,
     OPENING,
+    REPLY_LOST,
+    STEP_FAILED,
     STOP_SECTIONS,
-    VISITOR_PRESSED_NEXT,
+    STOP_WALKTHROUGHS,
     WORK_UPDATES,
+    WORK_WALKTHROUGHS,
     moment_instructions,
 )
 from tests.demo_guide_fakes import (
@@ -72,11 +76,25 @@ class Tour:
         self.session = TextSession(llm=self.llm, max_tool_steps=6)
         return self.session
 
-    async def start(self, *plan):
+    async def start(self, *plan, sound=True):
+        """Start the job; with `sound`, the visitor's browser then says it may play the guide's voice."""
         self.llm.plan.extend(plan)
+        # Moving on by itself has its own tests; walkthrough steps follow each other without pauses.
+        options = {"auto_advance_seconds": 3600, "walk_gap_seconds": 0.0, "visitor_settle_seconds": 0.0,
+                   **self.options}
         await run_demo_guide(self.ctx, rails=self.rails, make_session=self.make_session, clock=self.clock,
-                             tick_seconds=3600, heartbeat_seconds=3600, delivery_wait_seconds=2.0, **self.options)
+                             tick_seconds=3600, heartbeat_seconds=3600, delivery_wait_seconds=2.0, **options)
+        if sound and "guide.sound_on" in self.ctx.room.local_participant.rpc_methods:  # a refused start registers none
+            await self.sound_on()
         await self.idle()
+        # Tests read the screen calls made after the opening; the opening's own are kept here.
+        self.opening_rpc_calls = list(self.rpc_calls)
+        self.rpc_calls.clear()
+
+    async def sound_on(self, caller=VISITOR):
+        """The visitor clicked on the page: their browser calls the agent's `guide.sound_on`."""
+        handler = self.ctx.room.local_participant.rpc_methods["guide.sound_on"]
+        return json.loads(await handler(SimpleNamespace(caller_identity=caller, payload="")))
 
     @property
     def runner(self):
@@ -163,7 +181,9 @@ async def test_the_tour_claims_its_room_records_the_welcome_stop_and_opens(tour)
     assert tour.rails.calls[0] == ("claim", CONNECTION_ID, {"room_name": ROOM_NAME})
     assert tour.ctx.connected
     assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}]
-    assert any(OPENING in text for request in tour.llm.requests for text in request["texts"] if text)
+    [opening] = [request for request in tour.llm.requests if OPENING in request["texts"]]
+    assert opening["tool_choice"] == "none"  # one reply: a tool call would bring a second hello
+    assert tour.opening_rpc_calls == [(VISITOR, "guide.navigate", {"page": "home"})]  # code opens the home page
     assert tour.runner._hearing  # the visitor is heard once the opening has been said
     assert tour.runner.tour.stop == "welcome"
 
@@ -229,10 +249,14 @@ async def test_the_tool_schemas_offer_only_the_contract_lists():
     anchor = schemas["highlight"]["parameters"]["properties"]["anchor"]
     assert page["enum"] == ["home", "library", "jobs", "job", "job_resume", "job_resume_write", "job_interview",
                             "practice", "chat"]
-    assert len(anchor["enum"]) == 18 and "practice-questions" in anchor["enum"]
-    assert {"resume-start-writing", "resume-draft", "interview-start", "interview-enter-room",
-            "interview-answer"} <= set(anchor["enum"])
-    assert set(schemas) == {"go_to", "highlight", "describe_screen", "next_stop", "end_tour"}
+    assert len(anchor["enum"]) == 27 and "practice-questions" in anchor["enum"]
+    assert {"resume-start-writing", "resume-draft", "resume-save", "interview-setup-conversation",
+            "interview-start", "interview-enter-room", "interview-answer"} <= set(anchor["enum"])
+    # Code presses the app's buttons in its walkthroughs; the model only answers as Maya.
+    assert set(schemas) == {"go_to", "highlight", "describe_screen", "answer_as_maya", "next_stop", "end_tour"}
+    # Stop names only, so a page name such as job_interview can't be sent as a stop.
+    skip_to = schemas["next_stop"]["parameters"]["properties"]["skip_to"]
+    assert skip_to["anyOf"][0]["enum"] == ["library", "saved_job", "job_resume", "interview_prep", "wrap_up"]
 
 
 @with_tour
@@ -282,7 +306,7 @@ async def test_next_stop_moves_in_order_records_each_stop_and_swaps_the_instruct
     assert tour.tool_outputs("next_stop")[0][1] == (
         "The tour is now at the career library stop. The visitor's screen now shows the career library. "
         "The library summary part is now highlighted on the visitor's screen. "
-        "Carry on with it as your instructions describe.")
+        "Its walkthrough starts by itself right after you, so say a few words at most.")
 
 
 @with_tour
@@ -303,8 +327,8 @@ async def test_end_tour_at_wrap_up_says_goodbye_then_finishes_completed(tour):
     await tour.say("Skip to the end.", Call("next_stop", {"skip_to": "wrap_up"}), Say("Any questions?"))
     await tour.say("No, thanks.", Call("end_tour"))
     await tour.idle()
-    goodbye = [request for request in tour.llm.requests if request["tool_choice"] == "none"]
-    assert len(goodbye) == 1 and GOODBYES["completed"] in goodbye[0]["texts"]
+    goodbye = tour.told(GOODBYES["completed"])
+    assert len(goodbye) == 1 and goodbye[0]["tool_choice"] == "none"
     assert tour.rails.names("heartbeat", "finish")[-2:] == ["heartbeat", "finish"]
     assert tour.rails.bodies("finish") == [{"reason": "completed", "final_sequence": 1}]
     assert tour.ctx.shutdown_reason == "demo guide finished"
@@ -373,7 +397,7 @@ async def test_a_visitor_who_leaves_and_stays_away_ends_the_tour_without_a_goodb
     tour.runner.tick()
     await tour.idle()
     assert tour.rails.bodies("finish") == [{"reason": "visitor_left", "final_sequence": 2}]
-    assert not [request for request in tour.llm.requests if request["tool_choice"] == "none"]
+    assert not [request for request in tour.llm.requests if request["tool_choice"] == "none" and OPENING not in request["texts"]]
 
 
 @with_tour
@@ -546,7 +570,8 @@ async def test_next_moves_a_visitor_without_a_microphone_to_the_next_stop(tour):
     assert tour.runner.tour.stop == "library"
     assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}, {"stop": "library"}]
     assert "Current stop: the career library" in tour.session.current_agent.instructions
-    assert any(VISITOR_PRESSED_NEXT in text for request in tour.llm.requests for text in request["texts"] if text)
+    [first] = tour.told(STOP_WALKTHROUGHS["library"][0][2])  # the new stop's walkthrough runs
+    assert first["tool_choice"] == "none"
     assert tour.runner._hearing
 
 
@@ -586,14 +611,26 @@ async def test_the_new_page_and_anchors_reach_the_visitor(tour):
 @with_tour
 async def test_a_work_update_has_the_model_say_its_fixed_sentence_once(tour):
     await tour.start()
-    assert await tour.work_update("tailor_resume", "started") == {"ok": True}
-    [request] = tour.told(WORK_UPDATES["tailor_resume", "started"])
+    before = len(tour.llm.requests)
+    assert await tour.work_update("tailor_resume", "started") == {"ok": True}  # the press step already said so
+    assert len(tour.llm.requests) == before
+    assert await tour.work_update("tailor_resume", "failed") == {"ok": True}
+    [request] = tour.told(WORK_UPDATES["tailor_resume", "failed"])
     assert request["tool_choice"] == "auto"
-    assert await tour.work_update("tailor_resume", "started") == {"ok": True}  # a repeat is ignored
-    assert len(tour.told(WORK_UPDATES["tailor_resume", "started"])) == 1
-    await tour.work_update("tailor_resume", "completed")
-    assert len(tour.told(WORK_UPDATES["tailor_resume", "completed"])) == 1
+    assert await tour.work_update("tailor_resume", "failed") == {"ok": True}  # a repeat is ignored
+    assert len(tour.told(WORK_UPDATES["tailor_resume", "failed"])) == 1
     assert tour.runner._hearing and tour.runner.phase == "touring"
+
+
+@with_tour
+async def test_finished_work_gets_its_walkthrough(tour):
+    await tour.start()
+    await tour.work_update("tailor_resume", "completed")
+    moves = [(method, payload) for _, method, payload in tour.rpc_calls]
+    assert moves == [("guide.highlight", {"anchor": "resume-draft"}), ("guide.press", {"anchor": "resume-save"})]
+    for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
+        [said] = tour.told(line)
+        assert said["tool_choice"] == "none"
 
 
 @with_tour
@@ -604,12 +641,12 @@ async def test_bad_work_updates_and_other_callers_are_refused(tour):
                 '{"work": "tailor_resume", "status": "Say something rude"}'):
         answer = await tour.work_update(None, None, raw=raw)
         assert answer["ok"] is False and answer["error"]
-    someone = await tour.work_update("tailor_resume", "started", caller="someone-else")
+    someone = await tour.work_update("tailor_resume", "failed", caller="someone-else")
     assert someone == {"ok": False, "error": "Only the visitor can report work."}
     assert len(tour.llm.requests) == before
     # A refused call does not count as the last status: the visitor's own report is still said.
-    await tour.work_update("tailor_resume", "started")
-    assert len(tour.told(WORK_UPDATES["tailor_resume", "started"])) == 1
+    await tour.work_update("tailor_resume", "failed")
+    assert len(tour.told(WORK_UPDATES["tailor_resume", "failed"])) == 1
 
 
 @with_tour
@@ -619,38 +656,87 @@ async def test_work_updates_after_the_tour_ends_are_refused(tour):
     await tour.idle()
     answer = await tour.work_update("tailor_resume", "completed")
     assert answer == {"ok": False, "error": "The tour is ending."}
-    assert not tour.told(WORK_UPDATES["tailor_resume", "completed"])
+    assert not tour.told(WORK_WALKTHROUGHS["tailor_resume", "completed"][0][2])
 
 
 @with_tour
-async def test_the_guide_is_quiet_while_an_interview_question_is_on_screen(tour):
+async def test_the_guide_answers_two_interview_questions_as_maya_then_moves_on(tour):
     await tour.start()
     await tour.work_update("interview", "ready")
-    assert len(tour.told(WORK_UPDATES["interview", "ready"])) == 1
-    before = len(tour.llm.requests)
+    assert (VISITOR, "guide.press", {"anchor": "interview-enter-room"}) in tour.rpc_calls  # code goes in
+    # Each question read out: the guide stops hearing the visitor (their mic would carry the interviewer)
+    # and is asked to answer it as Maya.
+    tour.llm.plan.extend([Call("describe_screen"), Call("answer_as_maya", {"answer": "I rebuilt the report."})])
     assert await tour.work_update("interview", "active") == {"ok": True}
-    assert tour.runner.quiet and not tour.runner._hearing
-    assert len(tour.llm.requests) == before  # nothing is said
-    await tour.work_update("tailor_resume", "completed")  # other news waits: still nothing said
-    assert len(tour.llm.requests) == before
+    assert tour.runner.in_interview and not tour.runner._hearing
+    asked = tour.told(WORK_UPDATES["interview", "active"])
+    assert asked and asked[0]["tool_choice"] == "auto"
+    assert (VISITOR, "guide.answer", {"text": "I rebuilt the report."}) in tour.rpc_calls
 
-    await tour.work_update("interview", "answered")  # the interviewer's next question follows: still quiet
+    def answers_asked_for():  # model requests that carry code's ask (a tool step repeats it)
+        return len(tour.told(WORK_UPDATES["interview", "active"]))
+
+    first = answers_asked_for()
+    await tour.work_update("interview", "answered")
     await tour.work_update("interview", "active")
-    assert tour.runner.quiet and not tour.runner._hearing
-    assert len(tour.llm.requests) == before
+    assert answers_asked_for() > first
+    second = answers_asked_for()
+    await tour.work_update("interview", "answered")
+    # After two answers the next question moves the tour on instead.
+    await tour.work_update("interview", "active")
+    assert answers_asked_for() == second
+    assert tour.runner.tour.stop == "library"
+    assert not tour.runner.in_interview and tour.runner._hearing
+    assert any(INTERVIEW_SHOWN in text for request in tour.llm.requests for text in request["texts"] if text)
+    replies = len(tour.llm.requests)
+    await tour.work_update("interview", "left")  # the interview page closed because the tour moved on
+    assert len(tour.llm.requests) == replies
 
+
+@with_tour
+async def test_leaving_the_interview_on_their_own_carries_the_tour_on(tour):
+    await tour.start()
+    await tour.work_update("interview", "active")
     await tour.work_update("interview", "left")
-    assert not tour.runner.quiet and tour.runner._hearing
+    assert not tour.runner.in_interview and tour.runner._hearing
     [left] = tour.told(WORK_UPDATES["interview", "left"])
     assert left["tool_choice"] == "auto"
 
 
 @with_tour
-async def test_a_failed_interview_ends_the_quiet(tour):
+async def test_a_stops_walkthrough_shows_each_part_then_has_the_model_say_its_line(tour):
+    await tour.start()
+    await tour.say("Show me the resume part.", Call("next_stop", {"skip_to": "job_resume"}), Say("Sure."))
+    walk = [(method, payload) for _, method, payload in tour.rpc_calls if method in ("guide.highlight", "guide.press")]
+    assert walk[-2:] == [("guide.highlight", {"anchor": "resume-start-writing"}),
+                         ("guide.press", {"anchor": "resume-start-writing"})]
+    lines = [line for _, _, line in STOP_WALKTHROUGHS["job_resume"]]
+    told = [request for line in lines for request in tour.told(line)]
+    assert len(told) == len(lines) and all(request["tool_choice"] == "none" for request in told)
+
+
+@with_tour
+async def test_a_walkthrough_press_that_fails_ends_it_with_a_line(tour):
+    await tour.start()
+    tour.ctx.room.local_participant.answers.extend([
+        json.dumps({"ok": True, "page": "job_resume_write"}), json.dumps({"ok": True, "visible": True}),  # stop start
+        json.dumps({"ok": True, "visible": True}),  # the walkthrough's highlight
+        json.dumps({"ok": False, "error": "The resume-start-writing button isn't on screen."}),
+    ])
+    tour.runner._job_title = "Data Analyst"
+    await tour.say("Skip to the resume.", Call("next_stop", {"skip_to": "job_resume"}), Say("Sure."))
+    [failed] = [request for request in tour.llm.requests
+                if any(text and STEP_FAILED in text for text in request["texts"])]
+    assert failed["tool_choice"] == "none"
+    assert not tour.told(STOP_WALKTHROUGHS["job_resume"][1][2])  # the press's own line is not said
+
+
+@with_tour
+async def test_a_failed_interview_lets_the_guide_hear_the_visitor_again(tour):
     await tour.start()
     await tour.work_update("interview", "active")
     await tour.work_update("interview", "failed")
-    assert not tour.runner.quiet and tour.runner._hearing
+    assert not tour.runner.in_interview and tour.runner._hearing
     assert len(tour.told(WORK_UPDATES["interview", "failed"])) == 1
 
 
@@ -660,8 +746,8 @@ async def test_next_during_an_interview_resumes_the_tour(tour):
     await tour.work_update("interview", "active")
     assert await tour.press_next() == {"ok": True}
     assert tour.runner.tour.stop == "library"
-    assert not tour.runner.quiet and tour.runner._hearing
-    assert any(VISITOR_PRESSED_NEXT in text for request in tour.llm.requests for text in request["texts"] if text)
+    assert not tour.runner.in_interview and tour.runner._hearing
+    assert tour.told(STOP_WALKTHROUGHS["library"][0][2])
 
 
 @with_tour
@@ -669,7 +755,7 @@ async def test_a_time_limit_during_an_interview_still_says_goodbye_and_finishes(
     await tour.start()
     await tour.work_update("interview", "active")
     tour.clock.now = 30.0
-    tour.runner.tick()  # quiet time is still tour time
+    tour.runner.tick()  # interview time is still tour time
     assert tour.runner._counted == 30.0
     tour.rails.heartbeat_reply = GuideHeartbeatReply(action="wrap_up", reason="time_limit")
     tour.runner._reporter.deliver(tour.runner._heartbeat())
@@ -680,7 +766,7 @@ async def test_a_time_limit_during_an_interview_still_says_goodbye_and_finishes(
 
 
 @with_tour
-async def test_a_visitor_turn_while_quiet_gets_no_reply_of_its_own(tour):
+async def test_a_visitor_turn_in_the_interview_gets_no_reply_of_its_own(tour):
     await tour.start()
     await tour.work_update("interview", "active")
     message = llm.ChatMessage(role="user", content=["Hello?"])
@@ -689,29 +775,20 @@ async def test_a_visitor_turn_while_quiet_gets_no_reply_of_its_own(tour):
 
 
 @with_tour
-async def test_a_next_stop_in_the_reply_to_next_does_not_skip_another_stop(tour):
-    await tour.start()
-    tour.llm.plan.extend([Call("next_stop"), Say("Here is the library.")])
-    assert await tour.press_next() == {"ok": True}
-    assert tour.runner.tour.stop == "library"
-    assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}, {"stop": "library"}]
-    [(_, output, failed)] = tour.tool_outputs("next_stop")
-    assert not failed and output.startswith("The tour stays at the career library stop")
-
-
-@with_tour
 async def test_code_opens_each_stops_screen_for_the_saved_job_it_shows(tour):
     await tour.start()
     for _ in range(4):  # library, saved job, its resume, interview preparation
         assert await tour.press_next() == {"ok": True}
     moves = [(method, payload) for _, method, payload in tour.rpc_calls if method != "guide.describe_screen"]
-    assert moves == [
-        ("guide.navigate", {"page": "library"}), ("guide.highlight", {"anchor": "library-summary"}),
-        ("guide.navigate", {"page": "job", "jobTitle": "Data Analyst"}), ("guide.highlight", {"anchor": "job-posting"}),
-        ("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}),
-        ("guide.highlight", {"anchor": "resume-start-writing"}),
-        ("guide.navigate", {"page": "job_interview", "jobTitle": "Data Analyst"}),
-        ("guide.highlight", {"anchor": "interview-start"}),
+    # Each stop opens its page and highlights where it starts (its walkthrough's moves follow).
+    starts = [(move, moves[index + 1]) for index, move in enumerate(moves) if move[0] == "guide.navigate"]
+    assert starts == [
+        (("guide.navigate", {"page": "library"}), ("guide.highlight", {"anchor": "library-summary"})),
+        (("guide.navigate", {"page": "job", "jobTitle": "Data Analyst"}), ("guide.highlight", {"anchor": "job-posting"})),
+        (("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}),
+         ("guide.highlight", {"anchor": "resume-start-writing"})),
+        (("guide.navigate", {"page": "job_interview", "jobTitle": "Data Analyst"}),
+         ("guide.highlight", {"anchor": "interview-setup-conversation"})),  # the top of the setup, not its last button
     ]
     assert tour.runner.tour.stop == "interview_prep"
 
@@ -724,17 +801,21 @@ async def test_a_job_with_a_resume_shows_its_resume_tab_instead_of_the_write_pag
     tour.ctx.room.local_participant.answers.extend(
         [json.dumps({"ok": False, "error": "The page did not open."})])  # the write page redirects away
     await tour.press_next()
-    moves = [(method, payload) for _, method, payload in tour.rpc_calls[-3:]]
-    assert moves == [("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}),
-                     ("guide.navigate", {"page": "job_resume", "jobTitle": "Data Analyst"}),
-                     ("guide.highlight", {"anchor": "job-resume-tab"})]
+    moves = [(method, payload) for _, method, payload in tour.rpc_calls]
+    start = moves.index(("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}))
+    assert moves[start:start + 3] == [("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}),
+                                      ("guide.navigate", {"page": "job_resume", "jobTitle": "Data Analyst"}),
+                                      ("guide.highlight", {"anchor": "job-resume-tab"})]
+    # The job already has a resume, so its walkthrough shows that one instead of writing another.
+    assert tour.told(STOP_WALKTHROUGHS["job_resume_existing"][0][2])
+    assert ("guide.press", {"anchor": "resume-start-writing"}) not in moves
 
 
 @with_tour
 async def test_the_model_cannot_move_the_tour_in_its_reply_to_a_work_update(tour):
     await tour.start()
-    tour.llm.plan.extend([Call("next_stop"), Say("The draft is ready.")])
-    assert await tour.work_update("tailor_resume", "completed") == {"ok": True}
+    tour.llm.plan.extend([Call("next_stop"), Say("That didn't work.")])
+    assert await tour.work_update("tailor_resume", "failed") == {"ok": True}
     assert tour.runner.tour.stop == "welcome"
     assert tour.rails.bodies("tour_stop") == [{"stop": "welcome"}]
 
@@ -748,3 +829,164 @@ async def test_leaving_an_interview_with_next_gets_only_the_reply_to_next(tour):
     await tour.work_update("interview", "left")  # the interview page closed because the tour moved on
     assert len(tour.llm.requests) == replies
     assert not tour.told(WORK_UPDATES["interview", "left"])
+
+
+def lost_reply():
+    """A speech handle LiveKit gave up on: the realtime model answered too late."""
+    return SimpleNamespace(exception=lambda: llm.RealtimeError("generate_reply timed out."))
+
+
+def heard_reply():
+    return SimpleNamespace(exception=lambda: None)
+
+
+@with_tour
+async def test_every_reply_is_watched_for_a_lost_answer(tour):
+    await tour.start()
+    watched = []
+    handle = SimpleNamespace(add_done_callback=watched.append)
+    tour.session.emit("speech_created", SimpleNamespace(speech_handle=handle))
+    assert watched == [tour.runner._reply_done]
+
+
+@with_tour
+async def test_a_lost_reply_is_asked_for_again_with_the_current_stop(tour):
+    await tour.start()
+    await tour.say("Take me to interview practice.", Call("next_stop", {"skip_to": "interview_prep"}))
+    tour.runner._reply_done(lost_reply())
+    await tour.idle()
+    [request] = tour.told(f"{REPLY_LOST} The tour is at the interview preparation stop.")
+    assert request["tool_choice"] == "auto"
+    assert tour.runner.phase == "touring"
+
+
+@with_tour
+async def test_too_many_lost_replies_in_a_row_end_the_tour_as_failed(tour):
+    await tour.start()
+    for _ in range(guide_agent.LOST_REPLY_RETRIES):
+        tour.runner._reply_done(lost_reply())
+    tour.runner._reply_done(heard_reply())  # a reply that got through starts the count again
+    for _ in range(guide_agent.LOST_REPLY_RETRIES):
+        tour.runner._reply_done(lost_reply())
+    assert tour.runner.phase == "touring"
+    tour.runner._reply_done(lost_reply())
+    await tour.idle()
+    assert tour.rails.bodies("finish")[-1]["reason"] == "failed"
+
+
+@with_tour
+async def test_the_opening_waits_until_the_visitor_can_hear_it(tour):
+    await tour.start(sound=False)
+    assert not tour.told(OPENING) and not tour.runner._hearing
+    assert await tour.sound_on("someone-else") == {"ok": False, "error": "Only the visitor can turn sound on."}
+    await tour.idle()
+    assert not tour.told(OPENING)
+    assert await tour.sound_on() == {"ok": True}
+    await tour.idle()
+    assert len(tour.told(OPENING)) == 1 and tour.runner._hearing
+
+
+@with_tour
+async def test_next_before_sound_skips_the_opening_and_answers_the_press(tour):
+    await tour.start(sound=False)
+    assert await tour.press_next() == {"ok": True}
+    await tour.idle()
+    assert tour.runner.tour.stop == "library"
+    assert not tour.told(OPENING)
+    assert tour.told(STOP_WALKTHROUGHS["library"][0][2])
+    assert tour.runner._hearing
+
+
+@with_tour
+async def test_a_visitor_who_never_clicks_ends_the_tour_without_a_word(tour):
+    guide_agent.SOUND_WAIT_SECONDS, saved = 0.05, guide_agent.SOUND_WAIT_SECONDS
+    try:
+        await tour.start(sound=False)
+        await tour.idle()
+    finally:
+        guide_agent.SOUND_WAIT_SECONDS = saved
+    assert not tour.llm.requests
+    assert tour.rails.bodies("finish")[-1]["reason"] == "visitor_left"
+
+
+# ----- Moving on by itself -----
+
+def agent_state(state):
+    return SimpleNamespace(new_state=state)
+
+
+@in_loop
+async def test_a_quiet_visitor_is_moved_on_once_the_stops_walkthrough_is_done():
+    tour = Tour()
+    try:
+        await tour.start()
+        tour.runner._auto_advance_seconds = 0.05  # from here on (the tour keeps going while nobody talks)
+        tour.runner.on_agent_state_changed(agent_state("listening"))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while len(tour.rails.bodies("tour_stop")) < 3 and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        # Welcome, then the library once nobody talked, then the saved job once its walkthrough was done.
+        assert tour.rails.bodies("tour_stop")[:3] == [{"stop": "welcome"}, {"stop": "library"}, {"stop": "saved_job"}]
+        for _, _, line in STOP_WALKTHROUGHS["library"]:
+            assert tour.told(line)  # every part of the library was shown and said before moving on
+    finally:
+        await tour.close()
+
+
+@in_loop
+async def test_a_walkthrough_waits_for_the_visitor_to_finish_talking():
+    tour = Tour(visitor_settle_seconds=0.2)
+    try:
+        await tour.start()
+        tour.runner.on_user_state_changed(agent_state("speaking"))  # the visitor is asking something
+        assert await tour.press_next() == {"ok": True}
+        await asyncio.sleep(0.1)
+        assert not tour.told(STOP_WALKTHROUGHS["library"][0][2])
+        tour.runner.on_user_state_changed(agent_state("listening"))
+        await asyncio.sleep(0.1)
+        assert not tour.told(STOP_WALKTHROUGHS["library"][0][2])  # their turn may still be ending
+        await asyncio.sleep(0.3)
+        await tour.idle()
+        assert tour.told(STOP_WALKTHROUGHS["library"][0][2])
+    finally:
+        await tour.close()
+
+
+@in_loop
+async def test_the_tour_waits_while_the_visitor_talks_or_ai_work_runs():
+    tour = Tour()
+    try:
+        await tour.start()
+        tour.runner._auto_advance_seconds = 0.05
+        tour.runner.on_agent_state_changed(agent_state("listening"))
+        tour.runner.on_user_state_changed(agent_state("speaking"))  # the visitor started talking
+        await asyncio.sleep(0.1)
+        assert tour.runner.tour.stop == "welcome"
+        await tour.work_update("tailor_resume", "started")
+        tour.runner.on_user_state_changed(agent_state("listening"))
+        tour.runner.on_agent_state_changed(agent_state("listening"))
+        await asyncio.sleep(0.1)
+        await tour.idle()
+        assert tour.runner.tour.stop == "welcome"  # the resume is still being written
+    finally:
+        await tour.close()
+
+
+@in_loop
+async def test_the_last_stop_ends_the_tour_when_the_visitor_stays_quiet():
+    tour = Tour()
+    try:
+        await tour.start()
+        await tour.say("Skip to the end.", Call("next_stop", {"skip_to": "wrap_up"}))
+        tour.runner._auto_advance_seconds = 0.02
+        tour.runner.on_agent_state_changed(agent_state("listening"))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 5
+        while not tour.rails.bodies("finish") and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        await tour.idle()
+        assert tour.rails.bodies("finish")[-1]["reason"] == "completed"
+        assert tour.told(GOODBYES["completed"])
+    finally:
+        await tour.close()

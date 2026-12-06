@@ -22,12 +22,14 @@ export type GuideWork = keyof typeof GUIDE_WORK_STATUSES
 export type GuideWorkStatus<W extends GuideWork = GuideWork> = (typeof GUIDE_WORK_STATUSES)[W][number]
 
 /** What the page shows about one piece of work right now. `question` and `questions` say where an
- * active interview is ("question 2 of 5"). */
+ * active interview is ("question 2 of 5"); `questionText` is the interviewer's question on screen
+ * (Careerdrafter's own generated text), so the demo guide can answer it as Maya. */
 export interface GuideWorkScreen<W extends GuideWork = GuideWork> {
   work: W
   status: GuideWorkStatus<W>
   question?: number
   questions?: number
+  questionText?: string
 }
 
 /** Sends one update to the guide. Returns false when it couldn't be sent (no guide in the room). */

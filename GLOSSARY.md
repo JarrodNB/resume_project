@@ -87,6 +87,10 @@ An answer included in an interview session's saved dialogue and answer allowance
 rejected attempts do not count as accepted answers. Acceptance means the response was saved,
 not that it was correct or good; responses to follow-ups and brief detours count too.
 
+**Answer retry**:
+Another attempt at the exact prompt just answered. A successful retry replaces the previous
+answer and its coaching instead of adding another accepted answer to the interview.
+
 **Interview turn**:
 One submitted answer and its resulting interviewer response within an interview session.
 

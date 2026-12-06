@@ -1,5 +1,6 @@
 # Reserves a durable answer slot before execution. Repeated browser requests resolve by
 # their original inputs even after the interview advances; no media authority is issued.
+# A scoped retry refers to the current saved answer without changing it before acceptance.
 require "digest"
 
 module Interviews

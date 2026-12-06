@@ -11,7 +11,13 @@ no environment files and no host ports. Provider SDK transports return determini
 responses; the application follows its real execution and accounting path. This is engineering
 evidence, not live transcription, interview relevance, speech quality or microphone QA.
 The script prepares its own synthetic career library/focus, verifies complete preparation with
-no speech, explicitly begins once, and forces three saved responses on each of nine questions.
+no speech, explicitly begins once, and forces the configured response allowance on each prepared question.
+Each synthetic answer includes text coaching. The driver applies the normal Continue action
+before expecting dependent speech or submitting another answer. Lost-acceptance recovery also
+continues the saved review before selecting speech and recording the speech-retry history baseline.
+The dedicated full-check overlay selects provider speech consistently for its Rails processes,
+so its audio and speech-recovery assertions do not depend on default browser playback.
+Shared real-QA/paid overlays and the normal human-QA playback choice are unchanged.
 It also tests killed preparation/turn processes, exact acceptance replays, lost receipts,
 speech-only recovery, abandoned preparation fencing, and playback after S3 recreation.
 
@@ -24,8 +30,12 @@ creates an allowance in the retained paid QA project. Existing local images
 The standalone Ruby smoke entrypoint `services/api/script/interview_real_smoke.rb` also drives
 preparation → Begin → full progression under the synthetic runtime; use the shell command above
 for the full process-fault evidence. Paid diagnostics are separately opt-in and conservative:
-`script/interview_paid_check.sh` still refuses every historical unknown reservation. It does
+`script/interview_paid_check.sh` continues each saved answer review only after its usage has
+passed the existing ledger checks, and still refuses every historical unknown reservation. It does
 not implement the QA launcher's exact historical-observation exception.
+That speech-oriented paid diagnostic requires provider playback configured consistently in
+the API, jobs and runner processes; its shared overlay does not override normal browser playback.
+Driver-local settings alone are insufficient because the API must also authorize speech claims.
 
 Use [real browser QA](interview-real-qa.md) for the public real-only feature. The earlier fake
 fixture and recovery commands below remain offline legacy engineering coverage only.

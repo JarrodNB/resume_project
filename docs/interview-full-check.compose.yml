@@ -5,10 +5,13 @@ services:
     image: cg-interview-qa-api
     environment:
       INTERVIEW_SYNTHETIC_PROVIDER_CHECK: "true"
+      # This isolated diagnostic asserts provider audio and speech-only recovery.
+      INTERVIEW_SPEECH_PLAYBACK: provider
       AI_HTTP_ORIGIN: http://ai-http:8000
   api-jobs-worker:
     environment:
       INTERVIEW_SYNTHETIC_PROVIDER_CHECK: "true"
+      INTERVIEW_SPEECH_PLAYBACK: provider
   ai-http:
     image: cg-interview-qa-ai-http
     command: python -m scripts.interview_mock_runtime

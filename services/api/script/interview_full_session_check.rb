@@ -2,6 +2,7 @@
 # The companion shell script owns process kills; this runner owns assertions and fixtures.
 require "net/http"
 require "digest"
+require_relative "interview_check_review"
 
 raise "Development synthetic check only" unless Rails.env.development? && ENV["INTERVIEW_SYNTHETIC_PROVIDER_CHECK"] == "true"
 run_id = ENV.fetch("CHECK_RUN_ID")
@@ -101,12 +102,13 @@ when "submit"
 when "recovered"
   operation = interview.operations.turn.find_by!(submission_key: "fault-turn")
   await_saved(operation)
+  InterviewCheckReview.continue_pending(interview)
   await_saved(interview.operations.speech.order(:created_at).last)
   assert_check(interview.reload.messages.answer.count == 1, "Turn duplicated after restart")
   puts "PASS killed turn recovered with one accepted answer"
 when "full"
   loop do
-    interview.reload
+    InterviewCheckReview.continue_pending(interview)
     break if interview.completed?
     await_saved(interview.operations.speech.order(:created_at).last)
     question = interview.questions.find_by!(position: interview.current_question_position)
@@ -131,18 +133,24 @@ when "full"
   end
   root = interview.operations.preparation.first.ai_task
   children = user.ai_tasks.where(hourly_admission_task_id: root.id)
-  assert_check(children.count == 2 * main_count * response_cap + 1 && user.ai_tasks.where(hourly_admission_task_id: nil).count == 1, "Session admission was not shared")
+  # Initial opening plus every nonfinal response has speech; completion is text-only.
+  assert_check(interview.operations.speech.count == main_count * response_cap &&
+    children.count == 2 * main_count * response_cap && user.ai_tasks.where(hourly_admission_task_id: nil).count == 1,
+    "Session admission was not shared")
   turn = interview.operations.turn.order(:created_at).last
   stale = internal_request(turn, "heartbeat", { attempt_id: SecureRandom.uuid, claim_generation: 0 })
   assert_check(stale.code == "409", "Stale callback accepted")
   puts "PASS #{main_count} x #{response_cap} answers; duplicate submissions; full dialogue; one hourly root; stale callback fenced"
 when "retry-prepare", "retry-verify"
+  # Acceptance may have survived a killed process or lost receipt. Finish the saved
+  # review exactly as the human would before locating its independent speech work.
+  InterviewCheckReview.continue_pending(interview) if phase == "retry-prepare"
   speech = interview.operations.speech.order(:created_at).last
   snapshot = lambda do
     Digest::SHA256.hexdigest(JSON.generate([
-      interview.messages.order(:position).pluck(:id, :kind, :content, :acknowledgement),
+      interview.messages.order(:position).pluck(:id, :kind, :content, :acknowledgement, :coaching),
       interview.questions.order(:position).pluck(:accepted_answer_count),
-      interview.operations.turn.order(:id).pluck(:id, :execution_count),
+      interview.operations.turn.order(:id).pluck(:id, :execution_count, :continued_at, :pending_response),
       InterviewProviderAttempt.joins(:execution_attempt).where(interview_execution_attempts: {
         operation_id: interview.operations.turn.select(:id) }).order(:id).pluck(:id)
     ]))

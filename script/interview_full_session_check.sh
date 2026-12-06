@@ -49,7 +49,8 @@ code=$(docker wait "$probe")
 docker logs "$probe"
 docker rm "$probe" >/dev/null
 [[ "$code" == 0 ]]
-# The turn committed despite the lost receipt. Its independent speech is still pending.
+# The turn committed despite the lost receipt. Continue its saved coaching review,
+# then exercise recovery of the independent speech created by that handoff.
 history_sha=$(rails retry-prepare | sed -n 's/^HISTORY_SHA=//p')
 "${compose[@]}" up -d --no-build --wait ai-http
 rails retry-verify

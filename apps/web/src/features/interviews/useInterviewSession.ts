@@ -7,7 +7,7 @@ import { useApolloClient, useMutation, useQuery, useSubscription } from '@apollo
 import SparkMD5 from 'spark-md5'
 import type { InterviewSetupInput, InterviewSnapshotFragment } from '@/graphql/generated/graphql'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
-import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, RETRY_OPERATION, START_INTERVIEW, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, CANCEL_RECORDED_TRANSCRIPTION, SKIP_QUESTION } from './interviewOperations'
+import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, RETRY_OPERATION, START_INTERVIEW, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, CANCEL_RECORDED_TRANSCRIPTION, SKIP_QUESTION, CONTINUE_INTERVIEW } from './interviewOperations'
 import type { TranscriptionMode } from './transcriptionCapture'
 import { clearPendingSubmission, loadPendingSubmission, savePendingSubmission, type PendingSubmission } from './pendingSubmission'
 
@@ -50,6 +50,9 @@ export function useInterviewSession(id: string, ownerId: string) {
   const [begin] = useMutation(BEGIN_INTERVIEW)
   const [abandon] = useMutation(ABANDON_INTERVIEW)
   const [skip] = useMutation(SKIP_QUESTION)
+  const [continueTurn] = useMutation(CONTINUE_INTERVIEW)
+  const continuing = useRef(false)
+  const continueIdentity = useRef<{ operationId: string; expectedRevision: number } | null>(null)
   const skipping = useRef(false)
   const [skipPending, setSkipPending] = useState(false)
   const skipIdentity = useRef<{ questionId: string; expectedRevision: number; submissionKey: string } | null>(null)
@@ -112,7 +115,7 @@ export function useInterviewSession(id: string, ownerId: string) {
   async function transcribeRecording(blob: Blob) {
     let operationId: string | null = null
     await run(async () => {
-      if (!interview || unresolved || skipIdentity.current) throw new Error('Check saved status before transcribing.')
+      if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before transcribing.')
       const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
       if (!question) throw new Error('This interview has no active question.')
       if (captureUpload.current?.blob !== blob || captureUpload.current.revision !== interview.revision) {
@@ -134,7 +137,7 @@ export function useInterviewSession(id: string, ownerId: string) {
   async function answer(blob: Blob, candidateTranscript?: string | null, transcriptionMode: TranscriptionMode = 'recorded') {
     let durable = false
     const saved = await run(async () => {
-      if (!interview || unresolved || skipIdentity.current) throw new Error('Check saved status before recording another answer.')
+      if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before recording another answer.')
       const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
       if (!question) throw new Error('This interview has no active question.')
       const mediaId = await uploadRecording(blob, interview)
@@ -157,7 +160,7 @@ export function useInterviewSession(id: string, ownerId: string) {
     submittingText.current = true
     try {
       return await run(async () => {
-        if (!interview || unresolved || skipIdentity.current) throw new Error('Check saved status before submitting another answer.')
+        if (!interview || interview.review || unresolved || skipIdentity.current) throw new Error('Check saved status before submitting another answer.')
         if (!text.trim() || text.length > 4_000) throw new Error('Enter an answer between 1 and 4,000 characters.')
         const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
         if (!question) throw new Error('This interview has no active question.')
@@ -206,6 +209,26 @@ export function useInterviewSession(id: string, ownerId: string) {
       await run(async () => update(requirePayload((await begin({ variables: { interviewId: id } })).data?.beginInterview).interview))
     } finally { beginning.current = false }
   }
+  /** Preserve the exact accepted turn across a lost response; the server makes Continue idempotent. */
+  async function continueInterview() {
+    if (continuing.current) return false
+    continuing.current = true
+    try {
+      return await run(async () => {
+        if (!interview || unresolved) throw new Error('Check saved status before continuing.')
+        if (!continueIdentity.current) {
+          if (!interview.review) throw new Error('No saved answer is awaiting review. Check saved status.')
+          continueIdentity.current = { operationId: interview.review.operationId, expectedRevision: interview.revision }
+        }
+        const payload = (await continueTurn({ variables: { interviewId: id, ...continueIdentity.current } })).data?.continueInterview
+        if (payload?.errors.length) continueIdentity.current = null
+        const snapshot = requirePayload(payload).interview
+        if (!snapshot) throw new Error('Could not confirm continuation. Check saved status before trying again.')
+        update(snapshot)
+        continueIdentity.current = null
+      })
+    } finally { continuing.current = false }
+  }
   async function retryOperation(operationId: string) {
     await run(async () => update(requirePayload((await retry({ variables: { input: { interviewId: id, operationId } } })).data?.retryInterviewOperation).interview))
   }
@@ -224,7 +247,7 @@ export function useInterviewSession(id: string, ownerId: string) {
     skipping.current = true
     try {
       return await run(async () => {
-        if (!interview || unresolved) throw new Error("Check saved status before skipping.")
+        if (!interview || interview.review || unresolved) throw new Error("Review your saved answer and Continue before skipping.")
         const question = interview.questions.find((item) => item.position === interview.currentQuestionPosition)
         if (!question) throw new Error("This interview has no active question.")
         if (!skipIdentity.current) {
@@ -241,5 +264,5 @@ export function useInterviewSession(id: string, ownerId: string) {
       })
     } finally { skipping.current = false }
   }
-  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, unresolved, skipPending, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, abandonInterview, skipQuestion }
+  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, unresolved, skipPending, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, continueInterview, abandonInterview, skipQuestion }
 }

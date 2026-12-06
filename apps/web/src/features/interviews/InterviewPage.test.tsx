@@ -11,7 +11,7 @@ import { InterviewPage } from './InterviewPage'
 import { AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES } from './interviewOperations'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 const { state, recorder, start } = vi.hoisted(() => ({
-  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null, unresolved: null as unknown, transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
+  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null, unresolved: null as unknown, transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), continueInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
   recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), refresh: (() => {}) as () => void },
   start: vi.fn(),
 }))
@@ -53,6 +53,46 @@ function playbackMock(messageId = 'opening') {
 beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.unresolved = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 describe('InterviewPage', () => {
+  it('restores saved answer coaching and waits for Continue before another answer', async () => {
+    const coaching = { strengths: ['Clear personal contribution.'], improvements: ['Give the outcome.'], example_answer: 'I built the scheduler and reduced delays by [verified result].' }
+    state.interview = { ...snapshot, revision: 1, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching }, messages: [
+      ...snapshot.messages,
+      { id: 'answer-1', questionId: 'question', kind: 'answer', position: 2, content: 'I built the scheduler.', coaching },
+    ] }
+    renderInterview()
+    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    expect(within(feedback).getByText('Clear personal contribution.')).toBeVisible()
+    expect(within(feedback).getByText('Give the outcome.')).toBeVisible()
+    expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
+    expect(screen.queryByRole('textbox', { name: /answer/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
+    await userEvent.click(within(feedback).getByRole('button', { name: 'Continue' }))
+    expect(state.continueInterview).toHaveBeenCalledOnce()
+  })
+
+  it('hides retained answer coaching when its interview deadline passes', () => {
+    vi.useFakeTimers()
+    try {
+      state.interview = { ...snapshot, expiresAt: new Date(Date.now() + 1000).toISOString(), review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
+      renderInterview()
+      expect(screen.getByRole('region', { name: 'Answer feedback' })).toBeVisible()
+      act(() => { vi.advanceTimersByTime(1001) })
+      expect(screen.queryByRole('region', { name: 'Answer feedback' })).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Interview expired' })).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps automatic microphone capture paused while saved coaching awaits Continue', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: true, seconds: 0 }))
+      state.interview = { ...snapshot, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
+      renderInterview()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(recorder.start).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
   it('pauses automatic microphone capture while reviewing a Career context copy', async () => {
     vi.useFakeTimers()
     try {

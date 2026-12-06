@@ -6,9 +6,9 @@ import { GraphQLError } from 'graphql'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useInterviewSession, useStartInterview } from './useInterviewSession'
 import { loadPendingSubmission, savePendingSubmission } from './pendingSubmission'
-import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, START_INTERVIEW, SKIP_QUESTION } from './interviewOperations'
+import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, START_INTERVIEW, SKIP_QUESTION, CONTINUE_INTERVIEW } from './interviewOperations'
 const snapshot = {
-  feedback: null, jobContext: null,
+  feedback: null, review: null, jobContext: null,
   setup: { __typename: 'InterviewSetup' as const, questionCount: 9, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] },
   __typename: 'InterviewSession' as const, id: 'session', status: 'active', interviewType: 'basic', executionMode: 'fake', speechPlaybackMode: 'provider', preparedRole: {}, revision: 0, answerCap: 2, currentQuestionPosition: 0, expiresAt: '2026-10-27T00:00:00Z',
   questions: [{ __typename: 'InterviewSessionQuestion', id: 'question', content: 'Question', questionType: 'behavioral', position: 0, acceptedAnswerCount: 0, skipped: false }],
@@ -17,8 +17,8 @@ const snapshot = {
 const pending = { questionId: 'question', recordingId: 'recording', expectedRevision: 0, submissionKey: 'stable-key' }
 const query = { query: INTERVIEW_QUERY, variables: { id: 'session' } }
 const subscription = { request: { query: INTERVIEW_UPDATED, variables: { id: 'session' } }, result: { data: { interviewSessionUpdated: snapshot } } }
-function mount(mocks: MockLink.MockedResponse[]) {
-  return renderHook(() => useInterviewSession('session', 'owner'), { wrapper: ({ children }) => <MockedProvider mocks={[subscription, ...mocks]}>{children}</MockedProvider> })
+function mount(mocks: MockLink.MockedResponse[], subscribed: unknown = snapshot) {
+  return renderHook(() => useInterviewSession('session', 'owner'), { wrapper: ({ children }) => <MockedProvider mocks={[{ ...subscription, result: { data: { interviewSessionUpdated: subscribed } } }, ...mocks]}>{children}</MockedProvider> })
 }
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 it('sends only the selected job id and setup when starting job-specific preparation', async () => {
@@ -39,6 +39,43 @@ it('starts preparation with the selected length and trimmed career focus', async
 })
 
 describe('useInterviewSession', () => {
+  it('continues the same reviewed operation after a lost receipt and ignores duplicate clicks', async () => {
+    const review = { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } }
+    const reviewed = { ...snapshot, revision: 1, review }
+    const request = { query: CONTINUE_INTERVIEW, variables: { interviewId: 'session', operationId: 'accepted-turn', expectedRevision: 1 } }
+    const continued = vi.fn(() => ({ data: { continueInterview: { __typename: 'ContinueInterviewPayload', errors: [], interview: { ...snapshot, revision: 2 } } } }))
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request, delay: 10, error: new Error('Lost Continue response') },
+      { request, delay: 10, result: continued },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review?.operationId).toBe('accepted-turn'))
+    await act(async () => { await Promise.all([result.current.continueInterview(), result.current.continueInterview()]) })
+    expect(result.current.error).toBe('Lost Continue response')
+    expect(result.current.interview?.review?.operationId).toBe('accepted-turn')
+    await act(async () => { expect(await result.current.continueInterview()).toBe(true) })
+    expect(continued).toHaveBeenCalledOnce()
+    expect(result.current.interview?.revision).toBe(2)
+    expect(result.current.interview?.review).toBeNull()
+  })
+
+  it('does not submit or skip another answer while a saved answer awaits review', async () => {
+    const reviewed = { ...snapshot, review: { __typename: 'InterviewTurnReview', operationId: 'accepted-turn', answerMessageId: 'answer', promptMessageId: 'opening', coaching: {} } }
+    const submit = vi.fn()
+    const skip = vi.fn()
+    const { result } = mount([
+      { request: query, result: { data: { interviewSession: reviewed } } },
+      { request: { query: SUBMIT_TURN, variables: () => true }, result: submit },
+      { request: { query: SKIP_QUESTION, variables: () => true }, result: skip },
+    ], reviewed)
+    await waitFor(() => expect(result.current.interview?.review).toBeTruthy())
+    await act(async () => { expect(await result.current.answerText('Another answer')).toBe(false) })
+    await act(async () => { expect(await result.current.skipQuestion()).toBe(false) })
+    expect(submit).not.toHaveBeenCalled()
+    expect(skip).not.toHaveBeenCalled()
+    expect(result.current.interview?.review).toBeTruthy()
+  })
+
   it('keeps ambiguous submission recovery on failed abandon and clears it only after saved confirmation', async () => {
     savePendingSubmission('owner', 'session', pending)
     const abandonRequest = { query: ABANDON_INTERVIEW, variables: { interviewId: 'session' } }

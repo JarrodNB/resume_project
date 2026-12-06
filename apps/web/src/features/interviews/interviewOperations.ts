@@ -5,10 +5,11 @@ export const INTERVIEW_FIELDS = graphql(`
   fragment InterviewSnapshot on InterviewSession {
     id status interviewType executionMode speechPlaybackMode preparedRole revision answerCap currentQuestionPosition expiresAt
     feedback { id status content attemptCount aiTaskId deadline }
+    review { operationId answerMessageId promptMessageId coaching }
     setup { questionCount questionFormat difficulty interviewer focusAreas }
     jobContext { id title company description requirements responsibilities niceToHaves }
     questions { id content questionType position acceptedAnswerCount skipped }
-    messages { id questionId kind position content avoided acknowledgement spokenContent careerReferences { id status canRetry attemptCount aiTaskId deadline references { sourceType sourceId title body } } clarification { id status explanation attemptCount aiTaskId deadline } }
+    messages { id questionId kind position content avoided acknowledgement spokenContent coaching careerReferences { id status canRetry attemptCount aiTaskId deadline references { sourceType sourceId title body } } clarification { id status explanation attemptCount aiTaskId deadline } }
     operations { id questionId messageId kind status failureCode checkpoint submissionKey canRetry reviewTranscript expectedRevision }
   }
 `)
@@ -110,5 +111,12 @@ export const REQUEST_INTERVIEW_SESSION_FEEDBACK = graphql(`
       feedback { id status content attemptCount aiTaskId deadline }
       errors
     }
+  }
+`)
+
+/** Finish reviewing this accepted answer before publishing its next interviewer response. */
+export const CONTINUE_INTERVIEW = graphql(`
+  mutation ContinueInterview($interviewId: ID!, $operationId: ID!, $expectedRevision: Int!) {
+    continueInterview(input: {interviewId: $interviewId, operationId: $operationId, expectedRevision: $expectedRevision}) { interview { ...InterviewSnapshot } errors }
   }
 `)

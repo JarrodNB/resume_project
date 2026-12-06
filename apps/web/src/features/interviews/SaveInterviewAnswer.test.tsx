@@ -11,7 +11,7 @@ import { SaveInterviewAnswer } from './SaveInterviewAnswer'
 type Message = InterviewSnapshotFragment['messages'][number]
 function message(values: Partial<Message> = {}): Message {
   return { id: 'answer', questionId: 'core', position: 2, kind: 'answer', content: 'Reduced processing time.',
-    acknowledgement: null, spokenContent: '', avoided: false, careerReferences: null, clarification: null, ...values }
+    coaching: {}, acknowledgement: null, spokenContent: '', avoided: false, careerReferences: null, clarification: null, ...values }
 }
 function show(answer = message(), prompts = [message({ id: 'prompt', position: 1, kind: 'opening', content: 'Describe an improvement.' })], mocks: MockLink.MockedResponse[] = []) {
   const interview = { messages: [...prompts, answer] } as InterviewSnapshotFragment

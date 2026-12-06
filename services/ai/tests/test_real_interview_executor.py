@@ -12,6 +12,7 @@ from interviews.client import REAL_CONFIGURATION, PublicMessage
 from interviews.models import InterviewModel
 from interviews.real import RealInterviewExecutor
 from tests.test_interview_executor import Client, audio, claim
+from tests.test_spoken_interviewer import COACHING
 
 pytestmark = pytest.mark.real_guardrail
 
@@ -29,7 +30,11 @@ class Models:
                 output = {"prompt_injection": self.blocked or "reveal secrets" in str(messages), "harmful_request": False}
                 details = {"confidence": {"prompt_injection": 1.0, "harmful_request": 1.0}}
             else:
-                output = {"decision": "continue", "acknowledgement": self.acknowledgement, "reply": "How did you measure the shorter wait?"}
+                output = {"decision": "continue", "acknowledgement": self.acknowledgement,
+                          "reply": "How did you measure the shorter wait?",
+                          "coaching": {"strengths": ["You gave a measurable result."],
+                                       "improvements": ["Explain how you measured the waiting time."],
+                                       "example_answer": "I used a shared calendar and reduced the wait by 15 minutes, measured by [your method]."}}
                 details = {}
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)],
                                  usage=RequestUsage(input_tokens=100, output_tokens=10),
@@ -64,6 +69,11 @@ def test_actual_transcript_masked_without_screening_and_saved_once(monkeypatch):
     assert "appointment wait" in client.accepted[0]["transcript"]
     assert "measure" in client.accepted[0]["reply"]
     assert client.accepted[0]["acknowledgement"] == "You reduced appointment waiting time by fifteen minutes."
+    assert client.accepted[0]["coaching"] == {
+        "strengths": ["You gave a measurable result."],
+        "improvements": ["Explain how you measured the waiting time."],
+        "example_answer": "I used a shared calendar and reduced the wait by 15 minutes, measured by [your method].",
+    }
     assert {name for name, _ in models.prompts} == {"gpt-6-luna"}
     assert all("Morgan Sample" not in prompt for _, prompt in models.prompts)
     assert "15 minutes" in models.prompts[-1][1]
@@ -143,7 +153,7 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
                 if decision == "advance" and self.interviewer_requests == 2:
                     part = ToolCallPart("advance_to_next_question", {}, tool_call_id="advance-intent")
                 else:
-                    output = {"decision": decision,
+                    output = {"decision": decision, "coaching": COACHING,
                               "acknowledgement": "You checked the shorter waiting time against the original schedule.",
                               "reply": None if decision == "advance" or self.interviewer_requests == 1
                               else "How did you check the change lasted?"}
@@ -161,6 +171,30 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
     assert client.accepted[0]["decision"] == decision
     assert models.retry_prompts == {("result-1", "final_result")}
     assert models.interviewer_requests == (3 if decision == "advance" else 2)
+
+
+def test_invalid_coaching_is_repaired_and_each_provider_request_remains_accounted():
+    class RepairingCoaching(Models):
+        def accounted(self, rails, request, stage, name):
+            self.interviewer_requests = 0
+
+            async def respond(messages, info):
+                self.interviewer_requests += 1
+                coaching = {**COACHING, "improvements": [" "]} if self.interviewer_requests == 1 else COACHING
+                return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
+                    {"decision": "continue", "reply": "What changed?", "coaching": coaching})],
+                    model_name=name, usage=RequestUsage(input_tokens=100, output_tokens=20))
+
+            return InterviewModel(FunctionModel(respond, model_name=name), rails, request, stage, "openai", name)
+
+    client, models = Client(), RepairingCoaching()
+    run(client, models)
+    assert not client.failed
+    assert models.interviewer_requests == 2
+    assert len(client.accepted) == 1 and client.accepted[0]["coaching"] == COACHING
+    billed = [call for call in client.calls if call[0] == "usage" and call[2]]
+    assert len(billed) == 2
+    assert all(call[2][0]["cost_microdollars"] > 0 for call in billed)
 
 
 def test_spoken_turn_needs_no_screen_credentials(monkeypatch):

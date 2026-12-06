@@ -11,6 +11,21 @@ from agents.spoken_interviewer_agent import make_interviewer
 
 pytestmark = pytest.mark.real_guardrail
 
+COACHING = {
+    "strengths": ["You described your own contribution."],
+    "improvements": ["Explain the result of that contribution."],
+    "example_answer": "I repaired the appointment calendar and [describe your observed result].",
+}
+
+
+def test_each_interviewer_result_requires_separate_coaching():
+    from pydantic import ValidationError
+
+    from schemas.spoken_interview import SpokenInterviewReply
+
+    with pytest.raises(ValidationError, match="coaching"):
+        SpokenInterviewReply.model_validate({"decision": "continue", "reply": "What changed?"})
+
 
 @pytest.mark.parametrize("acknowledgement", [None, "You repaired the appointment calendar."])
 def test_real_interviewer_uses_actual_prompt_and_pairs_advance_tool(acknowledgement):
@@ -23,7 +38,8 @@ def test_real_interviewer_uses_actual_prompt_and_pairs_advance_tool(acknowledgem
             return ModelResponse(parts=[ToolCallPart("advance_to_next_question", {})],
                                  usage=RequestUsage(input_tokens=20, output_tokens=5))
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
-                             {"decision": "advance", "acknowledgement": acknowledgement, "reply": None})],
+                             {"decision": "advance", "acknowledgement": acknowledgement, "reply": None,
+                              "coaching": COACHING})],
                              usage=RequestUsage(input_tokens=25, output_tokens=5))
 
     async def guard(ctx, prompt):
@@ -46,7 +62,7 @@ def test_interviewer_receives_follow_up_guidance_with_candidate_answer():
     async def respond(messages, info):
         observed.append(str(messages))
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
-            {"decision": "continue", "acknowledgement": None,
+            {"decision": "continue", "acknowledgement": None, "coaching": COACHING,
              "reply": "How did you check that the reporting prototype worked?"})])
 
     async def guard(ctx, prompt):
@@ -66,7 +82,7 @@ def test_interviewer_is_told_to_answer_candidate_questions_before_probing():
     async def respond(messages, info):
         observed.append(str(messages))
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
-            {"decision": "continue", "acknowledgement": None,
+            {"decision": "continue", "acknowledgement": None, "coaching": COACHING,
              "reply": "Let's say it's a database of customer orders. How would you connect the agent to it?"})])
 
     async def guard(ctx, prompt):
@@ -79,7 +95,8 @@ def test_interviewer_is_told_to_answer_candidate_questions_before_probing():
     assert "vector store" in observed[0]
     assert "Answering it comes before probing" in observed[0]
     assert "Return decision continue, never advance" in observed[0]
-    assert "Never give the answer to the interview question" in observed[0]
+    assert "In spoken reply, never give the answer to the interview question" in observed[0]
+    assert "coaching panel" in observed[0]
 
 
 def test_each_validation_retry_has_a_distinct_durable_observation():
@@ -91,7 +108,8 @@ def test_each_validation_retry_has_a_distinct_durable_observation():
 
     async def respond(messages, info):
         dispatched.append(len([call for call in client.calls if call[0] == "start"]))
-        output = {"decision": "continue", "acknowledgement": "You changed the scheduling process.", "reply": "" if len(dispatched) == 1 else "What changed for users?"}
+        output = {"decision": "continue", "acknowledgement": "You changed the scheduling process.",
+                  "reply": "" if len(dispatched) == 1 else "What changed for users?", "coaching": COACHING}
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)],
                              model_name="gpt-6-luna", usage=RequestUsage(input_tokens=100, output_tokens=20))
 
@@ -114,7 +132,8 @@ def test_unexpected_model_usage_stops_before_accepting_output():
 
     async def respond(messages, info):
         return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
-                             {"decision": "continue", "acknowledgement": "You changed the scheduling process.", "reply": "What changed?"})],
+                             {"decision": "continue", "acknowledgement": "You changed the scheduling process.",
+                              "reply": "What changed?", "coaching": COACHING})],
                              model_name="unexpected-model", usage=RequestUsage(input_tokens=100, output_tokens=20))
 
     async def guard(ctx, prompt):
@@ -219,7 +238,7 @@ def test_present_acknowledgement_is_nonblank_and_bounded(acknowledgement):
     from schemas.spoken_interview import SpokenInterviewReply
 
     with pytest.raises(ValidationError):
-        SpokenInterviewReply.model_validate({"decision": "continue", "reply": "What changed?",
+        SpokenInterviewReply.model_validate({"decision": "continue", "reply": "What changed?", "coaching": COACHING,
                                             "acknowledgement": acknowledgement})
 
 
@@ -229,7 +248,8 @@ def test_acknowledgement_and_follow_up_share_the_speech_text_limit():
     from schemas.spoken_interview import SpokenInterviewReply
 
     with pytest.raises(ValidationError):
-        SpokenInterviewReply(acknowledgement="You changed the booking process.", decision="continue", reply="x" * 4000)
+        SpokenInterviewReply(acknowledgement="You changed the booking process.", decision="continue", reply="x" * 4000,
+                             coaching=COACHING)
 
 
 @pytest.mark.parametrize("decision,reply", [("continue", "x" * 4000), ("advance", None)], ids=["follow-up-at-limit", "advance"])
@@ -237,6 +257,35 @@ def test_acknowledgement_and_follow_up_share_the_speech_text_limit():
 def test_reply_can_omit_acknowledgement(decision, reply, optional):
     from schemas.spoken_interview import SpokenInterviewReply
 
-    result = SpokenInterviewReply.model_validate({"decision": decision, "reply": reply, **optional})
+    result = SpokenInterviewReply.model_validate({"decision": decision, "reply": reply, "coaching": COACHING, **optional})
     assert result.acknowledgement is None
     assert result.reply == reply
+
+
+@pytest.mark.parametrize("field,value", [
+    ("strengths", []), ("strengths", ["one"] * 4), ("strengths", [" "]),
+    ("strengths", ["x" * 1001]), ("improvements", []), ("improvements", ["one"] * 4),
+    ("improvements", [" "]), ("improvements", ["x" * 1001]),
+    ("example_answer", " "), ("example_answer", "x" * 4001), ("score", 10),
+])
+def test_coaching_rejects_blank_oversized_or_unexpected_fields(field, value):
+    from pydantic import ValidationError
+
+    from schemas.spoken_interview import SpokenInterviewReply
+
+    with pytest.raises(ValidationError):
+        SpokenInterviewReply.model_validate({"decision": "advance", "reply": None,
+                                             "coaching": {**COACHING, field: value}})
+
+
+def test_coaching_is_normalized_without_becoming_interviewer_speech():
+    from schemas.spoken_interview import SpokenInterviewReply
+
+    result = SpokenInterviewReply.model_validate({"decision": "continue", "reply": "What changed?",
+        "coaching": {"strengths": ["  Specific action. "], "improvements": [" Add a result. "],
+                     "example_answer": " I repaired the calendar and [your result]. "}})
+    assert result.coaching.model_dump() == {
+        "strengths": ["Specific action."], "improvements": ["Add a result."],
+        "example_answer": "I repaired the calendar and [your result].",
+    }
+    assert result.reply == "What changed?" and result.acknowledgement is None

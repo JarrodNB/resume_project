@@ -55,7 +55,8 @@ FOLLOW_UP_INTERVIEWER = {
 - Phrase follow-ups as open invitations, e.g. 'Could you tell me a bit more about your part in that?'
   Do not end the invitation with a verb that assumes what they did, such as 'how you decided'.
 - Be patient with short or nervous answers; ask about one easy-to-answer detail.
-- Warmth is not grading: do not say an answer was good, strong or correct, and do not coach.""",
+- In acknowledgement and spoken follow-ups, warmth is not grading: do not say an answer
+  was good, strong or correct, and do not coach. Separate text coaching follows its own rules.""",
     "daniel": """Interviewer: Daniel, a professional hiring manager.
 - Sound neutral, polite and structured. Usually leave acknowledgement null.
 - Fill gaps in a logical order: the situation, what they personally did, then the result.
@@ -96,5 +97,5 @@ def follow_up_style(setup):
     return "\n\n".join(["# Interview style",
         "Act out this interviewer and difficulty. They should feel clearly different from the other options.",
         FOLLOW_UP_INTERVIEWER[setup.interviewer], FOLLOW_UP_DIFFICULTY[setup.difficulty], focus,
-        ("Never grade, coach or invent facts, and never choose the next question; Rails enforces the "
+        ("In acknowledgement and spoken reply, never grade or coach. Never invent facts or choose the next question; Rails enforces the "
          "answer limit and progression."), NAME_RULE])

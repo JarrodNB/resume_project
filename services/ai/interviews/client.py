@@ -248,6 +248,7 @@ class RailsInterviewClient(RailsExecutionClient):
         decision: str,
         reply: str | None,
         acknowledgement: str | None = None,
+        coaching: dict | None = None,
     ):
         return await self._callback(
             claim,
@@ -256,6 +257,7 @@ class RailsInterviewClient(RailsExecutionClient):
             decision=decision,
             reply=reply,
             **({"acknowledgement": acknowledgement} if acknowledgement is not None else {}),
+            **({"coaching": coaching} if coaching is not None else {}),
         )
 
 

@@ -342,6 +342,7 @@ input AuthorizeInterviewRecordingInput {
   expectedRevision: Int!
   interviewId: ID!
   questionId: ID!
+  retryOperationId: ID
 }
 
 """
@@ -371,6 +372,7 @@ input AuthorizeInterviewTranscriptionInput {
   expectedRevision: Int!
   interviewId: ID!
   questionId: ID!
+  retryOperationId: ID
 }
 
 """
@@ -3637,6 +3639,7 @@ input StartRecordedTranscriptionInput {
   interviewId: ID!
   questionId: ID!
   recordingId: ID!
+  retryOperationId: ID
 }
 
 """
@@ -3762,6 +3765,7 @@ input SubmitInterviewTurnInput {
   interviewId: ID!
   questionId: ID!
   recordingId: ID
+  retryOperationId: ID
   submissionKey: String!
   transcriptDigest: String
   transcriptionMode: String

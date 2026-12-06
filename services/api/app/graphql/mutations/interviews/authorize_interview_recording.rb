@@ -5,6 +5,7 @@ module Mutations
       argument :interview_id, ID, required: true
       argument :question_id, ID, required: true
       argument :expected_revision, Integer, required: true
+      argument :retry_operation_id, ID, required: false
       argument :content_type, String, required: true
       argument :byte_size, Integer, required: true
       argument :checksum, String, required: true

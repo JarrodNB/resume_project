@@ -1071,6 +1071,37 @@ next-prompt playback and automatic microphone capture while review is open. Relo
 the same saved review. Retained per-answer coaching remains readable in completed review;
 the separate explicitly requested whole-interview coaching below remains available.
 
+The owner may choose **Retry question** during review to answer the exact prompt again,
+including a follow-up. Capture and submission mutations accept an optional `retryOperationId`
+that must identify the current saved review under its current revision. Normal capture is
+still blocked during review. Recording reservations bind that identity in private metadata;
+recorded transcription and submission verify the binding. Typed, browser, streaming and
+complete-recording answers reuse the existing capture/validation paths.
+
+A replacement turn uses its existing owned `message_id` foreign key to refer to the answer
+being replaced. The operation input constraint allows this for turns while preserving the
+other kind-specific checks and composite ownership constraints. Python validates that the
+target is the owned latest answer and loads only dialogue before that answer, retaining the
+exact prompt and earlier accepted dialogue. Neither the old answer nor coaching is fed back
+as candidate evidence. No source data is copied into execution claims.
+
+Until a replacement succeeds, the original answer and coaching remain canonical and visible.
+Successful acceptance updates that same answer message and its coaching, transfers the pending
+interviewer response to the new accepted operation, and increments the session revision. It
+does not increment accepted-answer count or consume another follow-up slot. Original callback
+fingerprints, saved receipts and provider usage records remain intact. Failures and rolled-back
+acceptance preserve the previous review. Continue and replacement serialize under the same
+owner/session locks; processing replacement work blocks Continue, and stale tabs cannot replace
+an answer after continuation. Final answers can be retried before completion too.
+
+Retries retain existing spend, concurrency, execution, expiry and six-submissions-per-core-question
+limits. There is no separate retry-count allowance. Once a submission limit is reached, the last
+successful review can still Continue. Browser pending-submission recovery stores the optional
+retry identity together with the original submission key, so a lost response cannot become an
+ordinary extra answer. An unsaved local retry draft can be cancelled to return to saved coaching.
+Completed-session transcript and optional whole-session coaching use only the final canonical
+answers. A career-library copy made independently from an earlier answer keeps its own lifetime.
+
 Executors already in flight may omit coaching and retain their original immediate progression
 and fingerprint contract. Earlier accepted answers do not trigger retroactive provider calls.
 Coaching never enters the canonical interviewer/candidate dialogue loaded for model context.

@@ -48,4 +48,18 @@ RSpec.describe "Interview turn review GraphQL" do
     expect(malformed.dig("data", "continueInterview", "errors")).to include("Invalid continuation")
     expect(interview.messages.closing).to be_empty
   end
+
+  it "reserves an owned replacement through the existing submission mutation" do
+    retry_mutation = 'mutation($id: ID!, $question: ID!, $review: ID!, $revision: Int!, $key: String!) { submitInterviewTurn(input: {interviewId: $id, questionId: $question, retryOperationId: $review, expectedRevision: $revision, submissionKey: $key, transcriptionMode: "typed", candidateTranscript: "I repaired the scheduler and measured the result."}) { interview { review { operationId } operations { id messageId status } } errors } }'
+    variables = { id: interview.id, question: interview.questions.first.id, review: operation.id,
+      revision: interview.reload.revision, key: SecureRandom.uuid }
+    result = execute_graphql(retry_mutation, user: user, variables: variables)
+    expect(result["errors"]).to be_nil
+    expect(result.dig("data", "submitInterviewTurn", "errors")).to eq([])
+    pending = interview.operations.turn.pending.sole
+    expect(pending.message_id).to eq(interview.messages.answer.sole.id)
+    expect(result.dig("data", "submitInterviewTurn", "interview", "review", "operationId")).to eq(operation.id)
+    expect(execute_graphql(retry_mutation, user: create(:user), variables: variables)["errors"]).to be_present
+    expect(execute_graphql(retry_mutation, user: nil, variables: variables)["errors"]).to be_present
+  end
 end

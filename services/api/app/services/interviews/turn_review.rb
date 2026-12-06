@@ -19,6 +19,13 @@ module Interviews
       { operation_id: operation.id, answer_message_id: answer.id, prompt_message_id: prompt.id, coaching: answer.coaching }
     end
 
+    # Only an explicit reference to this saved review authorizes replacement capture.
+    # Its revision is checked by callers before any durable work is reserved.
+    def self.capture_allowed?(interview, retry_operation_id)
+      review = current(interview)
+      review ? review[:operation_id] == retry_operation_id : retry_operation_id.nil?
+    end
+
     def self.valid_coaching?(value)
       value.is_a?(Hash) && value.keys.sort == %w[example_answer improvements strengths] &&
         text?(value["example_answer"], 4000) && %w[strengths improvements].all? do |key|

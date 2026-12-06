@@ -4,8 +4,9 @@ require "digest"
 
 module Interviews
   class AuthorizeTranscriptionService < ApplicationService
-    def initialize(interview:, question_id:, expected_revision:)
+    def initialize(interview:, question_id:, expected_revision:, retry_operation_id: nil)
       @interview, @question_id, @revision = interview, question_id, expected_revision
+      @retry_operation_id = retry_operation_id
     end
 
     # @return [ServiceResult<Hash>] one opaque, single-use streaming capability
@@ -13,7 +14,7 @@ module Interviews
       @interview.user.with_lock do
         @interview.lock!
         next failure("Interview is not active") unless @interview.active? && @interview.expires_at > Time.current && @interview.execution_mode == "real"
-        next failure("Finish reviewing the previous answer first") if TurnReview.pending_operation(@interview)
+        next failure("Finish reviewing the previous answer first") unless TurnReview.capture_allowed?(@interview, @retry_operation_id)
         next failure("Interview revision is stale") unless @revision.is_a?(Integer) && @revision == @interview.revision
         question = @interview.questions.find_by(id: @question_id, position: @interview.current_question_position)
         next failure("Question is not current") unless question

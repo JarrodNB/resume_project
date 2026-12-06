@@ -42,23 +42,34 @@ module Interviews
         end
         next failure("Reviewed answer differs from submitted text") if @operation.transcription_mode == "typed" && @transcript != @operation.candidate_transcript
         next failure("Interview is not active") unless interview.active? && interview.expires_at > Time.current
-        next failure("Finish reviewing the previous answer first") if TurnReview.pending_operation(interview)
         next failure("Interview revision is stale") unless @operation.expected_revision == interview.revision && question.position == interview.current_question_position
+        previous_review = TurnReview.pending_operation(interview)
+        if @operation.message_id
+          next failure("Answer retry is no longer current") unless previous_review && previous_review.question_id == question.id &&
+            previous_review.pending_response["answer_message_id"] == @operation.message_id && @coaching
+          answer = interview.messages.answer.lock.find_by(id: @operation.message_id, question_id: question.id)
+          next failure("Saved answer is unavailable") unless answer
+          answer.update!(content: @transcript, coaching: @coaching)
+        else
+          next failure("Finish reviewing the previous answer first") if previous_review
+          message_position = (interview.messages.maximum(:position) || -1) + 1
+          answer = interview.messages.create!(question: question, kind: "answer", position: message_position,
+            semantic_key: "turn:#{@operation.id}:answer", content: @transcript, coaching: @coaching || {})
+        end
 
-        message_position = (interview.messages.maximum(:position) || -1) + 1
-        answer = interview.messages.create!(question: question, kind: "answer", position: message_position,
-          semantic_key: "turn:#{@operation.id}:answer", content: @transcript, coaching: @coaching || {})
         if @coaching
-          prompt = interview.messages.where(question: question, kind: %w[opening follow_up]).order(:position).last
+          prompt = interview.messages.where(question: question, kind: %w[opening follow_up])
+            .where("position < ?", answer.position).order(:position).last
           @operation.pending_response = { "decision" => @decision, "reply" => @reply,
             "acknowledgement" => @acknowledgement, "answer_message_id" => answer.id, "prompt_message_id" => prompt.id }
+          previous_review.update!(pending_response: {}) if previous_review
         else
           # Old in-flight executors omit coaching and retain their original acceptance contract.
           response = TurnResponse.save(interview: interview, question: question, questions: @questions, operation: @operation,
             decision: @decision, reply: @reply, acknowledgement: @acknowledgement,
             answer_count: question.accepted_answer_count + 1)
         end
-        question.update!(accepted_answer_count: question.accepted_answer_count + 1)
+        question.update!(accepted_answer_count: question.accepted_answer_count + 1) unless @operation.message_id
         interview.update!(revision: interview.revision + 1)
         receipt = { "revision" => interview.revision, "status" => interview.status,
           "message_ids" => [ answer.id, response&.id ].compact, "question_id" => question.id }

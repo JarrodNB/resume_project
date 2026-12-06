@@ -6,6 +6,7 @@ module Mutations
       argument :question_id, ID, required: true
       argument :recording_id, ID, required: true
       argument :expected_revision, Integer, required: true
+      argument :retry_operation_id, ID, required: false
       field :operation_id, ID, null: true
       field :interview, Types::InterviewSessionType, null: true
 

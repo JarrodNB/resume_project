@@ -166,6 +166,62 @@ def test_turn_reads_prepared_question_and_public_dialogue_after_sources_deleted(
     assert not hydrated.payload.personal_evidence().get("sources")
 
 
+def retry_claim(connection, *, target_kind="answer", later_message=False, follow_up=True):
+    """Reserve a retry of the last accepted answer to an exact saved follow-up."""
+    claim, _ = seed(connection)
+    session = claim.payload.interview_id
+    previous = _insert(connection, "interview_session_questions", interview_session_id=session,
+        position=0, content="Earlier core question?")
+    for position, (kind, content) in enumerate([
+        ("opening", "Earlier core question?"), ("answer", "Earlier retained answer")]):
+        _insert(connection, "interview_session_messages", interview_session_id=session,
+            question_id=previous, position=position, kind=kind, content=content,
+            semantic_key=f"earlier-message-{position}")
+    question = _insert(connection, "interview_session_questions", interview_session_id=session,
+        position=1, content="Describe a project?")
+    dialogue = [("opening", "Describe a project?")]
+    if follow_up:
+        dialogue += [("answer", "I repaired the scheduler."), ("follow_up", "How did you check the result?")]
+    dialogue.append((target_kind, "Replaced answer marker"))
+    target = None
+    for position, (kind, content) in enumerate(dialogue):
+        target = _insert(connection, "interview_session_messages", interview_session_id=session,
+            question_id=question, position=position + 2, kind=kind, content=content,
+            semantic_key=f"retry-message-{position}",
+            coaching=Jsonb({"example_answer": "Private coaching marker"}) if kind == "answer" else Jsonb({}))
+    if later_message:
+        _insert(connection, "interview_session_messages", interview_session_id=session,
+            question_id=question, position=len(dialogue) + 2, kind="follow_up", content="A later prompt?", semantic_key="later-prompt")
+    connection.execute("UPDATE interview_sessions SET status='active', revision=3, current_question_position=1 WHERE id=%s", (session,))
+    connection.execute(
+        """UPDATE interview_session_operations SET kind='turn', question_id=%s, message_id=%s,
+        expected_revision=3, submission_key='retry', request_fingerprint='retry-fingerprint',
+        transcription_mode='typed', candidate_transcript='Replacement answer marker' WHERE id=%s""",
+        (question, target, claim.operation_id))
+    return claim.model_copy(update={"kind": "turn"})
+
+
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_retry_reads_exact_prompt_without_the_answer_being_replaced(admin_connection, follow_up):
+    hydrated = read_as_reader(admin_connection, retry_claim(admin_connection, follow_up=follow_up))
+    expected = [("opening", "Describe a project?")]
+    if follow_up:
+        expected += [("answer", "I repaired the scheduler."), ("follow_up", "How did you check the result?")]
+    assert [(message.kind, message.content) for message in hydrated.payload.current_dialogue] == expected
+    assert [message.content for message in hydrated.payload.earlier_dialogue.groups[0].messages] == [
+        "Earlier core question?", "Earlier retained answer"]
+    assert hydrated.payload.candidate_transcript == "Replacement answer marker"
+    assert "Replaced answer marker" not in str(hydrated.payload)
+    assert "Private coaching marker" not in str(hydrated.payload)
+
+
+@pytest.mark.parametrize("target_kind,later_message", [("follow_up", False), ("answer", True)])
+def test_retry_rejects_nonanswer_or_no_longer_current_targets(admin_connection, target_kind, later_message):
+    claim = retry_claim(admin_connection, target_kind=target_kind, later_message=later_message)
+    with pytest.raises(ValueError, match="Retry answer unavailable"):
+        read_as_reader(admin_connection, claim)
+
+
 def test_speech_reads_only_its_exact_saved_message(admin_connection):
     claim, _ = seed(admin_connection)
     session = claim.payload.interview_id

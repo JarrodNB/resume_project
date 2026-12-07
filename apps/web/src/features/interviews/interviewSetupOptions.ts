@@ -30,6 +30,7 @@ export function conversationModeChoice(value: unknown): ConversationModeEnum {
 /** Live interviews always have this many main questions, so Live shows no length choice. */
 export const LIVE_QUESTION_COUNT = 5
 export const lengthOptions = [
+  { value: '3', label: 'Quick', description: '3 core questions' },
   { value: '5', label: 'Short', description: '5 core questions · ~10 min' },
   { value: '8', label: 'Standard', description: '8 core questions · ~20 min' },
   { value: '12', label: 'Full loop', description: '12 core questions · ~30 min' },

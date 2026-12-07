@@ -2,7 +2,7 @@
 # belongs to older nine-question sessions; new starts use the current defaults.
 module Interviews
   module SetupConfiguration
-    QUESTION_COUNTS = [ 5, 8, 12 ].freeze
+    QUESTION_COUNTS = [ 3, 5, 8, 12 ].freeze
     QUESTION_TYPES = %w[behavioral technical knowledge].freeze
     QUESTION_TYPE_CYCLES = { "mixed" => QUESTION_TYPES, "behavioral" => %w[behavioral].freeze,
       "technical" => %w[technical knowledge].freeze, "screening" => %w[screening].freeze }.freeze

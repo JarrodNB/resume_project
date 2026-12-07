@@ -15,6 +15,7 @@ import { InterviewJobContext } from './InterviewJobContext'
 import { CompletedInterviewFeedback } from './CompletedInterviewFeedback'
 import { useInterviewDeadline } from './useInterviewDeadline'
 import { SaveInterviewAnswer } from './SaveInterviewAnswer'
+import { InterviewAnswerFeedback } from './InterviewAnswerFeedback'
 
 export function CompletedInterviewReview({ interview }: { interview: InterviewSnapshotFragment }) {
   const expired = useInterviewDeadline(interview.expiresAt)
@@ -61,6 +62,7 @@ export function CompletedInterviewReview({ interview }: { interview: InterviewSn
               <p className="text-xs font-medium text-muted-foreground">{message.kind === 'answer' ? 'Your answer' : 'Follow-up'}</p>
               <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed">{message.content || 'Saved text is unavailable.'}</p>
               <SaveInterviewAnswer interview={interview} message={message} />
+              {interview.conversationMode !== 'LIVE' && message.kind === 'answer' && <InterviewAnswerFeedback coaching={message.coaching} sectionId={`spoken:review:${interview.id}:answer:${message.id}:feedback`} />}
             </li>)}</ol> : <p className="text-sm text-muted-foreground">No saved answer for this question.</p>}
             {question.liveFeedback && <section aria-label="Interviewer feedback" className="grid gap-1 border-t pt-3">
               <p className="text-xs font-medium text-muted-foreground">Interviewer feedback</p>

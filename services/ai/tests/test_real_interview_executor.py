@@ -1,6 +1,7 @@
 """Drive real turn orchestration through offline model and audio boundaries."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -12,6 +13,7 @@ from interviews.client import REAL_CONFIGURATION, PublicMessage
 from interviews.models import InterviewModel
 from interviews.real import RealInterviewExecutor
 from tests.test_interview_executor import Client, audio, claim
+from tests.test_spoken_interviewer import COACHING
 
 pytestmark = pytest.mark.real_guardrail
 
@@ -29,7 +31,11 @@ class Models:
                 output = {"prompt_injection": self.blocked or "reveal secrets" in str(messages), "harmful_request": False}
                 details = {"confidence": {"prompt_injection": 1.0, "harmful_request": 1.0}}
             else:
-                output = {"decision": "continue", "acknowledgement": self.acknowledgement, "reply": "How did you measure the shorter wait?"}
+                output = {"decision": "continue", "acknowledgement": self.acknowledgement,
+                          "reply": "How did you measure the shorter wait?",
+                          "coaching": {"strengths": ["You gave a measurable result."],
+                                       "improvements": ["Explain how you measured the waiting time."],
+                                       "example_answer": "I used a shared calendar and reduced the wait by 15 minutes, measured by [your method]."}}
                 details = {}
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, output)],
                                  usage=RequestUsage(input_tokens=100, output_tokens=10),
@@ -64,6 +70,11 @@ def test_actual_transcript_masked_without_screening_and_saved_once(monkeypatch):
     assert "appointment wait" in client.accepted[0]["transcript"]
     assert "measure" in client.accepted[0]["reply"]
     assert client.accepted[0]["acknowledgement"] == "You reduced appointment waiting time by fifteen minutes."
+    assert client.accepted[0]["coaching"] == {
+        "strengths": ["You gave a measurable result."],
+        "improvements": ["Explain how you measured the waiting time."],
+        "example_answer": "I used a shared calendar and reduced the wait by 15 minutes, measured by [your method].",
+    }
     assert {name for name, _ in models.prompts} == {"gpt-6-luna"}
     assert all("Morgan Sample" not in prompt for _, prompt in models.prompts)
     assert "15 minutes" in models.prompts[-1][1]
@@ -143,7 +154,7 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
                 # The first output breaks the reply rule for its decision; the repaired second one is valid.
                 first = self.interviewer_requests == 1
                 follow_up = "How did you check the change lasted?"
-                output = {"decision": decision,
+                output = {"decision": decision, "coaching": COACHING,
                           "acknowledgement": "You checked the shorter waiting time against the original schedule.",
                           "reply": (follow_up if first else None) if decision == "advance" else (None if first else follow_up)}
                 part = ToolCallPart(info.output_tools[0].name, output,
@@ -160,6 +171,30 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
     assert client.accepted[0]["decision"] == decision
     assert models.retry_prompts == {("result-1", "final_result")}
     assert models.interviewer_requests == 2
+
+
+def test_invalid_coaching_is_repaired_and_each_provider_request_remains_accounted():
+    class RepairingCoaching(Models):
+        def accounted(self, rails, request, stage, name):
+            self.interviewer_requests = 0
+
+            async def respond(messages, info):
+                self.interviewer_requests += 1
+                coaching = {**COACHING, "improvements": [" "]} if self.interviewer_requests == 1 else COACHING
+                return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name,
+                    {"decision": "continue", "reply": "What changed?", "coaching": coaching})],
+                    model_name=name, usage=RequestUsage(input_tokens=100, output_tokens=20))
+
+            return InterviewModel(FunctionModel(respond, model_name=name), rails, request, stage, "openai", name)
+
+    client, models = Client(), RepairingCoaching()
+    run(client, models)
+    assert not client.failed
+    assert models.interviewer_requests == 2
+    assert len(client.accepted) == 1 and client.accepted[0]["coaching"] == COACHING
+    billed = [call for call in client.calls if call[0] == "usage" and call[2]]
+    assert len(billed) == 2
+    assert all(call[2][0]["cost_microdollars"] > 0 for call in billed)
 
 
 def test_spoken_turn_needs_no_screen_credentials(monkeypatch):
@@ -530,7 +565,9 @@ class StreamingModels(Models):
         async def stream(messages, info):
             self.prompts.append((name, str(messages)))
             yield {0: DeltaToolCall(name=info.output_tools[0].name)}
-            for chunk in self.chunks:
+            for index, chunk in enumerate(self.chunks):
+                if index == len(self.chunks) - 1 and chunk.endswith("}"):
+                    chunk = chunk[:-1] + ", \"coaching\": " + json.dumps(COACHING) + "}"
                 # A pause longer than the publish interval lets each chunk publish separately.
                 await asyncio.sleep(self.pause)
                 yield {0: DeltaToolCall(json_args=chunk)}
@@ -554,24 +591,6 @@ FOLLOW_UP_CHUNKS = ['{"acknowledgement": "You cut the wait', ' by fifteen minute
                     '"reply": "How did you', ' measure it? Who', ' checked it?"}']
 
 
-def test_follow_up_streams_spoken_text_in_order_and_completes_after_acceptance():
-    client = Client()
-    sink = Sink(client)
-    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS, pause=0.06), sink)
-    assert not client.failed and len(client.accepted) == 1
-    saved = client.accepted[0]
-    assert [payload["text"] for kind, payload, _ in sink.events if kind == "delta"] == [
-        "You cut the wait", " by fifteen minutes.\n\n", "How did you", " measure it? Who", " checked it?"]
-    assert saved["reply"] == "How did you measure it? Who checked it?"
-    assert saved["acknowledgement"] == "You cut the wait by fifteen minutes."
-    assert sink.text() == saved["acknowledgement"] + "\n\n" + saved["reply"]
-    assert sink.kinds()[0] == "started" and sink.kinds()[-1] == "completed"
-    assert sink.kinds().count("completed") == 1
-    # Completion is published only after Rails accepted the turn.
-    assert sink.events[-1][2] == 1
-    assert all(accepted == 0 for kind, _, accepted in sink.events if kind != "completed")
-
-
 def test_streamed_turn_keeps_interviewer_accounting():
     client = Client()
     stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS), Sink())
@@ -581,35 +600,47 @@ def test_streamed_turn_keeps_interviewer_accounting():
     assert len(receipts) == 1 and receipts[0][2][0]["cost_microdollars"] > 0
 
 
-def test_streamed_text_holds_and_restores_contact_placeholders():
+def test_coaching_turn_restores_saved_contacts_without_publishing_them():
     request = claim()
     request.payload.fixture_context["names"] = ["Morgan Sample"]
     client, sink = Client(), Sink()
     chunks = ['{"acknowledgement": null, "decision": "continue", "reply": "Thanks, «na', 'me». What next?"}']
     stream_run(client, StreamingModels(chunks, pause=0.06), sink, request)
     assert client.accepted[0]["reply"] == "Thanks, Morgan Sample. What next?"
-    assert [payload["text"] for kind, payload, _ in sink.events if kind == "delta"] == [
-        "Thanks, ", "Morgan Sample. What next?"]
+    assert sink.text() == ""
     assert all("«" not in payload.get("text", "") for _, payload, _ in sink.events)
 
 
-def test_advance_streams_only_the_acknowledgement_with_its_blank_line_even_when_chunks_arrive_together():
-    # Chunks inside one publish interval must still end with the blank line that marks the acknowledgement whole.
+def test_advance_keeps_its_acknowledgement_private_until_continue():
+    # Even a complete acknowledgement stays private while the candidate reviews coaching.
     client, sink = Client(), Sink()
     chunks = ['{"acknowledgement": "You checked the schedule.", ', '"decision": "advance", "reply": null}']
     stream_run(client, StreamingModels(chunks), sink)
     assert client.accepted[0]["decision"] == "advance"
-    assert sink.text() == "You checked the schedule.\n\n"
+    assert sink.text() == ""
     assert sink.kinds()[-1] == "completed"
 
 
-def test_finished_acknowledgement_streams_with_a_blank_line_before_the_decision_is_known():
-    # The blank line tells listeners the acknowledgement is whole, so it can be spoken at once.
-    client, sink = Client(), Sink()
-    chunks = ['{"acknowledgement": "You checked the schedule.", ', '"decision": "advance", "reply": null}']
-    stream_run(client, StreamingModels(chunks, pause=0.06), sink)
-    assert client.accepted[0]["decision"] == "advance"
-    assert [payload["text"] for kind, payload, _ in sink.events if kind == "delta"] == ["You checked the schedule.\n\n"]
+def test_legacy_stream_still_publishes_a_finished_acknowledgement():
+    from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, ToolCallPartDelta
+
+    from interviews.spoken_stream import SpokenTextStream
+
+    async def scenario():
+        sink = Sink()
+        stream = SpokenTextStream(sink)
+        await stream.start()
+
+        async def events():
+            yield PartStartEvent(index=0, part=ToolCallPart("reply", '{"acknowledgement": "You checked the schedule.", '))
+            yield PartDeltaEvent(index=0, delta=ToolCallPartDelta(args_delta='"decision": "advance", "reply": null}'))
+
+        await stream.handle_events(None, events())
+        await stream.complete()
+        return sink
+
+    sink = asyncio.run(scenario())
+    assert sink.text() == "You checked the schedule.\n\n"
     assert sink.kinds()[-1] == "completed"
 
 
@@ -647,15 +678,15 @@ def test_speech_operation_emits_nothing():
     assert sink.events == []
 
 
-def test_continue_on_the_final_allowed_answer_streams_only_the_acknowledgement():
-    # Rails moves on after the final allowed answer, so a follow-up would never be saved or shown.
+def test_final_answer_also_keeps_its_acknowledgement_private_until_continue():
+    # The final answer is reviewable before Rails chooses the next question or closing.
     client = Client()
     sink = Sink(client)
     request = claim()
     request = request.model_copy(update={"payload": request.payload.model_copy(update={"final_answer": True})})
     stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS, pause=0.06), sink, request)
     assert client.accepted[0]["decision"] == "continue"
-    assert sink.text() == "You cut the wait by fifteen minutes.\n\n"
+    assert sink.text() == ""
     assert sink.kinds()[-1] == "completed"
 
 
@@ -673,3 +704,16 @@ def test_a_retry_that_disagrees_with_published_text_adds_nothing_to_it():
 
     sink = asyncio.run(scenario())
     assert sink.text() == "You cut the wait.\n\nHow did you measure it?"
+
+
+def test_coaching_turn_does_not_publish_pending_speech_before_continue():
+    client = Client()
+    sink = Sink(client)
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS, pause=0.06), sink)
+    assert not client.failed and len(client.accepted) == 1
+    assert client.accepted[0]["coaching"] == COACHING
+    assert client.accepted[0]["reply"] == "How did you measure it? Who checked it?"
+    assert client.accepted[0]["acknowledgement"] == "You cut the wait by fifteen minutes."
+    assert sink.text() == ""
+    assert sink.kinds() == ["started", "completed"]
+    assert sink.events[-1][2] == 1

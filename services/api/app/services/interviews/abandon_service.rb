@@ -20,6 +20,7 @@ module Interviews
         @interview.operations.order(:id).lock.each do |operation|
           operation.ai_task&.lock!
           operation.update!(candidate_transcript: nil) if operation.candidate_transcript
+          operation.update!(pending_response: {}) if operation.pending_response.present?
           operation.update!(accepted_result: {}) if operation.transcription?
           next if operation.accepted? || operation.expired?
 

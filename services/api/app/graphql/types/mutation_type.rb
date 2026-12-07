@@ -41,6 +41,7 @@ module Types
     field :cancel_recorded_transcription, mutation: Mutations::Interviews::CancelRecordedTranscription
     field :submit_interview_turn, mutation: Mutations::Interviews::SubmitInterviewTurn
     field :skip_interview_question, mutation: Mutations::Interviews::SkipInterviewQuestion
+    field :continue_interview, mutation: Mutations::Interviews::ContinueInterview
     field :retry_interview_operation, mutation: Mutations::Interviews::RetryInterviewOperation
     field :request_interview_references, mutation: Mutations::Interviews::RequestInterviewReferences
     field :request_interview_session_feedback, mutation: Mutations::Interviews::RequestInterviewSessionFeedback

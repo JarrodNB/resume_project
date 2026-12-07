@@ -1,6 +1,7 @@
 """Adapt interview claims and accepted-result execution to the shared supervisor.
 
-Answer turns may publish provisional spoken text on the runner's optional output sink.
+Answer turns use the runner's optional output sink. Real coaching turns report lifecycle
+status while withholding provisional speech until the owner chooses Continue.
 Preparation, transcription and speech operations never stream; Rails acceptance stays
 the only canonical result.
 """

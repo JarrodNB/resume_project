@@ -1,6 +1,7 @@
 # Public interview output intentionally excludes execution claims, storage keys, and model history.
 module Types
   class InterviewSessionType < Types::BaseObject
+    field :review, Types::InterviewTurnReviewType, null: true
     field :feedback, Types::InterviewSessionFeedbackType, null: true
     field :id, ID, null: false
     field :status, String, null: false
@@ -22,6 +23,10 @@ module Types
 
     def feedback
       object.feedback if object.completed? && object.expires_at > Time.current && !object.content_purged_at
+    end
+
+    def review
+      Interviews::TurnReview.current(object)
     end
 
     def speech_playback_mode

@@ -171,7 +171,7 @@ def test_oversize_preparation_never_dispatches_a_provider():
     assert not client.accepted
 
 
-@pytest.mark.parametrize("count", [5, 8, 12])
+@pytest.mark.parametrize("count", [3, 5, 8, 12])
 def test_preparation_uses_saved_question_count_and_interleaved_policy(count):
     raw = preparation_claim().model_dump(mode="json")
     raw["payload"]["setup"] = {"question_count": count}
@@ -190,7 +190,7 @@ def test_preparation_does_not_accept_another_allowed_length_than_the_saved_choic
     assert not client.accepted
 
 
-@pytest.mark.parametrize("count", [5, 8, 12])
+@pytest.mark.parametrize("count", [3, 5, 8, 12])
 @pytest.mark.parametrize("question_format", ["mixed", "behavioral", "technical", "screening"])
 def test_preparation_uses_saved_format_in_generation_and_validation(count, question_format):
     raw = preparation_claim().model_dump(mode="json")

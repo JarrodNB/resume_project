@@ -7,6 +7,7 @@ module Types
     field :kind, String, null: false
     field :position, Integer, null: false
     field :content, String, null: false
+    field :coaching, GraphQL::Types::JSON, null: false
     field :acknowledgement, String, null: true
     field :career_references, Types::InterviewCareerReferencesType, null: true
     field :clarification, Types::InterviewClarificationType, null: true
@@ -14,6 +15,11 @@ module Types
 
     def avoided
       %w[opening follow_up].include?(object.kind) && ::InterviewPreferences::AvoidedQuestions.saved?(object.interview_session.user, object.content)
+    end
+
+    def coaching
+      session = object.interview_session
+      session.expires_at > Time.current && !session.content_purged_at ? object.coaching : {}
     end
 
     def career_references

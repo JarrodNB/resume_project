@@ -7,12 +7,14 @@ An optional output sink adds incremental public text.
 
 Chat opts into incremental output using the same runner as interviews. Its AI adapter
 sets `stream_output = True`; its Rails adapter supplies ownership/current-attempt checks
-and canonical acceptance. Interviews also opt in, for answer turns only: the turn streams
-its provisional spoken text (the acknowledgement, a blank line once it is whole, then any
-follow-up) so the browser voice can start early. Saved results still arrive through the
-GraphQL subscription and stay canonical. Every real answer turn publishes its text; the
-browser chooses to observe it only in browser playback, so provider playback never asks for
-it. Rails authorizes interview observers only for the owner's current
+and canonical acceptance. Interviews also opt in, for answer turns only. New turn-based
+coaching turns consume the SDK stream and publish execution lifecycle status while withholding
+all proposed spoken text until the owner chooses Continue. Their UI uses the saved response
+for normal playback. The retained legacy parser can stream acknowledgement and follow-up text;
+its default behavior remains available for older stream callers. Candidate transcription and
+the separate LiveKit conversation path retain their own audio flows.
+Saved results arrive through the GraphQL subscription and stay canonical.
+Rails authorizes interview observers only for the owner's current
 turn operation. Preparation, transcription and speech operations never stream. The rules
 for speaking provisional text, and for a saved reply that differs from it, are in
 [interview sessions](interview-sessions.md#browser-speech-default).

@@ -2,6 +2,7 @@
 # Explicit opt-in only. Stops at the first unknown cost or failed operation; never retries.
 require "net/http"
 require "digest"
+require_relative "interview_check_review"
 
 raise "Explicit local paid verification only" unless Rails.env.development? && ENV["INTERVIEW_PAID_VERIFICATION"] == "true"
 
@@ -67,6 +68,7 @@ ARGV.each do |path|
   operation = checked(Interviews::SubmitTurnService.call(interview: interview, question_id: question.id,
     recording_id: media.id, expected_revision: interview.revision, submission_key: SecureRandom.uuid))
   await_paid(operation)
+  InterviewCheckReview.continue_pending(interview)
   puts "SYNTHETIC_DIALOGUE=#{interview.messages.order(:position).pluck(:kind, :content).to_json}"
   await_paid(interview.operations.speech.order(:created_at).last)
 end

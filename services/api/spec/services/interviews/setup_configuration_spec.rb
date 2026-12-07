@@ -71,9 +71,11 @@ RSpec.describe "Interview setup configuration" do
     expect(claim.value.dig(:payload, :setup)).to eq(Interviews::SetupConfiguration::STYLE_DEFAULTS.merge("question_count" => 12, "question_format" => "mixed"))
   end
 
-  [ 5, 8, 12 ].each do |count|
+  [ 3, 5, 8, 12 ].each do |count|
     it "accepts exactly #{count} saved main questions once and rejects changed output" do
-      interview = Interviews::StartPreparationService.call(user: user, setup: { question_count: count }).value
+      preparation = Interviews::StartPreparationService.call(user: user, setup: { question_count: count })
+      expect(preparation).to be_success
+      interview = preparation.value
       operation = interview.operations.first
       expect(Interviews::ClaimOperationService.call(operation: operation, execution_mode: "real")).to be_success
       role = { "title" => "Laboratory technician", "responsibilities" => [ "Maintain instruments" ], "requirements" => [ "Calibration" ] }
@@ -99,7 +101,7 @@ RSpec.describe "Interview setup configuration" do
 
   { "mixed" => %w[behavioral technical knowledge], "behavioral" => %w[behavioral],
     "technical" => %w[technical knowledge], "screening" => %w[screening] }.each do |format, cycle|
-    [ 5, 8, 12 ].each do |count|
+    [ 3, 5, 8, 12 ].each do |count|
       it "prepares #{count} questions in the #{format} format and rejects another sequence" do
         result = Interviews::StartPreparationService.call(user: user, setup: { question_count: count, question_format: format })
         expect(result).to be_success

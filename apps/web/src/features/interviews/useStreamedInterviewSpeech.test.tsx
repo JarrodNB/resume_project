@@ -53,6 +53,17 @@ async function attachedSocket() {
 beforeEach(() => { Socket.instances = []; vi.stubGlobal('WebSocket', Socket) })
 afterEach(() => vi.unstubAllGlobals())
 
+it('does not authorize provisional interviewer speech when answer coaching must be reviewed first', async () => {
+  const consume = vi.fn()
+  const view = renderHook(() => useStreamedInterviewSpeech(snapshot('running'), consume, false), {
+    wrapper: ({ children }) => <MockedProvider mocks={[authorize]}>{children}</MockedProvider>,
+  })
+  await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+  expect(Socket.instances).toHaveLength(0)
+  expect(view.result.current.speech).toBeNull()
+  expect(consume).not.toHaveBeenCalled()
+})
+
 it('streams the running follow-up and finishes with the saved text when it matches', async () => {
   const consume = vi.fn()
   const view = mount(snapshot('running'), consume)

@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 class InterviewSetup(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
-    question_count: Literal[5, 8, 9, 12]
+    question_count: Literal[3, 5, 8, 9, 12]
     question_format: Literal["mixed", "behavioral", "technical", "screening"] = "mixed"
     difficulty: Literal["warm_up", "realistic", "stretch"] = "realistic"
     interviewer: Literal["maya", "daniel", "priya"] = "daniel"

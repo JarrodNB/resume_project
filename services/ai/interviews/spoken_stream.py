@@ -5,7 +5,10 @@ acknowledgement, a blank line, then the follow-up when the decision is to contin
 The blank line is sent as soon as the acknowledgement is whole; when the interviewer
 moves on, Rails puts the next question or closing after it instead. On the final allowed
 answer Rails always moves on, so a follow-up the model writes then is never streamed.
-It is provisional: a validation retry or failure can leave it unfinished, and only
+Real coaching turns defer all spoken text until the owner chooses Continue. Their
+stream still consumes model events and reports lifecycle status, without publishing
+the pending acknowledgement or next prompt. Legacy callers may publish provisionally:
+a validation retry or failure can leave it unfinished, and only
 Rails acceptance makes it canonical. Contact placeholders are held back until whole
 and restored before publishing. A lost output buffer never affects the turn itself.
 """
@@ -43,15 +46,24 @@ class SpokenTextStream:
         self.last_publish = None
         self.finished = False
         self.final_answer = False
+        self.defer_speech = False
 
-    async def start(self, *, final_answer=False):
-        """Begin the turn. On the final allowed answer Rails always moves on, so only the
-        acknowledgement is spoken text; any follow-up the model writes is never saved."""
+    async def start(self, *, final_answer=False, defer_speech=False):
+        """Begin the turn, optionally withholding all text for coaching review.
+
+        Legacy provisional speech suppresses the follow-up on a final allowed answer,
+        since Rails will move on instead. Deferred speech publishes no text at all.
+        """
         self.final_answer = final_answer
+        self.defer_speech = defer_speech
         await self.output.emit("started")
 
     async def handle_events(self, ctx, events):
         """Pydantic AI stream handler: each call covers one model response or tool step."""
+        if self.defer_speech:
+            async for _ in events:
+                pass
+            return
         loop = asyncio.get_running_loop()
         index, arguments = None, ""
         async for event in events:
@@ -72,6 +84,8 @@ class SpokenTextStream:
 
     async def finish(self, reply):
         """Publish whatever is left of the validated reply before acceptance."""
+        if self.defer_speech:
+            return
         decision = "advance" if self.final_answer else reply.decision
         final = spoken_text(reply.acknowledgement, decision, reply.reply)
         if final.startswith(self.published):

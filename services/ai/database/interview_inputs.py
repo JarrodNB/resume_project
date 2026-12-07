@@ -4,7 +4,8 @@ Preparation reads current source records and the user's recent main questions on
 Recent questions come from every earlier real interview, whatever its job or role, so
 a new job does not start with an empty history and repeat the same opener.
 Later operations read only prepared questions and accepted dialogue, never the
-original job or career library.
+original job or career library. A retry retains its exact prompt and earlier dialogue,
+but excludes the answer it will replace.
 """
 
 from psycopg import Error, IsolationLevel
@@ -121,7 +122,25 @@ def _spoken(message):
     )
 
 
-def _dialogue(cursor, params):
+def _retry_answer_position(cursor, row, params):
+    """A replacement may read only dialogue before its owned last accepted answer."""
+    if row["message_id"] is None:
+        return None
+    answer = cursor.execute(
+        """SELECT m.position FROM interview_session_messages m
+        JOIN interview_sessions s ON s.id = m.interview_session_id
+        WHERE s.user_id = %(user_id)s AND m.interview_session_id = %(interview_id)s
+          AND m.question_id = %(question_id)s AND m.id = %(message_id)s AND m.kind = 'answer'
+          AND NOT EXISTS (SELECT 1 FROM interview_session_messages later
+              WHERE later.interview_session_id = m.interview_session_id AND later.position > m.position)""",
+        {**params, **row},
+    ).fetchone()
+    if answer is None:
+        raise ValueError("Retry answer unavailable")
+    return answer["position"]
+
+
+def _dialogue(cursor, params, *, before_position=None):
     return cursor.execute(
         """SELECT m.question_id::text, m.kind, m.content, m.acknowledgement,
         q.position AS question_position, q.skipped_at
@@ -129,8 +148,9 @@ def _dialogue(cursor, params):
           ON q.id = m.question_id AND q.interview_session_id = m.interview_session_id
         JOIN interview_sessions s ON s.id = m.interview_session_id
         WHERE s.user_id = %(user_id)s AND m.interview_session_id = %(interview_id)s AND m.kind IN ('opening','answer','follow_up')
+          AND (%(before_position)s::integer IS NULL OR m.position < %(before_position)s)
         ORDER BY m.position""",
-        params,
+        {**params, "before_position": before_position},
     ).fetchall()
 
 
@@ -187,7 +207,7 @@ def read_interview_input(connection, claim):
             if claim.kind == "transcription":
                 payload = TranscriptionPayload(recording_id=row["recording_id"])
             else:
-                messages = _dialogue(cursor, params)
+                messages = _dialogue(cursor, params, before_position=_retry_answer_position(cursor, row, params))
                 current = [
                     {"kind": m["kind"], "content": _spoken(m)}
                     for m in messages
@@ -245,8 +265,9 @@ def read_interview_input(connection, claim):
                     recording_id=row["recording_id"],
                     expected_revision=row["expected_revision"],
                     question=question["content"],
-                    # Mirrors Interviews::AcceptTurnService.final_answer?; both test the same cases.
-                    final_answer=question["accepted_answer_count"] + 1 >= row["answer_cap"],
+                    # Replacement reuses its saved answer slot; an ordinary turn adds one.
+                    # Continue applies Rails' cap to that same accepted-answer count.
+                    final_answer=question["accepted_answer_count"] + (0 if row["message_id"] else 1) >= row["answer_cap"],
                     current_dialogue=current,
                     earlier_dialogue=EarlierDialogue(
                         version=1,

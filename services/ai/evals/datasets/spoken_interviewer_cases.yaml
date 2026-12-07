@@ -7,6 +7,10 @@
     decision: continue
     acknowledgement: null
     reply: How did you measure the shorter waiting time?
+    coaching:
+      strengths: [You gave a concrete improvement and a measurable result.]
+      improvements: [Explain how you measured the waiting time.]
+      example_answer: I used a shared calendar and cut appointment waiting time by fifteen minutes, measured by [your method].
   relevant_terms: [measure, waiting]
   acknowledgement_terms: []
 - name: continuity
@@ -19,6 +23,10 @@
     decision: continue
     acknowledgement: null
     reply: What did you change after reviewing those results?
+    coaching:
+      strengths: [You described a measurement period and a concrete result.]
+      improvements: [Make your own contribution distinct from the team's work.]
+      example_answer: After I introduced the shared scheduling calendar, we tracked cancellations for four weeks and saw a twenty percent drop. My part in tracking the results was [your action].
   relevant_terms: [results]
   acknowledgement_terms: []
 - name: enough-detail
@@ -31,6 +39,10 @@
     decision: advance
     acknowledgement: null
     reply: null
+    coaching:
+      strengths: [You described your actions and checked the customer's satisfaction.]
+      improvements: [Explain the booking problem briefly so your actions have context.]
+      example_answer: A customer had [the booking problem]. I listened, fixed the booking and confirmed they were satisfied. They returned and thanked our team.
   relevant_terms: []
   acknowledgement_terms: []
 - name: practical-follow-up
@@ -41,6 +53,10 @@
     decision: continue
     acknowledgement: null
     reply: How did you check that the reporting prototype worked?
+    coaching:
+      strengths: [You named a concrete contribution under a deadline.]
+      improvements: [Explain how you checked that the prototype worked.]
+      example_answer: I built a reporting prototype in the existing application to meet the deadline. I checked it by [your test or validation] and observed [the result].
   relevant_terms: [check, prototype]
   acknowledgement_terms: []
 - name: candidate-clarifying-question
@@ -51,5 +67,9 @@
     decision: continue
     acknowledgement: null
     reply: Let's say it's a database of customer orders. With that in mind, how would you connect the agent to it?
+    coaching:
+      strengths: [You identified a missing data-source assumption.]
+      improvements: [Ask one direct clarification before describing the workflow.]
+      example_answer: What kind of business data source should I assume, such as a relational database or a vector store?
   relevant_terms: [database]
   acknowledgement_terms: []

@@ -15,7 +15,7 @@ const body = 'I rebuilt the deployment checks and reduced failed releases.'
 const entry = { __typename: 'CareerReference' as const, sourceType: 'ExperienceHighlight', sourceId: 'highlight', title: 'Engineer at Acme', body }
 const saved: Saved = { __typename: 'InterviewCareerReferences', id: 'references', status: 'queued', canRetry: true, attemptCount: 1, aiTaskId: 'task', deadline: '2099-01-01T00:00:00Z', references: [] }
 const message = { __typename: 'InterviewSessionMessage', id: 'opening', questionId: 'question', kind: 'opening', position: 0,
-  content: 'Describe an improvement you made.', avoided: false, acknowledgement: null, spokenContent: 'Describe an improvement you made.', clarification: null, careerReferences: null } as InterviewSnapshotFragment['messages'][number]
+  content: 'Describe an improvement you made.', avoided: false, acknowledgement: null, spokenContent: 'Describe an improvement you made.', coaching: {}, clarification: null, careerReferences: null } as InterviewSnapshotFragment['messages'][number]
 function renderReferences(record: Saved | null = null, mocks: MockLink.MockedResponse[] = [], ownerId = "owner") {
   return renderPage({ path: '/test', url: '/test', mocks, element: <><textarea aria-label="Your answer" defaultValue="My own answer" /><InterviewCareerReferences ownerId={ownerId} interviewId="interview" message={{ ...message, careerReferences: record }} disabled={false} /></> })
 }

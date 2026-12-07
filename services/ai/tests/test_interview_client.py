@@ -343,6 +343,27 @@ def test_acceptance_preserves_optional_acknowledgement_without_changing_legacy_p
     assert {key: value for key, value in requests[1].items() if key != "acknowledgement"} == requests[0]
 
 
+def test_acceptance_sends_text_coaching_only_when_supplied():
+    requests = []
+    coaching = {"strengths": ["A clear action."], "improvements": ["Add your result."],
+                "example_answer": "I repaired the booking system and [your result]."}
+
+    def respond(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, json={"revision": 1})
+
+    async def check():
+        async with RailsInterviewClient("http://api:3000", "secret", transport=httpx.MockTransport(respond)) as client:
+            values = {"transcript": "I repaired the booking system.", "decision": "advance", "reply": None}
+            await client.accept(Claim.model_validate(CLAIM), **values)
+            await client.accept(Claim.model_validate(CLAIM), **values, coaching=coaching)
+
+    run(check())
+    assert "coaching" not in requests[0]
+    assert requests[1]["coaching"] == coaching
+    assert {key: value for key, value in requests[1].items() if key != "coaching"} == requests[0]
+
+
 @pytest.mark.parametrize("omitted", [False, True])
 def test_twelfth_question_can_restore_or_omit_all_eleven_earlier_questions(omitted):
     from tests.test_interview_executor import claim as turn_claim

@@ -1,10 +1,11 @@
 /** The signed-in account menu: who is signed in (name if set, email), account security and data, light/dark theme, and sign out.
- * Sits at the right of the signage band; phones show an icon instead of the email. Signing out
+ * Sits at the right of the signage band and shows the user's name, or their email if they gave no
+ * name; phones show an icon instead. Signing out
  * replaces the session; a failure stays visible next to the menu.
  */
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { ChevronDown, LogOut, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react'
+import { ChevronDown, CreditCard, LogOut, Moon, ShieldCheck, Sun, UserRound } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useAuth } from '@/features/auth/useAuth'
@@ -35,7 +36,7 @@ export function AccountMenu() {
         <DropdownMenuTrigger asChild>
           <Button variant="ghost" className="account-menu-trigger" aria-label="Account menu">
             <UserRound className="account-menu-icon" aria-hidden />
-            <span className="account-menu-email">{user?.email ?? 'Account'}</span>
+            <span className="account-menu-email">{user?.name?.trim() || user?.email || 'Account'}</span>
             <ChevronDown className="account-menu-email" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -47,6 +48,9 @@ export function AccountMenu() {
           </DropdownMenuLabel>}
           <DropdownMenuItem asChild>
             <Link to="/account/security"><ShieldCheck aria-hidden /> Account and data</Link>
+          </DropdownMenuItem>
+          <DropdownMenuItem asChild>
+            <Link to="/account/billing"><CreditCard aria-hidden /> Plan &amp; billing</Link>
           </DropdownMenuItem>
           <DropdownMenuItem onSelect={toggleTheme}>
             {theme === 'dark' ? <Sun aria-hidden /> : <Moon aria-hidden />} Switch to {nextTheme} theme

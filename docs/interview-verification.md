@@ -37,15 +37,11 @@ Earlier stopped-runtime descriptions below are historical checkpoints.
 
 # Independent interview limits — 21 October 2026
 
-Spoken interviews now have their own per-user allowance: $3/month, 30 session starts/hour,
-and three concurrent operations. These are independently configurable with
-`INTERVIEW_MONTHLY_BUDGET_USD`, `INTERVIEW_SESSIONS_PER_HOUR`, and
-`INTERVIEW_MAX_IN_FLIGHT_OPERATIONS`. General AI usage and general per-user overrides do not
-consume or change interview allowances; interview preparation/turn/speech work does not
-consume general budgets, hourly starts or concurrency. The public usage summary now combines
-general and spoken interview bills and sums their monthly allowances; allowance checks retain
-their separate spending scopes. Backend combined summaries include incomplete markers from
-both scopes. Written interview Q&A stays general.
+Spoken interviews have their own per-user hourly-start and in-flight limits, configured by
+`INTERVIEW_SESSIONS_PER_HOUR` and `INTERVIEW_MAX_IN_FLIGHT_OPERATIONS`. Interview
+preparation/turn/speech work does not consume general hourly starts or concurrency. (Later change:
+monthly budgets were replaced by one hidden daily spend cap shared by general AI and interviews; see
+[AI safety and usage](architecture/ai-safety-and-usage.md#usage-limits).) Written interview Q&A stays general.
 Every provider bill and unknown marker remains recorded; the separate paid-verification stop
 below is unchanged.
 
@@ -419,8 +415,8 @@ speech US$0.60/million input text tokens and US$12/million output audio tokens
 ([speech model](https://developers.openai.com/api/docs/models/gpt-4o-mini-tts)).
 [Jev model pricing](https://docs.typesafe.ai/models) was checked as well. The approved model
 names were preserved. Official documentation describes TTS retirement on 6 January 2027;
-no replacement was selected. The cumulative US$5 allowance is a target with conservative
-reservations and actual reconciliation, not a provider-side guaranteed ceiling.
+no replacement was selected. Conservative reservations and actual reconciliation are
+recorded on the ledger; they are not a provider-side guaranteed ceiling and do not block calls.
 
 ## Bounded manual use
 
@@ -428,10 +424,9 @@ Use [the real browser QA guide](interview-real-qa.md) for authorized manual test
 `cg-interview-12-paid`. Public scripted sessions are retired. Offline deterministic recovery
 checks remain available through [the recovery guide](interview-recovery.md).
 
-The original unknown observation remains counted at its reserved estimate and is the only
-human-reviewed admission exception. Any new unknown observation stops further paid calls.
-Never enable paid processing on the former fake QA database, reset or copy the paid ledger,
-or add reviewed observation IDs automatically. The cumulative US$5 target remains unchanged.
+Unknown observations stay on the ledger at their reserved estimates and do not stop other
+paid calls. Never enable paid processing on the former fake QA database, or reset or copy
+the paid ledger.
 
 Review aggregate ledger state and all pending real operations **before** starting execution.
 The separate conservative diagnostic runner, `script/interview_paid_check.sh`,

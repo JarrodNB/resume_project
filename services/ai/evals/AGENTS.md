@@ -8,8 +8,6 @@ score attached, so runs can be compared across prompt and model changes.
 
 ## Contents
 
-- `run_job_preference_evals.py` / `datasets/job_preference_cases.yaml` — eight synthetic native-JEV probability cases; `--batch-smoke` runs a three-listing/three-preference batch plus one ten-preference boundary listing (four calls), with independent probability bands/order and actual usage/duration; no screening or subjective judge.
-
 - `run_report.py` — optional report CLI for every suite; one model or aligned two-model comparison.
   Prints results by default; `--save` writes to docs/evals, and `--output-dir` saves elsewhere.
   Save reports only when the user requests them;
@@ -139,20 +137,21 @@ score attached, so runs can be compared across prompt and model changes.
 ## Local Rules
 
 - `datasets/interview_questions_cases.yaml` / `datasets/interview_feedback_cases.yaml` —
-  twenty-three question cases and eighteen feedback cases for general/technical/knowledge full sets and replacements,
-  software and nonsoftware practical work, sparse education, complete/incomplete stories, no matching example,
-  uncertain/negative outcomes, introductions, and legacy goals/development questions.
+  thirty-six question cases and twenty-four feedback cases for all five written types, full sets and replacements,
+  software and nonsoftware practical work, software hypothetical workplace behavior (full sets and replacements),
+  neighboring technical and past-behavior scope controls, sparse education, complete/incomplete stories, no matching example,
+  uncertain/negative outcomes, active Plain text/CAR/CARL/STAR formats, introductions, honest goals/development answers, proposed approaches, and missing intentions.
   Knowledge cases cover Python, nontechnology food safety, sparse historical source comparison,
   distinct replacement intents, incorrect answer correction, and accurate but incomplete answers.
   Structured saved-career-context cases preserve requirement context without treating it as personal evidence.
   The knowledge accuracy judge checks corrections; scope-aware example grounding permits subject facts while forbidding invented experience.
 - `interview_evaluators.py` — deterministic structure, evidence, and placeholder checks.
-  Recent-practice cases cover full sets across all three types, including sparse context.
+  Recent-practice cases cover full sets across all five types, including sparse context.
   The recent-practice variety rubric is a quality signal, never a production acceptance gate.
 - `interview_eval_reporting.py` — input-aware Pydantic Evals judging and Logfire scores;
   `interview_judge.py` submits all applicable rubrics in one attempt with independent
   `EVAL_JUDGE_MODEL` configuration. Output and HTTP retries are disabled; case errors
-  make the runner fail. Knowledge accuracy is omitted for general/technical inputs,
+  make the runner fail. Knowledge accuracy is omitted for nonknowledge inputs,
   so its aggregate is knowledge-only. Instructions live in the prompts package.
   Reports include raw output JSON so bracket placeholders can be checked without terminal
   markup. Feedback placeholder expectations live in metadata, outside agent/judge inputs;
@@ -216,5 +215,22 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   Prints JSON; only `--output PATH` saves a report. Evaluation does not change interview behavior.
 
 - `run_chat_evals.py` / `chat_evaluators.py` — synthetic career chat and rolling-memory cases through the production guarded adapter. Deterministic continuity/outcome/honesty signals; no Rails writes, actual synthetic provider receipts retained; paid runs are explicit.
+  Fake MCP readers record which tools reached them; `required_tool_calls` / `forbidden_tool_calls`
+  score tool use. Cases cover more saved jobs than the prompt's five recent ones (list, then summary),
+  empty and multi-section career libraries, and saved practice questions (list, then read one
+  answer with current or out-of-date feedback). Run `python -m evals.run_chat_evals`.
 
 - `run_summary_generation_evals.py` / `datasets/summary_generation_cases.yaml` — three synthetic missing-summary cases through the reference-only handler with execution-local synthetic evidence (no database), retaining production screening/generation; citation contract and independent faithfulness/usefulness judge. Prints results; run with `python -m evals.run_summary_generation_evals`. No broad quality claim from this bounded sample.
+
+- `run_live_interviewer_evals.py` / `datasets/live_interviewer_cases.yaml` — eight synthetic live-interview moments
+  (a finished answer, a clarifying question, a skip, a start-over, a request to stop, a question-only turn then a skip, a mid-answer pause, "how am I doing?" after an answer) run through the production
+  live agent (question tasks, tools, prompts, `gpt-realtime-2.1-mini`) in text mode with a recording Rails stand-in.
+  Deterministic `ToolChoice` scores the tools called for the last turn (none for a question)
+  and, where a case says, `answered` on the move-on or end call. Paid by default, about
+  US$0.01 a run (it prints the cost); it measures tool choice only, not speech or coaching quality. `--offline` checks
+  the fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_interviewer_evals`.
+- `run_interview_preparation_evals.py` / `datasets/interview_preparation_cases.yaml` — four synthetic candidates run through the
+  production spoken-interview preparation agent, each with questions practised in earlier interviews (mostly for other jobs).
+  An independent judge scores `recent_theme_avoided` (no recent theme asked again in other words) and `role_fit`.
+  Paid, a few cents a run. `docker compose run --rm ai-worker python -m evals.run_interview_preparation_evals`.
+- `run_interview_memory_anchor_evals.py` checks three synthetic fixtures offline by default; `--live` invokes the production anchor agent once per case. Covers behavioral labels, knowledge without forced story labels, and uncertain outcomes. Offline fixture success does not establish model quality.

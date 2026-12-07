@@ -5,29 +5,58 @@
 import { useEffect, useRef, useState } from 'react'
 import { useApolloClient, useMutation, useQuery, useSubscription } from '@apollo/client/react'
 import SparkMD5 from 'spark-md5'
-import type { InterviewSetupInput, InterviewSnapshotFragment } from '@/graphql/generated/graphql'
+import { PLAN_ENDED_ERROR_CODE, PlanEndedError } from '@/lib/planEnded'
+import type { ConversationModeEnum, InterviewSetupInput, InterviewSnapshotFragment } from '@/graphql/generated/graphql'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
-import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, RETRY_OPERATION, START_INTERVIEW, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, CANCEL_RECORDED_TRANSCRIPTION, SKIP_QUESTION, CONTINUE_INTERVIEW } from './interviewOperations'
+import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, RETRY_OPERATION, START_INTERVIEW, START_INTERVIEW_FROM, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, CANCEL_RECORDED_TRANSCRIPTION, SKIP_QUESTION, CONTINUE_INTERVIEW } from './interviewOperations'
 import type { TranscriptionMode } from './transcriptionCapture'
 import { clearPendingSubmission, loadPendingSubmission, savePendingSubmission, type PendingSubmission } from './pendingSubmission'
 
 class RejectedSubmission extends Error {}
 
-function requirePayload<T extends { errors: string[] }>(payload: T | null | undefined): T {
+function requirePayload<T extends { errors: string[]; errorCode?: string | null }>(payload: T | null | undefined): T {
   if (!payload) throw new Error('No response was received. Check saved status before trying again.')
+  if (payload.errorCode === PLAN_ENDED_ERROR_CODE) throw new PlanEndedError()
   if (payload.errors.length) throw new Error(payload.errors.join(' '))
   return payload
 }
 
 export function useStartInterview() {
   const [mutate, { loading }] = useMutation(START_INTERVIEW)
+  const [mutateFrom, { loading: loadingFrom }] = useMutation(START_INTERVIEW_FROM)
   const [error, setError] = useState<string | null>(null)
-  async function start(careerFocus = "", setup: InterviewSetupInput = { questionCount: 8, questionFormat: 'mixed' }, jobId?: string) {
+  const [errorCode, setErrorCode] = useState<string | null>(null)
+  /** Starts preparation; `conversationMode` is `TURN_BASED` (default) or `LIVE`. */
+  async function start(careerFocus = "", setup: InterviewSetupInput = { questionCount: 8, questionFormat: 'mixed' }, jobId?: string, conversationMode: ConversationModeEnum = 'TURN_BASED') {
     setError(null)
-    try { return requirePayload((await mutate({ variables: { careerFocus: careerFocus.trim() || null, setup, ...(jobId ? { jobId } : {}) } })).data?.startInterview).interview?.id ?? null }
+    setErrorCode(null)
+    try {
+      const payload = (await mutate({ variables: { careerFocus: careerFocus.trim() || null, setup, conversationMode, ...(jobId ? { jobId } : {}) } })).data?.startInterview
+      if (payload?.errors.length) setErrorCode(payload.errorCode ?? null)
+      return requirePayload(payload).interview?.id ?? null
+    }
     catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); return null }
   }
-  return { start, loading, error }
+  /** Starts a turn-based interview with the same setup, saved job and career focus as the owned
+   * interview `fromInterviewId`; Rails copies them (and ends that interview's live room if it was
+   * one), so only the id is sent. */
+  async function startFrom(fromInterviewId: string) {
+    setError(null)
+    setErrorCode(null)
+    try {
+      const payload = (await mutateFrom({ variables: { fromInterviewId } })).data?.startInterview
+      if (payload?.errors.length) setErrorCode(payload.errorCode ?? null)
+      return requirePayload(payload).interview?.id ?? null
+    }
+    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); return null }
+  }
+  return { start, startFrom, loading: loading || loadingFrom, error, errorCode }
+}
+
+/** Time allowed to upload a recording. Slow connections need more than a fixed minute for a
+ * two-minute answer, so allow at least 16 KB/s (the recording's own 128 kbps bitrate). */
+export function recordingUploadTimeout(bytes: number) {
+  return Math.max(60_000, Math.ceil(bytes / 16_000) * 1000)
 }
 
 export function useInterviewSession(id: string, ownerId: string) {
@@ -61,6 +90,7 @@ export function useInterviewSession(id: string, ownerId: string) {
   const retainedText = useRef<{ submissionKey: string; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [errorCode, setErrorCode] = useState<string | null>(null)
   const [pending, setPending] = useState<PendingSubmission | null>(() => loadPendingSubmission(ownerId, id))
   const [selectedRetry, setSelectedRetry] = useState<string | null>(null)
   const interview = query.data?.interviewSession ?? null
@@ -97,9 +127,13 @@ export function useInterviewSession(id: string, ownerId: string) {
 
   function forgetPending() { clearPendingSubmission(ownerId, id); setPending(null); retainedText.current = null }
   async function run(action: () => Promise<void>) {
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setErrorCode(null)
     try { await action(); return true }
-    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not complete this request. Check saved status.')); return false }
+    catch (cause) {
+      setErrorCode(cause instanceof PlanEndedError ? PLAN_ENDED_ERROR_CODE : null)
+      setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not complete this request. Check saved status.'))
+      return false
+    }
     finally { setBusy(false) }
   }
   function update(snapshot: InterviewSnapshotFragment | null | undefined) {
@@ -132,7 +166,13 @@ export function useInterviewSession(id: string, ownerId: string) {
     if (!grant) throw new Error('No recording upload was authorized.')
     const headers = grant.headers
     if (!headers || typeof headers !== 'object' || Array.isArray(headers) || !Object.values(headers).every((value) => typeof value === 'string')) throw new Error('The upload headers are invalid.')
-    const response = await fetch(grant.uploadUrl, { method: 'PUT', headers: headers as Record<string, string>, body: blob, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(60_000) })
+    let response: Response
+    try {
+      response = await fetch(grant.uploadUrl, { method: 'PUT', headers: headers as Record<string, string>, body: blob, credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(recordingUploadTimeout(blob.size)) })
+    } catch (cause) {
+      if (cause instanceof DOMException && cause.name === 'TimeoutError') throw new Error('Uploading your recording took too long. Check your connection, then choose Transcribe recording again.')
+      throw cause
+    }
     if (!response.ok) throw new Error('The recording upload failed. Try transcribing your recording again.')
     requirePayload((await register({ variables: { input: { interviewId: id, mediaId: grant.mediaId } } })).data?.registerInterviewRecording)
     return grant.mediaId
@@ -291,5 +331,5 @@ export function useInterviewSession(id: string, ownerId: string) {
       })
     } finally { skipping.current = false }
   }
-  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, unresolved, skipPending, retryOperationId, startAnswerRetry, cancelAnswerRetry, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, continueInterview, abandonInterview, skipQuestion }
+  return { interview, loading: query.loading, loadError: query.error, subscriptionError: subscription.error, busy, error, errorCode, unresolved, skipPending, retryOperationId, startAnswerRetry, cancelAnswerRetry, answer, answerText, transcribeRecording, cancelTranscription, checkSavedStatus, retryOperation, beginInterview, continueInterview, abandonInterview, skipQuestion }
 }

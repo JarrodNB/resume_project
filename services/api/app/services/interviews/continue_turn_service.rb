@@ -8,6 +8,8 @@ module Interviews
 
     # @return [ServiceResult<InterviewSession>] current owned interview after progression
     def call
+      live = TurnBasedOnly.refusal(@interview)
+      return live if live
       return failure("Invalid continuation") unless @operation_id.is_a?(String) &&
         @operation_id.match?(/\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/) &&
         @expected_revision.is_a?(Integer) && @expected_revision >= 0

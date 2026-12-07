@@ -1,12 +1,13 @@
-/** Confirmation links are captured before auth bootstrap and require an explicit submit. */
+/** Confirmation links are captured before auth bootstrap and verify automatically after bootstrap. */
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 import { AuthProvider } from './AuthProvider'
 import { VerifyEmailPage } from './VerifyEmailPage'
 import { captureConfirmationToken } from './confirmationLink'
 import { SignUpPage } from './SignUpPage'
+import { SignInPage } from './SignInPage'
 import { StrictMode } from 'react'
 
 vi.mock('./TurnstileWidget', async () => {
@@ -19,7 +20,7 @@ vi.mock('./TurnstileWidget', async () => {
 const issuedTurnstileTokens = vi.hoisted(() => ({ count: 0 }))
 
 afterEach(() => { vi.unstubAllGlobals(); history.replaceState(null, '', '/') })
-it('clears the fragment before bootstrap, waits for consent and does not sign in', async () => {
+it('clears the fragment before bootstrap, verifies automatically and does not sign in', async () => {
   history.replaceState(null, '', '/verify-email#confirmation_token=token-from-email')
   captureConfirmationToken()
   expect(location.hash).toBe('')
@@ -27,15 +28,32 @@ it('clears the fragment before bootstrap, waits for consent and does not sign in
     ? { user: null, csrfToken: 'csrf' } : { message: 'Email verified. You can now sign in.' })))
   vi.stubGlobal('fetch', fetcher)
   render(<StrictMode><MemoryRouter><AuthProvider><VerifyEmailPage /></AuthProvider></MemoryRouter></StrictMode>)
-  await screen.findByRole('button', { name: 'Verify email' })
   expect(screen.queryByRole('button', { name: 'Resend verification email' })).not.toBeInTheDocument()
-  expect(fetcher.mock.calls.every(([url]) => url.endsWith('/auth/session'))).toBe(true)
-  await userEvent.click(screen.getByRole('button', { name: 'Verify email' }))
   expect(await screen.findByText('Email verified. You can now sign in.')).toBeInTheDocument()
+  expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/auth/confirmation/verify'))).toHaveLength(1)
   expect(fetcher).toHaveBeenLastCalledWith(expect.stringContaining('/auth/confirmation/verify'), expect.objectContaining({
     method: 'POST', credentials: 'include', body: JSON.stringify({ confirmation_token: 'token-from-email' }),
   }))
   expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/sign-in')
+})
+
+it('says it is verified once and fills in the sign-in email without putting it in the URL', async () => {
+  history.replaceState(null, '', '/verify-email#confirmation_token=token-from-email')
+  captureConfirmationToken()
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => new Response(JSON.stringify(url.endsWith('/auth/session')
+    ? { user: null, csrfToken: 'csrf' } : { message: 'Email verified. You can now sign in.', email: 'new@example.com' }))))
+  render(<MemoryRouter initialEntries={['/verify-email']}><AuthProvider><Routes>
+    <Route path="/verify-email" element={<VerifyEmailPage />} />
+    <Route path="/sign-in" element={<SignInPage />} />
+  </Routes></AuthProvider></MemoryRouter>)
+  expect(await screen.findByRole('heading', { name: 'Email verified' })).toBeInTheDocument()
+  // The visible page says it once (heading and subtitle); the status line is for screen readers.
+  expect(screen.getByRole('status')).toHaveClass('sr-only')
+  const signIn = screen.getByRole('link', { name: 'Sign in' })
+  expect(signIn).toHaveAttribute('href', '/sign-in')
+  await userEvent.setup().click(signIn)
+  expect(await screen.findByLabelText('Email')).toHaveValue('new@example.com')
+  expect(screen.getByLabelText('Password')).toHaveValue('')
 })
 
 it('shows signup next steps without creating an authenticated session', async () => {
@@ -103,10 +121,9 @@ it('lets signed-in users verify without switching their account, cancel and requ
   vi.stubGlobal('fetch', fetcher)
   render(<MemoryRouter><AuthProvider><VerifyEmailPage /></AuthProvider></MemoryRouter>)
   const user = userEvent.setup()
-  await user.click(await screen.findByRole('button', { name: 'Verify email' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('invalid or expired')
   await user.click(screen.getByRole('button', { name: 'Cancel' }))
-  expect(screen.queryByRole('button', { name: 'Verify email' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Resend verification email' })).toBeInTheDocument()
   expect(fetcher).toHaveBeenCalledTimes(2)
 })
@@ -121,11 +138,11 @@ it('blocks duplicate verification submissions and allows a retry after network f
   vi.stubGlobal('fetch', fetcher)
   render(<MemoryRouter><AuthProvider><VerifyEmailPage /></AuthProvider></MemoryRouter>)
   const user = userEvent.setup()
-  await user.dblClick(await screen.findByRole('button', { name: 'Verify email' }))
+  await user.dblClick(await screen.findByRole('button', { name: 'Verifying…' }))
   expect(screen.getByRole('button', { name: 'Verifying…' })).toBeDisabled()
   expect(fetcher).toHaveBeenCalledTimes(2)
   fail(new TypeError('offline'))
   expect(await screen.findByRole('alert')).toHaveTextContent('Could not reach the server')
-  await user.click(screen.getByRole('button', { name: 'Verify email' }))
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
   expect(await screen.findByRole('status')).toHaveTextContent('Email verified')
 })

@@ -6,6 +6,18 @@ Add nested instructions only where a module needs rules beyond its parent.
 
 Before planning or implementing, fetch origin and compare HEAD with origin/develop. Report stale code before making architectural recommendations.
 
+**In cloud sessions (Claude or Codex), always work from the latest `develop`.** A cloud checkout
+can be older than `develop`: it may have been cloned before the latest merge, or its session
+branch may be left over from a PR that has since merged. At the start of every task:
+
+1. Run `git fetch origin`.
+2. If your branch has no commits of its own, bring it up to date with
+   `git merge --ff-only origin/develop`. Start any new branch from `origin/develop`
+   (`git switch -c claude/<topic> origin/develop`).
+3. If your branch's PR has already merged, restart the branch from `origin/develop` before new work.
+
+Fetch again before opening a PR, and merge `origin/develop` into your branch if it has moved.
+
 ## Branches and releases
 
 Careerdrafter is in production (careerdrafter.app, live since 2026-11-20).
@@ -18,6 +30,12 @@ Careerdrafter is in production (careerdrafter.app, live since 2026-11-20).
 - Both branches are protected: a PR is required, with no force pushes or deletions. Never commit
   or PR to `master` directly, even for a production fix. Fix it on a branch from `develop` and
   release it, or the branches drift apart and PRs start to conflict.
+- **Never commit on, or push to, `develop` or `master`, even when asked to "commit" or "push".**
+  Admin accounts can bypass the PR requirement, so GitHub may accept a direct push; that does not
+  make it allowed, and a force push to undo it is refused. If you are on `develop` or `master`
+  when asked to commit, first create a branch (`git switch -c claude/<topic>` or `codex/<topic>`),
+  commit there, push that branch and open a PR into `develop`. "Push" means push the feature
+  branch.
 - **No feature switches.** Do not add environment variables that turn a feature on or off.
   Features are always on. Environment variables are for real configuration: keys, secrets,
   addresses and limits.
@@ -38,7 +56,7 @@ First milestone: the AI engineering core (see `docs/mvp_plan.md`).
 | `apps/web/`          | React (Vite + TypeScript) app, Apollo GraphQL client           |
 | `apps/landing/`      | Marketing landing page that redirects into the app             |
 | `services/api/`      | Rails API: GraphQL, auth, core domain, service objects         |
-| `services/ai/`       | Python HTTP execution, SQS workers and the `ai-mcp` tool server: models, memory, Logfire |
+| `services/ai/`       | Python HTTP execution, SQS workers, the `ai-mcp` tool server and the `ai-live` LiveKit interviewer: models, memory, Logfire |
 | `infra/`             | Local ElasticMQ/Postgres config; Terraform and production Compose are planned |
 | `docs/`              | Architecture, MVP plan, decisions                              |
 | `GLOSSARY.md`        | Shared domain terms                                            |
@@ -125,8 +143,15 @@ keep headers accurate as behavior changes, and avoid a repository-wide header re
   scoped exceptions: the shared AI-service FastAPI runtime claims durable Rails-owned
   operations over authenticated internal HTTP and runs them asynchronously using the
   same execution runner, leases and recovery jobs. Browser requests never wait for
-  model execution. Chat opts into the shared streaming layer; interviews retain final
-  results. See docs/architecture/interview-sessions.md and docs/architecture/chat.md.
+  model execution. Chat and interview answer turns opt into the shared streaming layer;
+  Rails still accepts only the final result. See docs/architecture/interview-sessions.md and docs/architecture/chat.md.
+- Live interviews are a second interview exception. The `ai-live` LiveKit Agents worker talks to
+  the realtime model directly while the candidate speaks. The model runs the conversation; its tools
+  and the agent record what happened (prompts, answers, feedback, progress, heartbeats, finish) to
+  Rails over the authenticated internal
+  `live_connections` endpoints as it goes. Rails does not approve each turn, but it stays the
+  source of truth: it saves every record, refuses stale or ended connections, and enforces the
+  time limits. See [live conversation mode](docs/architecture/interview-sessions.md#live-conversation-mode).
 - All LLM calls go through the AI service and are traced in Logfire. One exception: Rails
  embeds career library entries and saved interview Q&A itself (OpenAI embeddings API,
  `CareerLibrary::SyncLibraryEmbeddingsJob` and `InterviewPrep::SyncQuestionEmbeddingJob`),

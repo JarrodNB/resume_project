@@ -25,7 +25,6 @@ module Accounts
           chat_conversations: chat_conversations,
           interview_question_sets: interview_question_sets,
           interview_sessions: interview_sessions,
-          job_preferences: job_preferences,
           avoided_interview_questions: pick(@user.avoided_interview_questions, :question_text, :created_at)
         }
       end
@@ -79,13 +78,14 @@ module Accounts
     end
 
     def interview_question_sets
-      @user.interview_question_sets.includes(:questions).map do |set|
+      @user.interview_question_sets.includes(:questions, :retired_questions).map do |set|
         set.slice(:number, :set_type, :created_at)
-          .merge(questions: pick(set.questions, :question_text, :answer_text, :feedback))
+          .merge(questions: pick(set.questions.to_a + set.retired_questions.to_a, :question_text, :answer_text, :answer_format, :answer_drafts, :memory_anchor, :feedback, :retired_at))
       end
     end
 
-    # Expired sessions keep only placeholders, so leave their dialogue out.
+    # Expired sessions keep only placeholders, so leave their dialogue out. A live interview's spoken
+    # coaching feedback is saved per question, so it is listed with the question it was given for.
     def interview_sessions
       @user.interview_sessions.includes(:questions, :messages, :feedback).map do |interview|
         details = interview.slice(:interview_type, :status, :career_focus, :created_at, :completed_at, :expires_at)
@@ -93,12 +93,9 @@ module Accounts
 
         details.merge(questions: interview.questions.map(&:content),
           messages: pick(interview.messages, :kind, :content, :coaching, :created_at),
+          live_feedback: interview.questions.select(&:live_feedback).map { |question| { question: question.content, feedback: question.live_feedback } },
           feedback: interview.feedback&.content)
       end
-    end
-
-    def job_preferences
-      @user.job_preference_profile&.slice(:confirmed_criteria, :draft_criteria, :updated_at)
     end
 
     def pick(records, *fields)

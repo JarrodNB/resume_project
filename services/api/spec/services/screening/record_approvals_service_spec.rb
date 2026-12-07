@@ -22,8 +22,8 @@ RSpec.describe Screening::RecordApprovalsService do
 
   it "reads each type's allowed fields from its model" do
     expect(described_class::RECORD_TYPES.transform_values { |entry| entry[:fields] }).to eq(
-      "job_preference_criterion" => %w[text], "job_board_listing" => %w[passages],
       "interview_question" => %w[question_text answer_text],
+      "avoided_interview_question" => %w[question_text],
       "job" => %w[title company location description requirements responsibilities nice_to_haves],
       "gap_response" => %w[requirement body], "user" => %w[summary],
       "experience" => %w[company title location description], "experience_highlight" => %w[content],
@@ -64,7 +64,7 @@ RSpec.describe Screening::RecordApprovalsService do
     it "does not approve text edited after the fingerprint was taken" do
       project = create(:project, user: user, name: "Old name")
       report = receipt("project", project, [ "name" ])
-      Projects::UpdateProjectService.call(project: project, attributes: { name: "New name" })
+      CareerLibrary::SaveLibraryEntryService.call(user: project.user, kind: :project, entry: project, attributes: { name: "New name" })
       expect(record([ report ])).to be_success
       expect(project.reload.screened_fields).to eq([])
     end
@@ -164,11 +164,12 @@ RSpec.describe Screening::RecordApprovalsService do
     let(:question) do
       question_set.questions.create!(position: 1, question_text: "Describe a challenge?", answer_text: "I led a team.", answer_revision: 1)
     end
-    let(:snapshot) do
-      question.attributes.slice("question_text", "answer_text", "question_revision", "answer_revision")
-        .merge("question_id" => question.id, "question_set_id" => question_set.id)
+    let(:command) do
+      question.attributes.slice("question_revision", "answer_revision")
+        .merge("source_version" => 1, "set_type" => question_set.set_type,
+          "question_id" => question.id, "question_set_id" => question_set.id)
     end
-    let(:task) { create(:ai_task, user: user, subject: question, task_type: "review_interview_answer", input: snapshot) }
+    let(:task) { create(:ai_task, user: user, subject: question, task_type: "review_interview_answer", input: command) }
 
     def question_receipt(item = question, fields = %w[question_text answer_text])
       receipt("interview_question", item, fields,
@@ -184,7 +185,7 @@ RSpec.describe Screening::RecordApprovalsService do
       report = question_receipt
       task
       InterviewPrep::SaveAnswerService.call(question: question, answer_text: "Edited")
-      InterviewPrep::SaveAnswerService.call(question: question, answer_text: snapshot["answer_text"])
+      InterviewPrep::SaveAnswerService.call(question: question, answer_text: "I led a team.")
       expect(record([ report ], ai_task: task)).to be_success
       expect(question.reload.screened_fields).to eq([ "question_text" ])
 
@@ -194,20 +195,19 @@ RSpec.describe Screening::RecordApprovalsService do
       expect(question.reload.screened_fields).to eq([])
     end
 
-    it "matches the task snapshot as well as the current value" do
+    it "rejects a fingerprint from before a source edit" do
       task
+      report = question_receipt
       question.update!(answer_text: "Newer answer")
-      expect(record([ question_receipt ], ai_task: task)).to be_success
+      expect(record([ report ], ai_task: task)).to be_success
       expect(question.reload.screened_fields).to eq([ "question_text" ])
     end
 
     describe "regeneration" do
       let!(:peer) { question_set.questions.create!(position: 2, question_text: "Describe a win?", answer_text: "I shipped.", answer_revision: 1) }
       let(:regeneration) do
-        peer_snapshot = peer.attributes.slice("question_text", "answer_text", "question_revision", "answer_revision")
-          .merge("question_id" => peer.id, "question_set_id" => question_set.id)
         create(:ai_task, user: user, subject: question, task_type: "regenerate_interview_question",
-          input: snapshot.merge("other_questions" => [ peer.question_text ], "other_question_snapshots" => [ peer_snapshot ]))
+          input: command.merge("peer_revisions" => { peer.id => peer.question_revision }))
       end
 
       it "approves question text on the target and peers but never answers" do
@@ -216,11 +216,51 @@ RSpec.describe Screening::RecordApprovalsService do
         expect(peer.reload.screened_fields).to eq([ "question_text" ])
       end
 
-      it "rejects a peer whose snapshot text disagrees with other_questions" do
-        regeneration.input["other_questions"] = [ "Different text?" ]
-        regeneration.save!
+      it "rejects an unselected peer" do
+        regeneration.update!(input: regeneration.input.merge("peer_revisions" => {}))
         expect(record([ question_receipt(peer) ], ai_task: regeneration)).to be_success
         expect(peer.reload.screened_fields).to eq([])
+      end
+    end
+
+    describe "chat acceptance" do
+      def record_for_chat(reports, owner: user)
+        described_class.call(user: owner, reports: reports, context: :chat)
+      end
+
+      it "approves the owner's active question text and answer at their current revisions" do
+        expect(record_for_chat([ question_receipt ])).to be_success
+        expect(question.reload.screened_fields).to match_array(%w[question_text answer_text])
+      end
+
+      it "ignores another user's question" do
+        expect(record_for_chat([ question_receipt ], owner: create(:user))).to be_success
+        expect(question.reload.screened_fields).to eq([])
+      end
+
+      it "ignores a retired question" do
+        report = question_receipt
+        question.update!(retired_at: Time.current, position: nil)
+        expect(record_for_chat([ report ])).to be_success
+        expect(question.reload.screened_fields).to eq([])
+      end
+
+      it "gives stale text or revisions no approval" do
+        edited = question_receipt(question, [ "question_text" ])
+        question.update!(question_text: "Describe a different challenge?")
+        wrong_question = question_receipt.merge("revision" => { "question_revision" => question.question_revision + 1,
+                                                                "answer_revision" => question.answer_revision })
+        wrong_answer = question_receipt.merge("revision" => { "question_revision" => question.question_revision,
+                                                              "answer_revision" => question.answer_revision + 1 })
+        expect(record_for_chat([ edited, wrong_question, question_receipt.except("revision") ])).to be_success
+        expect(question.reload.screened_fields).to eq([])
+        expect(record_for_chat([ wrong_answer ])).to be_success
+        expect(question.reload.screened_fields).to eq([ "question_text" ])
+      end
+
+      it "needs the chat context" do
+        expect(record([ question_receipt ])).to be_success
+        expect(question.reload.screened_fields).to eq([])
       end
     end
 

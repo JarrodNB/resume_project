@@ -264,9 +264,11 @@ The workspace is a column: signage band, then the section's tab row (only when t
 
 Side gutters step down with the screen: 48px on wide screens, 28px under 1200px, 24px under 900px, 16px under 600px. The band and tab row use the same gutters, so their left edges line up with the page.
 
-Every page starts with a page heading: title on the left, actions on the right, then a 2px ink rule underneath. On Home the rule moves down to the top of the AI work strip instead.
+Every page starts with a page heading: title on the left, actions on the right, then a 2px ink rule underneath. On Home the rule moves down to the top of the stage line instead.
 
-Home's board is five equal columns (at least 210px each) with 16px between them. Each column starts with its station on the shared line, and the job tiles stack under it 12px apart. On narrow laptops the board scrolls sideways rather than squeezing. Under 640px it becomes one column: each station turns into a row (bullet on the left, name beside it), the connecting track is hidden, and the jobs stack under it like a vertical list of stops.
+Home is an overview that stays the same size however many jobs are saved: the stage line, then two equal lanes with a 48px gap (stacked under 900px): "Do next" (at most six application steps that need the user, furthest along first, with a link to the rest) and "Practice" (unfinished interview, written-question progress and next step, jobs ready for interview practice). The AI work strip sits above the stage line. A second row holds "Library" (a 12px segmented grade bar: green looks good, ink could improve, red needs work, gray not reviewed; then the next step) and "This week" (seven day-stops on a 4px track, filled when something happened and today ringed, over four 28px counts). The board lives on the Jobs page, which also has a List/Board switch and a stage filter.
+
+The Jobs board is five equal columns (at least 210px each) with 16px between them. Each column shows its first eight tiles and a "Show more" button for the rest. Each column starts with its station on the shared line, and the job tiles stack under it 12px apart. On narrow laptops the board scrolls sideways rather than squeezing. Under 640px it becomes one column: each station turns into a row (bullet on the left, name beside it), the connecting track is hidden, and the jobs stack under it like a vertical list of stops.
 
 Under 900px the band's nav moves to its own second row that scrolls sideways, and the band stops being sticky. Under 900px all workspace buttons get a 44px minimum height for touch. Under 600px form fields use 16px text so phones don't zoom in.
 
@@ -332,10 +334,9 @@ Solid and square-shouldered, like a sign you can press.
 - AI work opens right under the selected detail in a 1.5px ink-bordered box, with the proposed revision on the left and the feedback form on the right. The selected row sits on `muted`. Under 900px it opens as a full-screen dialog instead.
 
 ### Station Line (Home signature)
-- Five stations across the top of the board, each a 42px ringed bullet holding its job count, with the stage name under it. An 8px ink track runs through every bullet.
+- Five stations across the top of Home (and over the Jobs board), each a 42px ringed bullet holding its job count, with the stage name under it. An 8px ink track runs through every bullet. On Home each station is a link to the Jobs list for that stage.
 - **Offer** gets a green ring. It's the end of the main line.
 - **Rejected** is a branch, not the stop after Offer: the track into it is a 4px dashed gray line, its ring is gray, and it is labelled "Branch line".
-- The **List** view keeps the same stations as smaller 28px bullets over a 2px ink rule, with jobs as rows underneath.
 
 ### Job Tile and Stop Line
 - A white tile with a 1.5px ink border and 6px corners. Job title (16px bold), company in gray, then the job's own five-stop line, then a hairline and its next step.
@@ -367,6 +368,11 @@ Solid and square-shouldered, like a sign you can press.
 ### Interview Preparation
 - While a mock interview is prepared, the page shows the same AI waiting line as chat with captions every 4s. Before the work starts it says "Waiting to start"; once running it walks through the steps (career library, the job or an imagined role, drafting the core questions, checking them) and settles on a "still working" line. Captions describe the work, not tracked progress. Screen readers hear only "Preparing your interview…".
 
+### Interview Room
+- The interviewer is a drawn bust at the top of the stage (112px, 88px on phones): a 3px ink outline on the card color, dot eyes, short brows and a small smile, like a transit pictogram. No fill colors, shading or shadow.
+- It has four moods. Idle blinks now and then. Listening (while the candidate records or answers) nods slowly with raised brows. Thinking (while the AI works on a reply) looks up, with the breathing blue AI ring around the head. Speaking opens the mouth: with the live interviewer's measured voice, or in random syllable-sized steps for saved and browser speech.
+- The face is decorative and hidden from screen readers; the status text says the same thing. Under reduced motion it stays still and the thinking ring stays faint.
+
 ### Practice Questions
 - The Questions page is a bank, not a list of batches. A 1.5px ink-bordered "Get new questions" box holds the General/Technical/Knowledge view switch, a large primary button, and one line explaining the chosen type.
 - Each question is a row with a progress mark: hollow gray stop (not answered), filled ink stop (no feedback yet), ringed ink stop (feedback ready), breathing blue dot (getting feedback), red dot (feedback out of date). Progress filters are 14px bold tabs on a 2px ink rule with outlined count badges.
@@ -397,7 +403,7 @@ The public page in `apps/landing` is the same world with bigger headlines and no
 - **Do** show "partial" and "could improve" in plain ink.
 - **Do** draw Rejected as a dashed gray branch off the line, never as the stop after Offer.
 - **Do** separate things with ink rules (2px) and hairlines (1px) instead of shadows.
-- **Do** keep looping motion to AI work: the breathing blue ring, and the shuttling AI waiting line while a chat reply or an interview is being prepared. Turn both off under reduced motion.
+- **Do** keep looping motion to AI work: the breathing blue ring, and the shuttling AI waiting line while a chat reply or an interview is being prepared. Turn both off under reduced motion The interviewer face is the one exception: its blink and nod are small enough to read as presence, not progress.
 - **Do** stack the board into a vertical list of stations on phones.
 - **Do** keep Archivo at 700 to 800 for headings and use tabular numbers for counts.
 

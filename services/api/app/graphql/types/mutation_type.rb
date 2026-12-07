@@ -21,11 +21,6 @@
 #   - career library: clearCareerLibrary
 module Types
   class MutationType < Types::BaseObject
-    field :check_job_board_preference_results, mutation: Mutations::JobBoard::CheckPreferenceResults
-
-    field :save_job_preference_draft, mutation: Mutations::JobPreferences::SaveDraft
-    field :confirm_job_preferences, mutation: Mutations::JobPreferences::Confirm
-    field :clear_job_preferences, mutation: Mutations::JobPreferences::Clear
     field :start_summary_generation, mutation: Mutations::SummaryGeneration::StartSummaryGeneration
     field :accept_summary_generation, mutation: Mutations::SummaryGeneration::AcceptSummaryGeneration
     field :discard_summary_generation, mutation: Mutations::SummaryGeneration::DiscardSummaryGeneration
@@ -36,6 +31,8 @@ module Types
     field :authorize_ai_execution_stream, mutation: Mutations::AuthorizeAiExecutionStream
     field :start_interview, mutation: Mutations::Interviews::StartInterview
     field :begin_interview, mutation: Mutations::Interviews::BeginInterview
+    field :join_live_interview, mutation: Mutations::Interviews::JoinLiveInterview
+    field :end_live_interview, mutation: Mutations::Interviews::EndLiveInterview
     field :abandon_interview, mutation: Mutations::Interviews::AbandonInterview
     field :authorize_interview_recording, mutation: Mutations::Interviews::AuthorizeInterviewRecording
     field :authorize_interview_transcription, mutation: Mutations::Interviews::AuthorizeInterviewTranscription
@@ -53,10 +50,12 @@ module Types
 
     field :avoid_interview_prompt, mutation: Mutations::Interviews::AvoidInterviewPrompt
     field :avoid_interview_question, mutation: Mutations::InterviewPrep::AvoidInterviewQuestion
+    field :create_custom_interview_question, mutation: Mutations::InterviewPrep::CreateCustomInterviewQuestion
     field :generate_interview_question_set, mutation: Mutations::InterviewPrep::GenerateInterviewQuestionSet
 
     field :save_interview_answer, mutation: Mutations::InterviewPrep::SaveInterviewAnswer
 
+    field :generate_interview_memory_anchor, mutation: Mutations::InterviewPrep::GenerateInterviewMemoryAnchor
     field :regenerate_interview_question, mutation: Mutations::InterviewPrep::RegenerateInterviewQuestion
 
     field :request_interview_answer_feedback, mutation: Mutations::InterviewPrep::RequestInterviewAnswerFeedback
@@ -66,7 +65,9 @@ module Types
 
     field :update_profile, mutation: Mutations::Users::UpdateProfile
 
-    field :rerank_job_board_listings, mutation: Mutations::JobBoard::RerankJobBoardListings
+    field :start_billing_checkout, mutation: Mutations::Billing::StartCheckout
+    field :start_billing_portal, mutation: Mutations::Billing::StartPortal
+
     field :import_job_board_listing, mutation: Mutations::JobBoard::ImportListing
 
     field :generate_study_guide, mutation: Mutations::StudyGuides::GenerateStudyGuide

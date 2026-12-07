@@ -1,17 +1,31 @@
-/* Keep speaking and recording in one stable stage, with saved dialogue nearby.
+/* Keep speaking and recording in one stable stage, with saved dialogue nearby, under the drawn interviewer.
    Narrow screens put the stage first; theme colors follow the Careerdrafter workspace. */
 .interview-page { container-type: inline-size; }
 .interview-room { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 24px; align-items: start; }
 .interview-stage { min-width: 0; display: grid; gap: 24px; padding: 36px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); text-align: center; }
-.interview-presence { width: 88px; height: 88px; margin: 0 auto; display: grid; place-items: center; border-radius: 50%; color: var(--primary); background: var(--secondary); transition: background 200ms ease-out; }
-.interview-stage[data-speaking="true"] .interview-presence { outline: 2px solid var(--primary); outline-offset: 6px; }
-.interview-stage[data-speaking="true"] .interview-presence svg path { animation: interview-speaking 850ms ease-in-out infinite; transform-box: fill-box; transform-origin: center; }
-.interview-stage[data-speaking="true"] .interview-presence svg path:nth-child(2n) { animation-delay: -280ms; }
-.interview-stage[data-speaking="true"] .interview-presence svg path:nth-child(3n) { animation-delay: -560ms; }
-@keyframes interview-speaking { 0%, 100% { transform: scaleY(.4); } 50% { transform: scaleY(1); } }
-.interview-stage[data-recording="true"] .interview-presence { color: var(--destructive); background: var(--muted); }
+/* The drawn interviewer: ink lines on the card, moved by data-mood and the --mouth-open variable (0 to 1). */
+.interviewer-face { width: 112px; height: 112px; margin: 0 auto; overflow: visible; color: var(--foreground); --mouth-open: 0; }
+.interviewer-face-line { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.interviewer-face-skin { fill: var(--card); }
+.interviewer-face-head { transform-box: view-box; transform-origin: 60px 80px; transform: translateY(calc(var(--mouth-open) * -1.5px)); }
+.interviewer-face-eyes, .interviewer-face-brows { transition: transform 320ms var(--ease-out-strong); }
+.interviewer-face-eyes ellipse { fill: currentColor; transform-box: fill-box; transform-origin: center; animation: interviewer-blink 5.2s infinite; }
+.interviewer-face-eyes ellipse:last-child { animation-delay: 30ms; }
+.interviewer-face-smile { opacity: calc(1 - var(--mouth-open) * 5); }
+.interviewer-face-mouth { fill: currentColor; transform-box: fill-box; transform-origin: center; transform: scale(calc(.7 + var(--mouth-open) * .3), var(--mouth-open)); }
+.interviewer-face-ring { fill: none; stroke: var(--signal-ai); stroke-width: 2.5; opacity: 0; transform-box: fill-box; transform-origin: center; }
+.interviewer-face[data-mood="listening"] .interviewer-face-head { animation: interviewer-nod 3.6s ease-in-out infinite; }
+.interviewer-face[data-mood="listening"] .interviewer-face-brows { transform: translateY(-1.5px); }
+.interviewer-face[data-mood="thinking"] .interviewer-face-eyes { transform: translate(2.5px, -3px); }
+.interviewer-face[data-mood="thinking"] .interviewer-face-brows { transform: translateY(-3px); }
+.interviewer-face[data-mood="thinking"] .interviewer-face-ring { animation: interviewer-think 2.4s var(--ease-out-strong) infinite; }
+@keyframes interviewer-blink { 0%, 94%, 100% { transform: none; } 96% { transform: scaleY(.12); } }
+@keyframes interviewer-nod { 0%, 55%, 100% { transform: none; } 68% { transform: translateY(2.5px) rotate(-1.5deg); } 80% { transform: none; } }
+@keyframes interviewer-think { 0% { transform: scale(.85); opacity: .8; } 100% { transform: scale(1.35); opacity: 0; } }
 .interview-identity { font-weight: 600; margin-top: -12px; }
 .interview-status { font-size: 14px; font-weight: 500; color: var(--muted-foreground); }
+.interview-question, .interview-received { transition: opacity 200ms ease-out; }
+.interview-stage[data-waiting="true"] .interview-question, .interview-stage[data-waiting="true"] .interview-question + .interview-question-actions { opacity: .55; }
 .interview-question { font-size: clamp(20px, 2vw, 26px); line-height: 1.5; font-weight: 500; text-wrap: pretty; }
 .interview-stage .flex, .interview-stage .interview-question-actions { display: flex; flex-wrap: wrap; align-items: start; justify-content: center; gap: 8px; }
 
@@ -19,6 +33,9 @@
 .interview-question-actions button[aria-pressed] { margin-inline-start: 4px; }
 .interview-record-controls { justify-content: center; }
 .interview-stage .justify-self-start { justify-self: center; }
+/* Shared blocks that line up left elsewhere (the AI waiting line, width-capped text and settings) sit on the stage's center line. */
+.interview-stage .ai-waiting { justify-items: center; }
+.interview-stage .max-w-md, .interview-stage .max-w-prose { justify-self: center; width: 100%; }
 .interview-stage audio { width: 100%; max-width: 100%; }
 .interview-record-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .interview-stage .interview-mic { min-height: 64px; padding: 16px 24px; gap: 12px; border-radius: 32px; font-size: 16px; }
@@ -55,8 +72,8 @@
 .interview-exchange[data-speaker="you"] { margin-left: 16px; margin-right: 0; background: var(--muted); }
 .interview-exchange button { height: auto; min-height: 36px; white-space: normal; }
 @container (max-width: 850px) { .interview-room { grid-template-columns: minmax(0, 1fr); } .interview-exchanges { max-height: 440px; } }
-@media (max-width: 600px) { .interview-stage { padding: 24px 16px; } .interview-evidence { padding: 20px 16px; } .interview-evidence-reveal { min-height: 44px; } .interview-transcript { padding: 20px 16px; } .interview-presence { width: 72px; height: 72px; } .interview-record-controls { flex-direction: column; } .interview-record-controls button { min-height: 44px; width: 100%; } }
-@media (prefers-reduced-motion: reduce) { .interview-presence, .interview-evidence-body { transition: none; } .interview-stage[data-speaking="true"] .interview-presence svg path { animation: none; } }
+@media (max-width: 600px) { .interview-stage { padding: 24px 16px; } .interview-evidence { padding: 20px 16px; } .interview-evidence-reveal { min-height: 44px; } .interview-transcript { padding: 20px 16px; } .interviewer-face { width: 88px; height: 88px; } .interview-record-controls { flex-direction: column; } .interview-record-controls button { min-height: 44px; width: 100%; } }
+@media (prefers-reduced-motion: reduce) { .interview-evidence-body, .interview-question, .interview-received, .interviewer-face-eyes, .interviewer-face-brows { transition: none; } .interviewer-face *, .interviewer-face[data-mood] .interviewer-face-head { animation: none !important; } .interviewer-face[data-mood="thinking"] .interviewer-face-ring { opacity: .35; } }
 
 /* Setup follows the same ruled record as the career library; native inputs keep keyboard behavior. */
 .interview-setup { display: grid; gap: 24px; max-width: 1040px; min-width: 0; container-type: inline-size; }
@@ -112,6 +129,7 @@
 @media (hover: hover) and (pointer: fine) { .interview-setup-tags button:hover { background: var(--muted); } }
 .interview-setup-tags button:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
 .interview-setup-fields:disabled :is(.interview-setup-switch label, .interview-setup-person, .interview-setup-tags button) { cursor: not-allowed; }
+.interview-setup-switch label:has(input:disabled) { cursor: not-allowed; opacity: .6; }
 .interview-setup-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
 /* Settings step: narrower, bold row labels, and the page intro steps aside because it was read on the first step. */
 .interview-setup-settings { max-width: 760px; }

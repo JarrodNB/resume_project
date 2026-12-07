@@ -8,6 +8,8 @@ module Interviews
     end
 
     def call
+      live = TurnBasedOnly.refusal(@interview)
+      return live if live
       uuid = /\A[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/
       return failure("Invalid capture") unless @revision.is_a?(Integer) && @revision >= 0 &&
         [ @question_id, @recording_id ].all? { |id| id.is_a?(String) && id.match?(uuid) }
@@ -31,7 +33,7 @@ module Interviews
         allowance = AiUsage::CheckAiTaskAllowanceService.call(user: @interview.user, existing_task: root, interview: true)
         next allowance unless allowance.success?
         operation = @interview.operations.create!(kind: "transcription", question: question, expected_revision: @revision, recording_id: recording.id)
-        ScheduleOperationService.call(operation: operation)
+        AiExecutions::ScheduleOperationService.call(operation: operation)
         success(operation)
       end
     end

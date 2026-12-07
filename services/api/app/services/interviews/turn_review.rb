@@ -3,11 +3,13 @@
 module Interviews
   module TurnReview
     def self.pending_operation(interview)
+      return nil if interview.conversation_live?
+
       interview.operations.turn.accepted.where(continued_at: nil).where.not(pending_response: {}).order(:created_at, :id).last
     end
 
     def self.current(interview)
-      return nil unless interview.active? && interview.expires_at > Time.current && !interview.content_purged_at
+      return nil unless interview.conversation_turn_based? && interview.active? && interview.expires_at > Time.current && !interview.content_purged_at
 
       operation = pending_operation(interview)
       return nil unless operation

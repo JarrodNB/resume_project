@@ -1,6 +1,7 @@
 """Drive real turn orchestration through offline model and audio boundaries."""
 
 import asyncio
+import json
 
 import httpx
 import pytest
@@ -150,15 +151,14 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
             async def respond(messages, info):
                 self.interviewer_requests += 1
                 self.retry_prompts.update((part.tool_call_id, part.tool_name) for message in messages for part in message.parts if isinstance(part, RetryPromptPart))
-                if decision == "advance" and self.interviewer_requests == 2:
-                    part = ToolCallPart("advance_to_next_question", {}, tool_call_id="advance-intent")
-                else:
-                    output = {"decision": decision, "coaching": COACHING,
-                              "acknowledgement": "You checked the shorter waiting time against the original schedule.",
-                              "reply": None if decision == "advance" or self.interviewer_requests == 1
-                              else "How did you check the change lasted?"}
-                    part = ToolCallPart(info.output_tools[0].name, output,
-                                        tool_call_id=f"result-{self.interviewer_requests}")
+                # The first output breaks the reply rule for its decision; the repaired second one is valid.
+                first = self.interviewer_requests == 1
+                follow_up = "How did you check the change lasted?"
+                output = {"decision": decision, "coaching": COACHING,
+                          "acknowledgement": "You checked the shorter waiting time against the original schedule.",
+                          "reply": (follow_up if first else None) if decision == "advance" else (None if first else follow_up)}
+                part = ToolCallPart(info.output_tools[0].name, output,
+                                    tool_call_id=f"result-{self.interviewer_requests}")
                 return ModelResponse(parts=[part], usage=RequestUsage(input_tokens=100, output_tokens=10))
 
             return InterviewModel(FunctionModel(respond, model_name=name), rails, request, stage, "openai", name)
@@ -170,7 +170,7 @@ def test_repaired_interviewer_output_is_accepted_without_returning_history(monke
     assert len(client.accepted) == 1
     assert client.accepted[0]["decision"] == decision
     assert models.retry_prompts == {("result-1", "final_result")}
-    assert models.interviewer_requests == (3 if decision == "advance" else 2)
+    assert models.interviewer_requests == 2
 
 
 def test_invalid_coaching_is_repaired_and_each_provider_request_remains_accounted():
@@ -531,3 +531,189 @@ def test_executor_accepts_and_restores_public_history_without_acknowledgement(mo
     run(client, models, resumed)
     assert len(client.accepted) == 2
     assert "measure the shorter wait" in models.prompts[-1][1]
+
+
+class Sink:
+    """Record public stream events the way the shared output buffer would receive them."""
+
+    def __init__(self, client=None):
+        self.events = []
+        self.client = client
+
+    async def emit(self, kind, **payload):
+        accepted = len(self.client.accepted) if self.client else None
+        self.events.append((kind, payload, accepted))
+        return True
+
+    def kinds(self):
+        return [kind for kind, _, _ in self.events]
+
+    def text(self):
+        return "".join(payload["text"] for kind, payload, _ in self.events if kind == "delta")
+
+
+class StreamingModels(Models):
+    """Stream the interviewer's structured reply as small JSON fragments."""
+
+    def __init__(self, chunks, *, pause=0.0, **kwargs):
+        super().__init__(**kwargs)
+        self.chunks, self.pause = chunks, pause
+
+    def accounted(self, rails, request, stage, name):
+        from pydantic_ai.models.function import DeltaToolCall
+
+        async def stream(messages, info):
+            self.prompts.append((name, str(messages)))
+            yield {0: DeltaToolCall(name=info.output_tools[0].name)}
+            for index, chunk in enumerate(self.chunks):
+                if index == len(self.chunks) - 1 and chunk.endswith("}"):
+                    chunk = chunk[:-1] + ", \"coaching\": " + json.dumps(COACHING) + "}"
+                # A pause longer than the publish interval lets each chunk publish separately.
+                await asyncio.sleep(self.pause)
+                yield {0: DeltaToolCall(json_args=chunk)}
+
+        return InterviewModel(FunctionModel(stream_function=stream, model_name=name), rails, request, stage,
+                              "openai", name)
+
+
+def stream_run(client, models, sink, request=None, audio_provider=None):
+    from interviews.execution_adapter import InterviewExecutionAdapter
+
+    request = request or claim()
+    request = request.model_copy(update={"execution_mode": "real", "execution_config": REAL_CONFIGURATION})
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200, content=audio()))) as storage:
+        executor = RealInterviewExecutor(client, audio=audio_provider or Audio(), models=models,
+            storage_client=storage, allowed_origins={"http://storage"}, allow_http=True)
+        asyncio.run(InterviewExecutionAdapter(client, executor).execute(request, sink))
+
+
+FOLLOW_UP_CHUNKS = ['{"acknowledgement": "You cut the wait', ' by fifteen minutes.", "decis', 'ion": "continue", ',
+                    '"reply": "How did you', ' measure it? Who', ' checked it?"}']
+
+
+def test_streamed_turn_keeps_interviewer_accounting():
+    client = Client()
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS), Sink())
+    starts = [call for call in client.calls if call[0] == "start"]
+    assert [call[2] for call in starts] == ["interviewer"]
+    receipts = [call for call in client.calls if call[0] == "usage" and call[1] == starts[0][1]]
+    assert len(receipts) == 1 and receipts[0][2][0]["cost_microdollars"] > 0
+
+
+def test_coaching_turn_restores_saved_contacts_without_publishing_them():
+    request = claim()
+    request.payload.fixture_context["names"] = ["Morgan Sample"]
+    client, sink = Client(), Sink()
+    chunks = ['{"acknowledgement": null, "decision": "continue", "reply": "Thanks, «na', 'me». What next?"}']
+    stream_run(client, StreamingModels(chunks, pause=0.06), sink, request)
+    assert client.accepted[0]["reply"] == "Thanks, Morgan Sample. What next?"
+    assert sink.text() == ""
+    assert all("«" not in payload.get("text", "") for _, payload, _ in sink.events)
+
+
+def test_advance_keeps_its_acknowledgement_private_until_continue():
+    # Even a complete acknowledgement stays private while the candidate reviews coaching.
+    client, sink = Client(), Sink()
+    chunks = ['{"acknowledgement": "You checked the schedule.", ', '"decision": "advance", "reply": null}']
+    stream_run(client, StreamingModels(chunks), sink)
+    assert client.accepted[0]["decision"] == "advance"
+    assert sink.text() == ""
+    assert sink.kinds()[-1] == "completed"
+
+
+def test_legacy_stream_still_publishes_a_finished_acknowledgement():
+    from pydantic_ai.messages import PartDeltaEvent, PartStartEvent, ToolCallPartDelta
+
+    from interviews.spoken_stream import SpokenTextStream
+
+    async def scenario():
+        sink = Sink()
+        stream = SpokenTextStream(sink)
+        await stream.start()
+
+        async def events():
+            yield PartStartEvent(index=0, part=ToolCallPart("reply", '{"acknowledgement": "You checked the schedule.", '))
+            yield PartDeltaEvent(index=0, delta=ToolCallPartDelta(args_delta='"decision": "advance", "reply": null}'))
+
+        await stream.handle_events(None, events())
+        await stream.complete()
+        return sink
+
+    sink = asyncio.run(scenario())
+    assert sink.text() == "You checked the schedule.\n\n"
+    assert sink.kinds()[-1] == "completed"
+
+
+def test_failed_streamed_turn_emits_failed_without_completion():
+    client, sink = Client(), Sink()
+    chunks = ['{"acknowledgement": "Noted.", "decision": "continue", "reply": "  "}']
+    stream_run(client, StreamingModels(chunks), sink)
+    assert not client.accepted and client.failed
+    assert sink.kinds()[-1] == "failed" and "completed" not in sink.kinds()
+
+
+def test_rejected_answer_before_generation_emits_failed():
+    async def blank(*args):
+        return "   "
+
+    client, sink = Client(), Sink()
+
+    class BlankAudio(Audio):
+        transcribe = blank
+
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS), sink, audio_provider=BlankAudio())
+    assert client.failed == [("empty_audio", False)]
+    assert sink.kinds() == ["failed"]
+
+
+def test_speech_operation_emits_nothing():
+    class SpeechAudio:
+        async def speak(self, request, text):
+            return audio()
+
+    client, sink = Client(), Sink()
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS), sink,
+               claim(kind="speech", text="Exactly the saved reply."), audio_provider=SpeechAudio())
+    assert ("complete", "speech") in client.calls
+    assert sink.events == []
+
+
+def test_final_answer_also_keeps_its_acknowledgement_private_until_continue():
+    # The final answer is reviewable before Rails chooses the next question or closing.
+    client = Client()
+    sink = Sink(client)
+    request = claim()
+    request = request.model_copy(update={"payload": request.payload.model_copy(update={"final_answer": True})})
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS, pause=0.06), sink, request)
+    assert client.accepted[0]["decision"] == "continue"
+    assert sink.text() == ""
+    assert sink.kinds()[-1] == "completed"
+
+
+def test_a_retry_that_disagrees_with_published_text_adds_nothing_to_it():
+    from interviews.spoken_stream import SpokenTextStream
+
+    async def scenario():
+        sink = Sink()
+        stream = SpokenTextStream(sink)
+        await stream._publish("You cut the wait.\n\n")
+        # A validation retry wrote a different acknowledgement; contradicting text is never appended.
+        await stream._publish("You shortened the queue.\n\n")
+        await stream._publish("You cut the wait.\n\nHow did you measure it?")
+        return sink
+
+    sink = asyncio.run(scenario())
+    assert sink.text() == "You cut the wait.\n\nHow did you measure it?"
+
+
+def test_coaching_turn_does_not_publish_pending_speech_before_continue():
+    client = Client()
+    sink = Sink(client)
+    stream_run(client, StreamingModels(FOLLOW_UP_CHUNKS, pause=0.06), sink)
+    assert not client.failed and len(client.accepted) == 1
+    assert client.accepted[0]["coaching"] == COACHING
+    assert client.accepted[0]["reply"] == "How did you measure it? Who checked it?"
+    assert client.accepted[0]["acknowledgement"] == "You cut the wait by fifteen minutes."
+    assert sink.text() == ""
+    assert sink.kinds() == ["started", "completed"]
+    assert sink.events[-1][2] == 1

@@ -22,6 +22,18 @@ RSpec.describe "Interview turn review" do
       acknowledgement: "You repaired the scheduler.", coaching: coaching }
   end
 
+  it "keeps turn-based coaching and continuation away from live interviews" do
+    live = ready_live_interview(create(:user, summary: "I maintain laboratory instruments."))
+    before = live.attributes.slice("status", "revision", "current_question_position")
+    continuation = Interviews::ContinueTurnService.call(interview: live, operation_id: SecureRandom.uuid,
+      expected_revision: live.revision)
+    expect(continuation.errors).to eq([ "This is a live interview" ])
+    expect(Interviews::TurnReview.current(live)).to be_nil
+    expect(live.reload.attributes.slice("status", "revision", "current_question_position")).to eq(before)
+    expect(live.messages).to be_empty
+    expect(live.operations.turn).to be_empty
+  end
+
   it "saves answer coaching without publishing or speaking the proposed follow-up" do
     expect { expect(Interviews::AcceptTurnService.call(**input)).to be_success }
       .not_to change { interview.operations.speech.count }

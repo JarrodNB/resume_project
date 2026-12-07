@@ -12,7 +12,7 @@ Verified 21 October 2026 against official sources:
 | Stage | Wire contract | Cost normalization |
 | --- | --- | --- |
 | Transcription | Multipart `/v1/audio/transcriptions`, `gpt-transcribe`, file name/content type matching validated bytes, `response_format=json`. Validate `text`, optional `languages`, and `usage.type=duration` with positive finite `seconds`. | US$0.0045/minute = 75 microdollars/second; round upward to integer microdollars. Duration is also retained as upward-rounded milliseconds. |
-| Live transcription | Server WebSocket `/v1/realtime?intent=transcription`, fixed `gpt-live-transcribe`, transcription session, PCM16 mono 24 kHz, explicit commit. A Rails-owned pre-answer capture admits one connection before provider dispatch. | US$0.017/minute, reserved conservatively as 34,000 microdollars for 120 seconds. Only a valid provider duration receipt establishes actual cost; absent or unsupported usage stays unknown. |
+| Live transcription | Server WebSocket `/v1/realtime?intent=transcription`, fixed `gpt-transcribe` with `language="en"`, transcription session, PCM16 mono 24 kHz, explicit commit. A Rails-owned pre-answer capture admits one connection before provider dispatch; the AI service names the model when it redeems the capture, and Rails keeps it on the task. | US$0.0045/minute = 75 microdollars/second, reserved as 9,000 microdollars for 120 seconds. Only a valid provider duration receipt establishes actual cost; absent or unsupported usage stays unknown. A redemption that names no model comes from an AI service on the earlier code, which used `gpt-live-transcribe`: Rails reserves 34,000 microdollars and records its usage under that model at the price it reports (US$0.017/minute). |
 | Speech | JSON `/v1/audio/speech`, `gpt-4o-mini-tts`, `voice=marin`, exact saved `input`, `response_format=wav`, `stream_format=sse`. Concatenate base64 `speech.audio.delta.audio`; require exactly one terminal `speech.audio.done.usage`. | Text input US$0.60/million tokens, generated audio US$12/million tokens = 0.60 and 12 microdollars/token. Require integer positive input/output/total tokens and matching total; round total cost upward. |
 
 Sources: [transcription model/rate](https://developers.openai.com/api/docs/models/gpt-transcribe),
@@ -59,38 +59,28 @@ The chosen speech model is deprecated; official
 6 January 2027. This increment preserves the agreed model. Availability and quality still
 need account-level paid checks; no silent replacement is permitted.
 
-## One cumulative verification target
+## Verification ledger (no global stop)
 
-### Development-only unmetered local testing
-
-The real browser-QA overlay explicitly sets `INTERVIEW_LOCAL_TESTING_UNMETERED=true`.
-Only Rails development honors it. This mode skips unknown-cost and cumulative US$5
-verification admission gates, plus interview monthly/hourly allowance gates. It retains
-the original ledger, preregistered provider identities, pricing allowlist, all estimates,
-actual reconciliation, owner scoping, lease fences and resource/attempt limits. General AI
-allowances and non-development admission are unchanged. The launcher honors the same mode;
-local testing no longer requires approving each new unresolved observation.
+Every paid provider call records a conservative estimate in `InterviewVerificationReservation`
+and is reconciled with actual usage when reliable usage arrives. This ledger is bookkeeping
+only. It never blocks a call because another call is unresolved, failed, or because the
+total is large. One failed or unreported call (a dropped transcription stream, a lost
+receipt) must not stop interviews for everyone. Only a model with no registered price is
+refused. Per-user allowances and the resource, attempt and concurrency limits still apply.
 
 The 250,000-microdollar speech estimate is local bookkeeping, not money reserved with
 OpenAI, a confirmed charge or a card hold. Unknown estimates stay recorded without being
-assigned zero or deleted. Outside this explicit local mode, the verification rules below
-remain enforced.
+assigned zero or deleted.
 
-### Explicitly reviewed historical unknowns when verification is enforced
+### Development-only unmetered local testing
 
-The default remains stop-on-unknown. After new human authorization, a development-only
-paid verification process may set `INTERVIEW_REVIEWED_UNKNOWN_OBSERVATIONS` to a comma-separated
-list of exact historical observation UUIDs. This requires both Rails development mode and
-`INTERVIEW_PAID_VERIFICATION=true`; the paid Compose overlay passes the list to Rails.
-Reviewed rows remain unresolved and count at their full reserved estimates toward the same
-US$5 target. A new unknown observation blocks all subsequent calls again. This neither
-reconciles old charges nor resumes old operations. Inspect pending work first and claim only
-the explicitly selected diagnostic operations; the general paid harness still refuses old
-unknown usage and pending work. Remove the override after the diagnostic and stop execution.
+The real browser-QA overlay sets `INTERVIEW_LOCAL_TESTING_UNMETERED=true`. Only Rails
+development honors it. This mode also skips the plan, daily spend cap and interview hourly
+allowance gates. It retains the ledger, preregistered provider identities, pricing allowlist,
+all estimates, actual reconciliation, owner scoping, lease fences and resource/attempt limits.
 
-The human approved conservative estimates on 21 October 2026: aim for US$5 total,
-reconcile actual charges, and stop after any unknown charge. This is a local verification
-target, not a provider-side billing guarantee. The speech API exposes no documented hard
+Estimates are conservative and actual charges are reconciled. They are not a
+provider-side billing guarantee. The speech API exposes no documented hard
 output-token cap; input text limits, download byte limits and timeouts do not prove a
 maximum charge. An actual charge may exceed its estimate.
 
@@ -104,6 +94,8 @@ Rails uses server-owned reservation policies, never caller-provided prices:
   bounded prompts, with OpenAI output capped at 1,024 tokens for dialogue/screening or
   4,096 for the complete preparation plan per concrete request.
   They are estimates rather than hard provider ceilings; actual usage is reconciled.
+- gpt-realtime-2.1-mini (`live_conversation`): 2,000,000 microdollars per live connection (see
+  [live interviews](#live-interviews)).
 - All other stage/model/provider combinations fail closed. No generative fallback or
   configurable pricing is enabled by this policy.
 
@@ -120,18 +112,15 @@ and known-cost reconciliation use that final lock. The transaction includes regi
 and the unfinished usage marker; no provider I/O runs under database locks. Existing
 user allowance applies when enabled; resource and operation/attempt caps always apply.
 
-By default, at most **one unresolved paid reservation** may exist globally. While a request is in
-flight, another paid admission is refused. A crash, lost receipt or unknown/error report
-leaves that reservation unresolved and blocks every subsequent paid verification call,
-even when budget remains or the old claim expires. There is no automatic timeout release.
-Once reliable late usage arrives, Rails reconciles that observation exactly once and may
-admit another request if actual totals plus its reservation fit the remaining target.
-Execution-completion summaries cannot release provider reservations or charge them again.
-Conflicting known reports fail; repeated matching reports and later unknown reports do
-not change known totals. Shared queued-task finalized-report behavior is unchanged.
+A crash, lost receipt or unknown/error report leaves that reservation unresolved. It
+stays on the ledger and does not block other calls. Once reliable late usage arrives, Rails
+reconciles that observation exactly once. Execution-completion summaries cannot release
+provider reservations or charge them again. Conflicting known reports fail; repeated
+matching reports and later unknown reports do not change known totals. Shared queued-task
+finalized-report behavior is unchanged.
 
-A lost registration response sends no provider request but conservatively leaves an
-unresolved reservation. Recover only by reconciling reliable provider evidence through
+A lost registration response sends no provider request but leaves an
+unresolved reservation on the ledger. Recover only by reconciling reliable provider evidence through
 the original scoped observation callback. If the owning operation/account was deleted,
 that callback is unavailable: an operator must verify the provider receipt and reconcile
 the original observation with `Interviews::VerificationBudget.reconcile` inside an explicit
@@ -140,9 +129,65 @@ occurred may establish actual zero; this operator path permits zero, while autom
 real-provider usage reports continue to reject it as an unsafe fallback. Do not create an automatic release,
 a public reconciliation endpoint, or an inferred zero charge. The helper requires an open
 transaction so its transaction-scoped advisory lock remains held until the update commits.
-If reliable evidence is unavailable, keep the actual cost unknown. Enforced verification
-remains stopped; local unmetered QA can continue without changing that record. Never delete
-ledger rows to keep testing. Old fake QA data remain retained offline.
+If reliable evidence is unavailable, keep the actual cost unknown. Never delete
+ledger rows. Old fake QA data remain retained offline.
+
+## Live interviews
+
+The live interviewer (`ai-live`) talks to OpenAI's realtime API through LiveKit Agents, not
+through these HTTP adapters, so its accounting follows the live transcription capture's shape
+(one task and observation per admitted connection) rather than operation-scoped provider
+attempts:
+
+- **Admission.** When the agent first claims a live connection, Rails
+  (`Interviews::LiveConversationBill.open`) creates one `interview_live_conversation` AI task
+  (sharing the interview's hourly admission like other interview child tasks), one observation
+  ID stored on the connection, its `InterviewVerificationReservation` under the stage
+  `live_conversation`, provider `openai`, model `gpt-realtime-2.1-mini` (2,000,000
+  microdollars, a deliberately generous US$2.00 estimate for 25 counted minutes of audio plus
+  input transcription, not a provider ceiling), and an unfinished usage report for that
+  observation. The hidden daily spend cap is not checked there: the hidden live budget (counted from these
+  same live costs) is a live session's limit, and live costs are left out of the daily cap total (`AiUsage::DailySpend`).
+  The task stays queued while the connection is open but runs no work, so it never takes one of
+  the interview's in-flight operation slots.
+- **Usage.** Each heartbeat carries priced deltas, at most one per model:
+  `gpt-realtime-2.1-mini` (`input_tokens`, `cached_input_tokens`, `output_tokens`,
+  `cost_microdollars`) and `gpt-transcribe` (`audio_milliseconds`, `cost_microdollars`, or
+  token counts with no cost). The interviewer's tool calls are ordinary realtime tokens. Rails
+  also accepts models only older workers report, priced by the agent that reports them, so a
+  worker still on older code during a deploy is not refused: the earlier transcription model
+  `gpt-live-transcribe` and the retired turn decider's `gpt-6-luna`. Rails adds them to the report's running entries (stage
+  `live_conversation`, one entry per model), which moves the task's known totals, so cost
+  reports include a running interview. Heartbeats apply once per sequence. A
+  delta without a price leaves that model's cost unknown for the rest of the connection. The
+  model names are fixed in the AI service, not settings; a heartbeat naming any other model is
+  refused with the code `unknown_usage_model` and logged as an error on both sides.
+- **Prices.** The AI service prices from LiveKit Agents 1.9's running `AgentSession.usage`
+  (`LLMModelUsage` with audio, text and cached-read token splits; `STTModelUsage` with audio
+  seconds for the realtime session's input transcription). Per million tokens:
+  audio input US$10.00, cached audio input US$0.30, audio output US$20.00, text input US$0.60,
+  cached text input US$0.06, text output US$2.40 (`llm/model_prices.py`). These are OpenAI's
+  standard rates (checked 2026-11-28). The agent calls OpenAI directly with the AI service's key,
+  so LiveKit Inference's per-minute rates do not apply. Transcription uses the
+  `gpt-transcribe` rate (US$0.0045/minute, 75 microdollars per second rounded up per heartbeat
+  delta, `TRANSCRIPTION_MICRODOLLARS_PER_MINUTE` in `live_interviews/settings.py`); token-billed
+  transcription stays unknown. An unknown entry makes the live limit count the whole session at
+  its per-second rate (`UNPRICED_MICRODOLLARS_PER_SECOND`), so every entry the agent reports is
+  priced. The model-led interviewer dropped the earlier turn decider (about US$0.00012 a decision,
+  roughly US$0.006 an interview); its tool calls add a few realtime text tokens per question
+  (a fraction of a cent an interview).
+- **Deploys.** A new billed model needs a Rails that knows it, so Rails and `ai-live`
+  ship in the same release. A Rails still on the earlier code refuses the whole heartbeat with
+  `unknown_usage_model` (it does not just leave the bill unknown): its seconds and usage are
+  carried to the next heartbeat, so a connection that outlives the overlap reports them once
+  Rails is updated, but one that only meets the old Rails sends no applied heartbeat and is
+  ended by recovery. `infra/compose/restart-changed-services.sh` already brings `api` up before
+  it starts the new `ai-live`, so a release with both never pairs a new agent with an old Rails.
+- **Closing.** `FinishLiveService` finalizes the report. It is known (and the reservation is
+  reconciled with the total) only when the agent names its final heartbeat (`final_sequence`)
+  and that was the last sequence applied, and every entry has a cost. Otherwise (the owner's
+  End interview without the agent, a lost final heartbeat, later recovery) it stays unknown on
+  the ledger and in `rake ai_usage:unresolved`.
 
 ## Accounted reasoning and screening
 
@@ -180,21 +225,24 @@ its actual bills and unknown markers remain intact in the same durable accountin
 for ownership checks, finite submission limits and task-month attribution.
 
 The interview wrapper explicitly requests Standard (`service_tier: "default"`) pricing.
-Luna and Terra use `prompt_cache_options: {"mode": "explicit"}` without breakpoint markers:
-[official caching guidance](https://developers.openai.com/api/docs/guides/prompt-caching)
-confirms this creates no cache writes. The pinned Pydantic mapper preserves total write
-tokens but drops the 30-minute/12-hour split, so silently pricing writes as ordinary input
-would undercount. Unexpected Luna or Terra write tokens leave usage unknown and stop later paid
-dispatch when verification is enforced. Local unmetered QA retains the unknown record without
-that global stop. Nano retains its older implicit caching behavior; unrelated worker pricing is
-unchanged.
+Luna and Terra use implicit [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)
+pinned to the 30-minute lifetime (`prompt_cache_options: {"mode": "implicit", "ttl": "30m"}`),
+the same policy as queued tasks, chat and every other Luna/Terra request
+(`priced_cache_settings` in `llm/model_prices.py`). The pinned Pydantic mapper preserves total
+write tokens but drops the 30-minute/12-hour split, so the request fixes the lifetime and every
+write is priced at the 30-minute `cache_write` rate. OpenAI's `input_tokens` already includes
+cached reads and writes: the price helper bills `input - reads - writes` at the input rate, reads
+at the cached rate and writes at the write rate, and rejects counts where reads plus writes exceed
+input (usage then stays unknown). The receipt sent to Rails carries `cached_input_tokens`,
+`cache_write_tokens` and the total `cost_microdollars`, which already includes the writes.
+Nano keeps its default caching behavior.
 
 The feature supports Luna's and Terra's Standard short-context rates only. If reported input exceeds
 272,000 tokens, its observation remains unknown instead of applying an unsupported rate.
 The [model contract](https://developers.openai.com/api/docs/models/gpt-6-luna) applies
 higher rates above that boundary. The existing character-bound prompt checks are not a
 token-count guarantee; this post-response guard preserves truthful accounting and the
-unknown-cost record (and enforced stop where enabled), rather than promising a provider-side maximum bill.
+unknown-cost record, rather than promising a provider-side maximum bill.
 
 Verified 21 October 2026: [Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
 is US$0.10/0.01/0.50 per million input/cached/output tokens; [Nano](https://developers.openai.com/api/docs/models/gpt-5-nano)

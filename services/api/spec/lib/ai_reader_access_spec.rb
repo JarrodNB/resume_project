@@ -72,21 +72,13 @@ RSpec.describe AiReaderAccess do
       .to raise_error(ActiveRecord::StatementInvalid)
   end
 
-  it "reads only shared catalogue identity and payload, never search pages" do
-    listing = create(:job_board_listing)
-    expect(select_as_ai_reader("SELECT id, payload FROM job_board_listings").sole["id"]).to eq(listing.id)
+  it "cannot read the shared catalogue or search pages" do
+    connection.execute("GRANT SELECT (id, payload) ON job_board_listings TO ai_reader")
+    described_class.grant(connection)
+    expect { select_as_ai_reader("SELECT id, payload FROM job_board_listings") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
     expect { select_as_ai_reader("SELECT provider_id FROM job_board_listings") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
     expect { select_as_ai_reader("UPDATE job_board_listings SET payload = '{}' RETURNING id") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
     expect { select_as_ai_reader("SELECT id FROM job_board_search_pages") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
-  end
-
-  it "reads confirmed preference sources and receipts without drafts or write access" do
-    expect(select_as_ai_reader("SELECT id, user_id, confirmed_revision, confirmed_criteria, screened_criteria_sha256 FROM job_preference_profiles")).to eq([])
-    expect(select_as_ai_reader("SELECT screened_sha256 FROM job_board_listings")).to eq([])
-    %w[draft_criteria version].each do |column|
-      expect { select_as_ai_reader("SELECT #{column} FROM job_preference_profiles") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
-    end
-    expect { select_as_ai_reader("UPDATE job_preference_profiles SET confirmed_criteria = '[]'") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
   end
 
   it "reads only the task command and identity columns" do
@@ -120,6 +112,9 @@ RSpec.describe AiReaderAccess do
     expect(select_as_ai_reader("SELECT id, preparation_kind FROM interview_sessions")).to eq([])
     expect(select_as_ai_reader("SELECT attempt_id, claim_generation FROM interview_session_operations")).to eq([])
     expect(select_as_ai_reader("SELECT content, created_at FROM interview_session_questions")).to eq([])
+    # Turns check whether this is the question's final allowed answer.
+    expect(select_as_ai_reader("SELECT answer_cap FROM interview_sessions")).to eq([])
+    expect(select_as_ai_reader("SELECT accepted_answer_count FROM interview_session_questions")).to eq([])
     { "interview_session_operations" => %w[accepted_result result_fingerprint],
       "interview_session_media" => %w[staging_key sealed_key] }.each do |table, columns|
       columns.each do |column|
@@ -128,13 +123,21 @@ RSpec.describe AiReaderAccess do
     end
   end
 
-  it "reads only required generation and feedback sources from written practice records" do
-    expect(select_as_ai_reader("SELECT id, user_id, number, set_type, created_at FROM interview_question_sets")).to eq([])
-    expect(select_as_ai_reader("SELECT id, interview_question_set_id, question_text, question_revision, answer_revision, position, retired_at, answer_text, screened_fields FROM interview_questions")).to eq([])
-    expect(select_as_ai_reader("SELECT id, user_id, question_text, created_at FROM avoided_interview_questions")).to eq([])
-    %w[feedback feedback_answer_revision feedback_question_revision].each do |column|
-      expect { select_as_ai_reader("SELECT #{column} FROM interview_questions") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
+  it "reads a live interview's mode and connection state but never its room name or billing" do
+    expect(select_as_ai_reader("SELECT conversation_mode FROM interview_sessions")).to eq([])
+    expect(select_as_ai_reader("SELECT id, interview_session_id, status FROM interview_live_connections")).to eq([])
+    %w[room_name billed_seconds].each do |column|
+      expect { select_as_ai_reader("SELECT #{column} FROM interview_live_connections") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
     end
+  end
+
+  it "reads only required generation and feedback sources from written practice records" do
+    expect(select_as_ai_reader("SELECT id, user_id, number, set_type, origin, created_at FROM interview_question_sets")).to eq([])
+    expect(select_as_ai_reader("SELECT id, interview_question_set_id, question_text, question_revision, answer_revision, position, retired_at, answer_text, answer_format, answer_drafts, screened_fields FROM interview_questions")).to eq([])
+    # Chat's practice-question tools read saved feedback and the revisions that decide whether it is current.
+    expect(select_as_ai_reader("SELECT feedback, feedback_question_revision, feedback_answer_revision FROM interview_questions")).to eq([])
+    expect(select_as_ai_reader("SELECT id, user_id, question_text, origin, screened_fields, created_at FROM avoided_interview_questions")).to eq([])
+    expect { select_as_ai_reader("SELECT memory_anchor FROM interview_questions") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
     expect { select_as_ai_reader("UPDATE interview_questions SET question_text = 'changed'") }.to raise_error(ActiveRecord::StatementInvalid, /permission denied/)
   end
 

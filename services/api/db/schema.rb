@@ -53,6 +53,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.boolean "finalized", default: false, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.boolean "counts_toward_trial_budget", default: true, null: false
     t.index ["created_at"], name: "index_ai_embedding_requests_on_created_at"
     t.index ["user_id", "created_at"], name: "index_ai_embedding_requests_on_user_id_and_created_at"
     t.index ["user_id"], name: "index_ai_embedding_requests_on_user_id"
@@ -128,6 +129,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.integer "usage_generation", default: -1, null: false
     t.uuid "hourly_admission_task_id"
     t.boolean "awaiting_queue_publish", default: false, null: false
+    t.boolean "counts_toward_trial_budget", default: true, null: false
     t.index ["created_at"], name: "index_ai_tasks_awaiting_queue_publish", where: "awaiting_queue_publish"
     t.index ["created_at"], name: "index_ai_tasks_on_created_at"
     t.index ["hourly_admission_task_id"], name: "index_ai_tasks_on_hourly_admission_task_id"
@@ -135,7 +137,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.index ["user_id", "created_at"], name: "index_ai_tasks_on_user_id_and_created_at"
     t.index ["user_id", "status"], name: "index_ai_tasks_on_user_id_and_status"
     t.index ["user_id"], name: "index_ai_tasks_on_user_id"
-    t.check_constraint "hourly_admission_task_id IS NULL OR hourly_admission_task_id <> id AND (task_type::text = ANY (ARRAY['interview_turn'::character varying::text, 'interview_speech'::character varying::text, 'interview_transcription'::character varying::text, 'interview_clarification'::character varying::text, 'interview_references'::character varying::text, 'interview_session_feedback'::character varying::text])) AND subject_type::text = 'InterviewSession'::text AND subject_id IS NOT NULL", name: "ai_task_hourly_interview_child"
+    t.check_constraint "hourly_admission_task_id IS NULL OR hourly_admission_task_id <> id AND (task_type::text = ANY (ARRAY['interview_turn'::character varying::text, 'interview_speech'::character varying::text, 'interview_transcription'::character varying::text, 'interview_clarification'::character varying::text, 'interview_references'::character varying::text, 'interview_session_feedback'::character varying::text, 'interview_live_conversation'::character varying::text])) AND subject_type::text = 'InterviewSession'::text AND subject_id IS NOT NULL", name: "ai_task_hourly_interview_child"
   end
 
   create_table "ai_usage_attempts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -190,9 +192,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.string "text_digest", limit: 64, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
+    t.string "origin", default: "generated", null: false
+    t.jsonb "screened_fields", default: [], null: false
     t.index ["user_id", "text_digest"], name: "index_avoided_interview_questions_on_user_id_and_text_digest", unique: true
     t.index ["user_id"], name: "index_avoided_interview_questions_on_user_id"
     t.check_constraint "char_length(question_text) >= 1 AND char_length(question_text) <= 2000", name: "avoided_question_text_length"
+    t.check_constraint "origin::text = ANY (ARRAY['generated'::character varying::text, 'manual'::character varying::text])", name: "avoided_interview_questions_origin_check"
+  end
+
+  create_table "billing_subscriptions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "user_id", null: false
+    t.string "stripe_customer_id", null: false
+    t.string "stripe_subscription_id"
+    t.string "status"
+    t.datetime "current_period_end"
+    t.boolean "cancel_at_period_end", default: false, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["stripe_customer_id"], name: "index_billing_subscriptions_on_stripe_customer_id", unique: true
+    t.index ["stripe_subscription_id"], name: "index_billing_subscriptions_on_stripe_subscription_id", unique: true
+    t.index ["user_id"], name: "index_billing_subscriptions_on_user_id", unique: true
   end
 
   create_table "career_contexts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -313,6 +332,17 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.index ["observation_id"], name: "index_chat_provider_attempts_on_observation_id", unique: true
   end
 
+  create_table "deleted_account_ai_spends", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.date "spend_date", null: false
+    t.boolean "counts_toward_trial_budget", null: false
+    t.bigint "cost_microdollars", default: 0, null: false
+    t.bigint "request_count", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["spend_date", "counts_toward_trial_budget"], name: "index_deleted_account_ai_spends_on_day_and_budget", unique: true
+    t.check_constraint "cost_microdollars >= 0 AND request_count >= 0", name: "deleted_account_ai_spend_nonnegative"
+  end
+
   create_table "educations", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
     t.uuid "user_id", null: false
     t.string "institution", null: false
@@ -400,6 +430,33 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.index ["operation_id"], name: "index_interview_execution_attempts_on_operation_id"
   end
 
+  create_table "interview_live_connections", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "interview_session_id", null: false
+    t.string "room_name", null: false
+    t.string "status", default: "authorized", null: false
+    t.datetime "connected_at"
+    t.datetime "last_heartbeat_at"
+    t.datetime "ended_at"
+    t.integer "billed_seconds", default: 0, null: false
+    t.string "end_reason"
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.integer "heartbeat_sequence", default: 0, null: false
+    t.uuid "observation_id"
+    t.uuid "ai_task_id"
+    t.boolean "usage_gap", default: false, null: false
+    t.datetime "authorized_at"
+    t.index ["ai_task_id"], name: "index_interview_live_connections_on_ai_task_id", unique: true
+    t.index ["interview_session_id", "created_at"], name: "idx_on_interview_session_id_created_at_d5f0267dcc"
+    t.index ["interview_session_id"], name: "index_interview_live_connections_one_open_per_session", unique: true, where: "((status)::text <> 'ended'::text)"
+    t.index ["observation_id"], name: "index_interview_live_connections_on_observation_id", unique: true
+    t.index ["room_name"], name: "index_interview_live_connections_on_room_name", unique: true
+    t.check_constraint "billed_seconds >= 0", name: "interview_live_connection_billed_seconds"
+    t.check_constraint "end_reason IS NULL OR (end_reason::text = ANY (ARRAY['completed'::character varying::text, 'time_limit'::character varying::text, 'allowance'::character varying::text, 'ended_by_candidate'::character varying::text, 'disconnected'::character varying::text, 'failed'::character varying::text, 'idle'::character varying::text]))", name: "interview_live_connection_end_reason"
+    t.check_constraint "heartbeat_sequence >= 0", name: "interview_live_connection_heartbeat_sequence"
+    t.check_constraint "status::text = ANY (ARRAY['authorized'::character varying::text, 'connected'::character varying::text, 'ended'::character varying::text])", name: "interview_live_connection_status"
+  end
+
   create_table "interview_provider_attempts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
     t.uuid "execution_attempt_id", null: false
     t.uuid "observation_id", null: false
@@ -431,11 +488,13 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.integer "number", null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.string "set_type", default: "general", null: false
+    t.string "set_type", default: "fit_motivation", null: false
+    t.string "origin", default: "generated", null: false
     t.index ["user_id", "number"], name: "index_interview_question_sets_on_user_id_and_number", unique: true
     t.index ["user_id"], name: "index_interview_question_sets_on_user_id"
     t.check_constraint "number > 0", name: "interview_set_positive_number"
-    t.check_constraint "set_type::text = ANY (ARRAY['general'::character varying::text, 'technical'::character varying::text, 'knowledge'::character varying::text])", name: "interview_question_sets_valid_set_type"
+    t.check_constraint "origin::text = ANY (ARRAY['generated'::character varying::text, 'manual'::character varying::text])", name: "interview_question_sets_origin_check"
+    t.check_constraint "set_type::text = ANY (ARRAY['fit_motivation'::character varying::text, 'behavioral'::character varying::text, 'hypothetical'::character varying::text, 'technical'::character varying::text, 'knowledge'::character varying::text])", name: "interview_question_sets_valid_set_type"
   end
 
   create_table "interview_questions", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -452,6 +511,10 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.datetime "updated_at", null: false
     t.text "screened_fields", default: [], null: false, array: true
     t.datetime "retired_at"
+    t.string "memory_anchor", limit: 600, default: "", null: false
+    t.string "answer_format", default: "plain_text", null: false
+    t.integer "answer_format_revision", default: 0, null: false
+    t.jsonb "answer_drafts", default: {}, null: false
     t.index ["interview_question_set_id", "position"], name: "idx_on_interview_question_set_id_position_e4061dd6c2", unique: true
     t.index ["interview_question_set_id"], name: "index_interview_questions_on_interview_question_set_id"
     t.check_constraint "question_revision > 0 AND answer_revision >= 0", name: "interview_question_revisions"
@@ -601,11 +664,15 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.datetime "skipped_at"
     t.string "skip_submission_key"
     t.integer "skip_expected_revision"
+    t.text "live_feedback"
+    t.integer "live_retry_count", default: 0, null: false
     t.index ["interview_session_id", "id"], name: "interview_session_question_owner_identity", unique: true
     t.index ["interview_session_id", "position"], name: "idx_on_interview_session_id_position_ef5940a581", unique: true
     t.index ["interview_session_id", "skip_submission_key"], name: "interview_question_skip_identity", unique: true
     t.index ["interview_session_id"], name: "index_interview_session_questions_on_interview_session_id"
     t.check_constraint "\"position\" >= 0 AND accepted_answer_count >= 0 AND accepted_answer_count <= 3", name: "interview_session_question_counters"
+    t.check_constraint "live_feedback IS NULL OR char_length(live_feedback) >= 1 AND char_length(live_feedback) <= 1500", name: "interview_question_live_feedback"
+    t.check_constraint "live_retry_count >= 0 AND live_retry_count <= 2", name: "interview_question_live_retry_count"
     t.check_constraint "question_type::text = ANY (ARRAY['behavioral'::character varying::text, 'technical'::character varying::text, 'knowledge'::character varying::text, 'screening'::character varying::text])", name: "interview_question_type"
   end
 
@@ -629,9 +696,11 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.uuid "job_id"
     t.string "career_focus", default: "", null: false
     t.string "preparation_kind", default: "fictional_role", null: false
+    t.string "conversation_mode", default: "turn_based", null: false
     t.index ["job_id"], name: "index_interview_sessions_on_job_id"
     t.index ["user_id"], name: "index_interview_sessions_on_user_id"
     t.check_constraint "char_length(career_focus::text) <= 200", name: "interview_career_focus_length"
+    t.check_constraint "conversation_mode::text = ANY (ARRAY['turn_based'::character varying::text, 'live'::character varying::text])", name: "interview_conversation_mode"
     t.check_constraint "execution_mode::text = 'fake'::text AND execution_config = '{\"voice\": \"espeak\", \"speech_model\": \"fake-speech-v1\", \"interviewer_model\": \"fake-interviewer-v1\", \"transcription_model\": \"fake-transcription-v1\"}'::jsonb OR execution_mode::text = 'real'::text AND execution_config = '{\"voice\": \"marin\", \"speech_model\": \"gpt-4o-mini-tts\", \"interviewer_model\": \"gpt-6-luna\", \"transcription_model\": \"gpt-transcribe\"}'::jsonb", name: "interview_execution_configuration"
     t.check_constraint "interview_type::text = 'basic'::text", name: "interview_session_type"
     t.check_constraint "preparation_kind::text = ANY (ARRAY['saved_job'::character varying::text, 'fictional_role'::character varying::text])", name: "interview_preparation_kind"
@@ -675,7 +744,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.jsonb "payload", default: {}, null: false
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.string "screened_sha256"
     t.index ["provider_id"], name: "index_job_board_listings_on_provider_id", unique: true
   end
 
@@ -711,19 +779,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.index ["career_context_id"], name: "index_job_gap_responses_on_career_context_id"
     t.index ["job_id", "requirement"], name: "index_job_gap_responses_on_job_id_and_requirement", unique: true
     t.index ["job_id"], name: "index_job_gap_responses_on_job_id"
-  end
-
-  create_table "job_preference_profiles", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
-    t.uuid "user_id", null: false
-    t.integer "version", default: 0, null: false
-    t.integer "confirmed_revision", default: 0, null: false
-    t.jsonb "draft_criteria", default: [], null: false
-    t.jsonb "confirmed_criteria", default: [], null: false
-    t.datetime "created_at", null: false
-    t.datetime "updated_at", null: false
-    t.text "screened_criteria_sha256", default: [], null: false, array: true
-    t.index ["user_id"], name: "index_job_preference_profiles_on_user_id", unique: true
-    t.check_constraint "version >= 0 AND confirmed_revision >= 0 AND confirmed_revision <= version", name: "job_preferences_valid_revisions"
   end
 
   create_table "jobs", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -992,9 +1047,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.string "name"
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
-    t.bigint "monthly_ai_budget_microdollars"
-    t.integer "ai_tasks_per_hour_limit"
-    t.integer "max_in_flight_ai_tasks"
     t.string "contact_email"
     t.string "phone"
     t.string "location"
@@ -1008,6 +1060,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
     t.boolean "include_summary", default: true, null: false
     t.jsonb "job_title_suggestions", default: [], null: false
     t.text "resume_section_order", default: [], null: false, array: true
+    t.datetime "trial_ends_at"
+    t.bigint "daily_ai_spend_cap_microdollars"
+    t.datetime "trial_ending_email_sent_at"
     t.index ["confirmation_token"], name: "index_users_on_confirmation_token", unique: true
     t.index ["email"], name: "index_users_on_email", unique: true
     t.index ["reset_password_token"], name: "index_users_on_reset_password_token", unique: true
@@ -1025,6 +1080,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
   add_foreign_key "ai_usage_entries", "ai_tasks", on_delete: :cascade
   add_foreign_key "ai_usage_entries", "ai_usage_attempts", on_delete: :cascade
   add_foreign_key "avoided_interview_questions", "users"
+  add_foreign_key "billing_subscriptions", "users"
   add_foreign_key "career_contexts", "users"
   add_foreign_key "certifications", "users"
   add_foreign_key "chat_conversations", "users"
@@ -1044,6 +1100,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
   add_foreign_key "interview_clarifications", "interview_session_messages", column: "message_id"
   add_foreign_key "interview_clarifications", "interview_sessions"
   add_foreign_key "interview_execution_attempts", "interview_session_operations", column: "operation_id", on_delete: :cascade
+  add_foreign_key "interview_live_connections", "ai_tasks"
+  add_foreign_key "interview_live_connections", "interview_sessions"
   add_foreign_key "interview_provider_attempts", "interview_execution_attempts", column: "execution_attempt_id", on_delete: :cascade
   add_foreign_key "interview_question_embeddings", "interview_questions", on_delete: :cascade
   add_foreign_key "interview_question_sets", "users"
@@ -1076,7 +1134,6 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_06_020000) do
   add_foreign_key "job_gap_dismissals", "jobs"
   add_foreign_key "job_gap_responses", "career_contexts", on_delete: :nullify
   add_foreign_key "job_gap_responses", "jobs"
-  add_foreign_key "job_preference_profiles", "users"
   add_foreign_key "jobs", "job_board_listings", on_delete: :nullify
   add_foreign_key "jobs", "users"
   add_foreign_key "library_embeddings", "users", on_delete: :cascade

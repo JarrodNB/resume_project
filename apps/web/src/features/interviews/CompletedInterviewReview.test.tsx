@@ -13,10 +13,10 @@ afterEach(() => { cleanup(); vi.useRealTimers(); localStorage.clear() })
 it('hides saved coaching and its controls at session expiry even without a network update', () => {
   vi.useFakeTimers()
   const interview: InterviewSnapshotFragment = {
-    review: null, id: 'session', status: 'completed', interviewType: 'basic', executionMode: 'real', speechPlaybackMode: 'browser',
+    review: null, id: 'session', status: 'completed', interviewType: 'basic', conversationMode: 'TURN_BASED', executionMode: 'real', speechPlaybackMode: 'browser',
     revision: 1, answerCap: 2, currentQuestionPosition: 0, expiresAt: new Date(Date.now() + 1000).toISOString(), preparedRole: {}, jobContext: null,
     setup: { questionCount: 1, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] },
-    questions: [{ id: 'question', content: 'How did you help?', questionType: 'behavioral', position: 0, acceptedAnswerCount: 1, skipped: false }], messages: [], operations: [],
+    questions: [{ id: 'question', content: 'How did you help?', questionType: 'behavioral', position: 0, acceptedAnswerCount: 1, skipped: false, liveFeedback: null }], messages: [], operations: [],
     feedback: { id: 'feedback', status: 'completed', content: { summary: 'Explain your outcome.', questions: [{ question_id: 'question', strengths: ['Specific action'], improvements: ['Add the outcome'], example_answer: 'I tested it.' }] }, attemptCount: 1, aiTaskId: 'task', deadline: new Date(Date.now() + 1000).toISOString() },
   }
   render(<MockedProvider><MemoryRouter><CompletedInterviewReview interview={interview} /></MemoryRouter></MockedProvider>)
@@ -32,10 +32,10 @@ function reviewSnapshot(): InterviewSnapshotFragment {
   const message = (id: string, position: number, kind: string, content: string) => ({ id, position, kind, content,
     questionId: 'question', coaching: {}, acknowledgement: null, spokenContent: '', avoided: false, careerReferences: null, clarification: null })
   return {
-    review: null, id: 'session', status: 'completed', interviewType: 'basic', executionMode: 'real', speechPlaybackMode: 'browser',
+    review: null, id: 'session', status: 'completed', interviewType: 'basic', conversationMode: 'TURN_BASED', executionMode: 'real', speechPlaybackMode: 'browser',
     revision: 1, answerCap: 2, currentQuestionPosition: 0, expiresAt: new Date(Date.now() + 60_000).toISOString(), preparedRole: {}, jobContext: null,
     setup: { questionCount: 1, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] },
-    questions: [{ id: 'question', content: 'Describe your migration.', questionType: 'behavioral', position: 0, acceptedAnswerCount: 2, skipped: false }],
+    questions: [{ id: 'question', content: 'Describe your migration.', questionType: 'behavioral', position: 0, acceptedAnswerCount: 2, skipped: false, liveFeedback: null }],
     messages: [message('opening', 0, 'opening', 'Describe your migration.'), message('first', 1, 'answer', 'Migrated the release pipeline.'),
       message('followup', 2, 'follow_up', 'What was the outcome?'), message('second', 3, 'answer', 'Reduced release delays.')], operations: [], feedback: null,
   }
@@ -53,6 +53,19 @@ it('keeps saved per-answer coaching available separately from requested final fe
   expect(screen.getByText('I migrated the release pipeline and achieved [verified result].')).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument()
   expect(screen.queryByText('Generating interview feedback. You can leave and reopen this interview.')).not.toBeInTheDocument()
+})
+
+it('keeps Live review on its spoken question feedback without turn-based coaching controls', async () => {
+  const interview = reviewSnapshot()
+  interview.conversationMode = 'LIVE'
+  interview.questions[0].liveFeedback = 'Your live answer connected the action and outcome.'
+  interview.messages[1].coaching = { strengths: ['Turn-based-only content.'], improvements: ['Add detail.'], example_answer: 'An example.' }
+  render(<MockedProvider><MemoryRouter><CompletedInterviewReview interview={interview} /></MemoryRouter></MockedProvider>)
+  await userEvent.click(screen.getByRole('button', { name: 'Core question 1' }))
+  expect(screen.getByRole('region', { name: 'Interviewer feedback' })).toHaveTextContent(interview.questions[0].liveFeedback)
+  expect(screen.queryByRole('button', { name: 'Answer feedback' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Continue' })).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Retry question' })).not.toBeInTheDocument()
 })
 
 it('saves individual core and follow-up answers from completed reviews through an editable preview', async () => {

@@ -10,14 +10,13 @@ from collections.abc import Callable
 from worker.analyze_gaps_handler import handle_analyze_gaps_task
 from worker.interview_feedback_handler import handle_interview_feedback_task
 from worker.interview_help import INTERVIEW_HELP_HANDLERS
+from worker.interview_memory_anchor_handler import handle_interview_memory_anchor_task
 from worker.interview_questions_handler import handle_interview_questions_task
-from worker.job_preference_handler import handle_job_preference_check_task
 from worker.library_edit_handler import handle_library_edit_task
 from worker.library_review_handler import handle_library_review_task
 from worker.parse_job_posting_handler import handle_parse_job_posting_task
 from worker.parse_resume_handler import handle_parse_resume_task
 from worker.queue_messages import AiResultMessage, AiTaskMessage, TaskType
-from worker.rerank_job_listings_handler import handle_rerank_job_listings_task
 from worker.scrape_job_handler import handle_scrape_job_task
 from worker.study_guide_handler import handle_study_guide_task
 from worker.summary_generation_handler import handle_summary_generation_task
@@ -27,13 +26,12 @@ from worker.task_dependencies import TaskDependencies
 TaskHandler = Callable[[AiTaskMessage, TaskDependencies], AiResultMessage]
 
 TASK_HANDLERS: dict[TaskType, TaskHandler] = {
-    "check_job_preferences": handle_job_preference_check_task,
     "generate_summary": handle_summary_generation_task,
-    "rerank_job_listings": handle_rerank_job_listings_task,
     "generate_study_guide": handle_study_guide_task,
     "improve_library_entry": handle_library_edit_task,
     "review_library_section": handle_library_review_task,
     **INTERVIEW_HELP_HANDLERS,
+    "generate_interview_memory_anchor": handle_interview_memory_anchor_task,
     "review_interview_answer": handle_interview_feedback_task,
     "generate_interview_questions": handle_interview_questions_task,
     "regenerate_interview_question": handle_interview_questions_task,

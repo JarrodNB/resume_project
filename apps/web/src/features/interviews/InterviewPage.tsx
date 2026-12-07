@@ -1,32 +1,43 @@
 /** Keep the current interview turn in focus, with the complete saved dialogue nearby.
+ * After "Submit answer" the stage shows progress (spinner, dimmed question, "Answer received")
+ * and briefly announces "Next question ready" when the next reply lands; reloads announce nothing.
  * While the interview is active the workspace enters focus mode: its navigation steps aside.
  * Saved text permits answering even when speech fails; actual playback and capture never overlap.
- * Saved server state controls progression; recording, review and submission remain explicit.
+ * Saved server state controls progression; recording, review and submission remain explicit, except that
+ * optional hands-free mode pauses on silence and sends after a countdown the candidate can stop.
+ * The History panel keeps its newest message in view unless the candidate scrolled up to reread.
+ * Live sessions share preparation and review, but entering the room opens LiveInterviewRoom instead.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { SaveInterviewAnswer } from './SaveInterviewAnswer'
+import { useStickToBottom } from './useStickToBottom'
 import { InterviewAnswerFeedback } from './InterviewAnswerFeedback'
 import { useInterviewDeadline } from './useInterviewDeadline'
 import { CompletedInterviewReview } from './CompletedInterviewReview'
 import { InterviewSetup } from './InterviewSetup'
 import { InterviewRoleStep } from './InterviewRoleStep'
-import { TRANSCRIPTION_HELP } from './transcriptionHelp'
+import { handsFreeAvailable, TRANSCRIPTION_HELP } from './transcriptionHelp'
 import { InterviewMicrophoneSettings } from './InterviewMicrophoneSettings'
 import { interviewerOptions } from './interviewSetupOptions'
+import { ErrorAlert } from '@/components/ErrorAlert'
 import { PageHeading } from '@/components/PageHeading'
 import { useFocusMode } from '@/components/useFocusMode'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Mic, Pause, AudioLines, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
+import { Mic, Pause, Check, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
 import './interviewRoom.css'
 import { useAuth } from '@/features/auth/useAuth'
+import { PlanEndedErrorLink, PlanEndedFailureLink } from '@/features/billing/PlanBillingLink'
+import { interviewFailureMessage, interviewFailureTitles } from './interviewFailureMessage'
 import { AvoidInterviewPromptButton } from './AvoidInterviewPromptButton'
 import { InterviewClarification } from './InterviewClarification'
 import { InterviewCareerReferences } from './InterviewCareerReferences'
 import { SkipInterviewQuestionButton } from './SkipInterviewQuestionButton'
 import { currentInterviewPrompt } from './currentInterviewPrompt'
 import { InterviewPreparation } from './InterviewPreparation'
+import { LiveInterviewRoom } from './LiveInterviewRoom'
+import { InterviewerFace } from './InterviewerFace'
 import { InterviewJobSource } from './InterviewJobSource'
 import { AbandonInterviewButton } from './AbandonInterviewButton'
 import { RecentInterviews } from './RecentInterviews'
@@ -38,7 +49,10 @@ import { BrowserInterviewSpeech } from './BrowserInterviewSpeech'
 import { InterviewAudio } from './InterviewAudio'
 import { useAutomaticMicrophone } from './useAutomaticMicrophone'
 import { useInterviewMicSettings } from './useInterviewMicSettings'
+import { useHandsFreeAnswer } from './useHandsFreeAnswer'
 import { useNewInterviewSpeech } from './useNewInterviewSpeech'
+import { useStreamedInterviewSpeech } from './useStreamedInterviewSpeech'
+import { finishInterviewTiming, keyInterviewTiming, startInterviewTiming, STREAMED_SPEECH_TIMING } from './interviewLatency'
 import type { TranscriptionMode } from './transcriptionCapture'
 import { useTranscriptionPreference } from './useTranscriptionPreference'
 import { useInterviewStreaming } from './useInterviewStreaming'
@@ -79,13 +93,27 @@ export function InterviewPrivacy() {
 function OwnedInterview({ id }: { id: string }) {
   const { user } = useAuth()
   const state = useInterviewSession(id, user?.id ?? '')
+  const [liveEntered, setLiveEntered] = useState(false)
+  const interview = state.interview
+  const live = interview?.conversationMode === 'LIVE'
+  if (interview && live && !state.loadError && (interview.status === 'active' || (interview.status === 'ready' && liveEntered))) return <LiveInterviewRoom interview={interview} />
+  return <TurnBasedInterview id={id} state={state} begin={live ? async () => setLiveEntered(true) : state.beginInterview} />
+}
+
+/** Preparation, the turn-based room and completed review. A live session uses it until it enters
+ * its room, so `begin` opens the live room for live sessions and calls beginInterview otherwise. */
+function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnType<typeof useInterviewSession>; begin: () => Promise<void> }) {
+  const { user } = useAuth()
   const [transcriptionMode, setTranscriptionMode] = useTranscriptionPreference(user?.id ?? '')
   const interview = state.interview
   const reviewExpired = useInterviewDeadline(interview?.review ? interview.expiresAt : null)
   const startStreaming = useInterviewStreaming(interview, state.retryOperationId)
   const retrying = Boolean(state.retryOperationId)
   const [abandoned, setAbandoned] = useState(false)
-  const answer = useInterviewAnswerCapture({ session: state, abandoned: abandoned || reviewExpired, mode: transcriptionMode, startStreaming, onModeChange: setTranscriptionMode })
+  const microphone = useInterviewMicSettings(user?.id ?? '')
+  // The saved hands-free choice is kept but inactive while recorded transcription is chosen.
+  const handsFreeActive = microphone.handsFree && handsFreeAvailable(transcriptionMode)
+  const answer = useInterviewAnswerCapture({ session: state, abandoned: abandoned || reviewExpired, mode: transcriptionMode, startStreaming, pauseAtLimit: handsFreeActive, onModeChange: setTranscriptionMode })
   const { recorder, text: draftText, terminal, start: startCapture } = answer
   const { operation: reviewOperation, pending: reviewPending, saving: savingRecording } = answer.review
   const [muted, setMuted] = useState(false)
@@ -94,7 +122,7 @@ function OwnedInterview({ id }: { id: string }) {
   const [careerContextOpen, setCareerContextOpen] = useState(false)
   const [pendingTranscriptionMode, setPendingTranscriptionMode] = useState<TranscriptionMode | null>(null)
   const [skipOpen, setSkipOpen] = useState(false)
-  const microphone = useInterviewMicSettings(user?.id ?? '')
+  const handsFree = useHandsFreeAnswer({ enabled: handsFreeActive, silenceSeconds: microphone.silenceSeconds, recorder, stop: answer.stop, resume: answer.resume })
   const [pageVisible, setPageVisible] = useState(!document.hidden)
   useEffect(() => {
     const changed = () => setPageVisible(!document.hidden)
@@ -107,6 +135,8 @@ function OwnedInterview({ id }: { id: string }) {
     setPlayingMessageId((current) => playing ? messageId : current === messageId ? null : current)
   }, [])
   const newSpeech = useNewInterviewSpeech(interview)
+  // Coaching is reviewed before the next interviewer response is made public or spoken.
+  const { speech: streamedSpeech, speechStarted: streamedSpeechStarted } = useStreamedInterviewSpeech(interview, newSpeech.consume, false)
   useFocusMode(interview?.status === 'active' && !reviewExpired && !state.loadError)
   const recordingWarning = <RecordingUnsavedChanges textDraft={Boolean(draftText)} dirty={!terminal && (Boolean(draftText) || Boolean(recorder.recording) || recorder.status === 'recording' || recorder.status === 'requesting' || recorder.status === 'finalizing')} />
   const autoPrompt = interview ? currentInterviewPrompt(interview).reply : undefined
@@ -118,6 +148,32 @@ function OwnedInterview({ id }: { id: string }) {
     answered: Boolean(draftText) || recorder.status !== 'idle' || Boolean(recorder.recording),
     start: startCapture,
   })
+  // Announce "Next question ready" only when a reply arrives after an answer submitted in this page session.
+  const [answerSubmitted, setAnswerSubmitted] = useState(false)
+  const [nextQuestionReady, setNextQuestionReady] = useState(false)
+  const [trackedPromptId, setTrackedPromptId] = useState(autoPrompt?.id)
+  if (autoPrompt?.id !== trackedPromptId) {
+    setTrackedPromptId(autoPrompt?.id)
+    if (autoPrompt?.id && answerSubmitted) { setAnswerSubmitted(false); setNextQuestionReady(true) }
+  }
+  // A new prompt after a submission in this page ends the reply wait and starts the wait for sound.
+  // When streamed speech carries on with the saved reply, its player (not the reply's) finishes both waits.
+  const autoPromptId = autoPrompt?.id
+  const playbackMode = interview?.speechPlaybackMode
+  const streamedSpeechKey = useEffectEvent(() => streamedSpeech?.key)
+  useEffect(() => {
+    if (!autoPromptId || finishInterviewTiming('submit-to-reply') === null) return
+    const streamedKey = streamedSpeechKey()
+    const detail = streamedKey ? STREAMED_SPEECH_TIMING : { mode: playbackMode ?? 'unknown' }
+    startInterviewTiming('reply-to-audio', detail, streamedKey ?? autoPromptId)
+    keyInterviewTiming('submit-to-audio', streamedKey ?? autoPromptId, detail)
+  }, [autoPromptId, playbackMode])
+  useEffect(() => {
+    if (!nextQuestionReady) return
+    const timer = setTimeout(() => setNextQuestionReady(false), 4000)
+    return () => clearTimeout(timer)
+  }, [nextQuestionReady])
+  const { attach: attachHistory, onScroll: onHistoryScroll } = useStickToBottom<HTMLOListElement>(interview?.messages)
   if (!interview || state.loadError) return <>
     {recordingWarning}
     <div className="grid gap-3">
@@ -135,7 +191,7 @@ function OwnedInterview({ id }: { id: string }) {
   const recentLink = <Link className="justify-self-start text-sm underline underline-offset-4" to="/practice/interviews">Recent interviews</Link>
   if (abandoned || interview.status === 'abandoned') return <>{recordingWarning}<Navigate to={interview.jobContext?.id ? `/jobs/${interview.jobContext.id}/interview` : '/practice/interviews'} replace state={{ interviewEnded: 'abandoned' }} /></>
   if (interview.status === 'expired' || reviewExpired) return <>{recordingWarning}<div className="grid gap-2"><h2 className="text-xl font-semibold">Interview expired</h2><p>This interview can no longer be continued. Start a new interview when you’re ready.</p></div>{recentLink}</>
-  if (interview.status === 'preparing' || interview.status === 'ready') return <>{recordingWarning}<InterviewPreparation interview={interview} busy={state.busy} error={state.error} disconnected={Boolean(state.subscriptionError)} retry={state.retryOperation} refresh={() => state.checkSavedStatus()} begin={state.beginInterview} />{abandonControl}<InterviewPrivacy /></>
+  if (interview.status === 'preparing' || interview.status === 'ready') return <>{recordingWarning}<InterviewPreparation interview={interview} busy={state.busy} error={state.error} errorCode={state.errorCode} disconnected={Boolean(state.subscriptionError)} retry={state.retryOperation} refresh={() => state.checkSavedStatus()} begin={begin} />{abandonControl}<InterviewPrivacy /></>
   const browserSpeech = interview.speechPlaybackMode === 'browser'
   const operations = interview.operations
   const currentTurn = operations.filter((operation) => operation.kind === 'turn' &&
@@ -179,7 +235,7 @@ function OwnedInterview({ id }: { id: string }) {
             <DialogTitle>Interview settings</DialogTitle>
             <DialogDescription>Choose when the microphone opens and how your answers are transcribed. These settings are remembered for future interviews.</DialogDescription>
           </DialogHeader>
-          <InterviewMicrophoneSettings microphone={microphone} />
+          <InterviewMicrophoneSettings microphone={microphone} mode={transcriptionMode} />
           <label className="grid max-w-md gap-2 text-sm" htmlFor="interview-transcription-mode">Answer transcription
             <select id="interview-transcription-mode" aria-describedby="interview-transcription-help interview-transcription-recovery" className="min-h-11 rounded-md border bg-background px-3 py-2" value={transcriptionMode} disabled={transcriptionSettingsLocked} onChange={(event) => {
               const mode = event.target.value as TranscriptionMode
@@ -187,7 +243,7 @@ function OwnedInterview({ id }: { id: string }) {
               if (draftText || recorder.recording) setPendingTranscriptionMode(mode)
               else switchTranscriptionMode(mode)
             }}>
-              <option value="browser">Browser recognition</option><option value="streaming">Streaming transcription</option><option value="recorded">Recorded audio transcription</option>
+              <option value="streaming">Streaming transcription</option><option value="browser">Browser recognition</option><option value="recorded">Recorded audio transcription</option>
             </select>
           </label>
           <p id="interview-transcription-help" className="text-sm leading-relaxed text-muted-foreground">{TRANSCRIPTION_HELP[transcriptionMode]}</p>
@@ -205,12 +261,14 @@ function OwnedInterview({ id }: { id: string }) {
     </div>
     {(state.loadError || state.subscriptionError) && <div className="grid gap-2"><p role="alert">Live updates are unavailable. Check saved status to recover the current state.</p><Button variant="outline" className="justify-self-start" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button></div>}
     <div className="interview-room">
-    <section aria-label="Current interview turn" className="interview-stage" data-recording={recorder.status === 'recording'} data-speaking={speechPlaying}>
-      <div className="interview-presence" aria-hidden="true"><AudioLines size={32} strokeWidth={1.5} /></div>
+    <section aria-label="Current interview turn" className="interview-stage" data-recording={recorder.status === 'recording'} data-speaking={speechPlaying} data-waiting={state.busy || turnActive}>
+      <InterviewerFace mood={speechPlaying ? 'speaking' : recorder.status === 'recording' ? 'listening' : state.busy || turnActive ? 'thinking' : 'idle'} />
       {question && <p className="text-sm text-muted-foreground">Question {interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1} of {interview.questions.length}{reply?.kind === 'follow_up' && ` · Follow-up ${interview.messages.filter((message) => message.questionId === question.id && message.kind === 'follow_up' && message.position <= reply.position).length}`}</p>}
       <p className="interview-identity">{interviewerOptions.find((option) => option.value === interview.setup?.interviewer)?.label ?? 'Your interviewer'}</p>
       <div role="status" aria-live="polite" aria-busy={savingRecording || reviewPending || state.busy || turnActive} className="grid gap-2">
-        <h2 className="interview-status">{thinkingTime !== null ? `Thinking time — mic opens in ${thinkingTime}s` : roomTitle}</h2>
+        <h2 className="interview-status">{(state.busy || turnActive) && <LoaderCircle className="mr-2 inline animate-spin motion-reduce:animate-none" size={16} aria-hidden="true" />}{thinkingTime !== null ? `Thinking time — mic opens in ${thinkingTime}s` : roomTitle}</h2>
+        {turnActive && !state.busy && <p className="interview-received text-sm"><Check className="mr-1 inline" size={16} aria-hidden="true" />Answer received</p>}
+        {nextQuestionReady && <p className="text-sm font-medium">Next question ready</p>}
         {interview.status === 'completed' && <p className="text-sm text-muted-foreground">Your conversation is saved.</p>}
         {turnActive && <p className="text-sm text-muted-foreground">We’re processing your answer and preparing the next reply. You can reload safely.</p>}
         {savingRecording && <p className="text-sm text-muted-foreground">Your recording is being uploaded for transcription. Review and edit the text before submitting.</p>}
@@ -223,48 +281,50 @@ function OwnedInterview({ id }: { id: string }) {
       {interview.status === 'active' && interview.executionMode === 'real' && <InterviewClarification key={`clarification:${reply.id}`} interviewId={id} message={reply} disabled={Boolean(interview.review) || turnActive || state.busy} />}
       {interview.status === 'active' && interview.executionMode === 'real' && (reply.kind === 'opening' || reply.kind === 'follow_up') && <AvoidInterviewPromptButton key={`avoid:${reply.id}`} interviewId={id} messageId={reply.id} avoided={reply.avoided} disabled={Boolean(interview.review) || turnActive || state.busy} />}
       {interview.status === 'active' && <SkipInterviewQuestionButton pending={state.skipPending} dirty={Boolean(draftText) || Boolean(recorder.recording)} disabled={Boolean(interview.review) || (!canRecord && !state.skipPending) || turnActive || state.loading || Boolean(state.loadError) || Boolean(state.unresolved) || speechPlaying || reviewPending || savingRecording || recorder.status === "recording" || recorder.status === "requesting" || recorder.status === "finalizing"} busy={state.busy} error={state.error} skip={state.skipQuestion} onOpenChange={setSkipOpen} onSkipped={answer.clear} />}
-      {browserSpeech && <BrowserInterviewSpeech key={reply.id} messageId={reply.id} text={reply.spokenContent ?? reply.content} automatic={!interview.review && newSpeech.messageId === reply.id} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== reply.id} onPlayingChange={playbackChanged} />}
+      {browserSpeech && <BrowserInterviewSpeech key={streamedSpeech?.key ?? reply.id} messageId={streamedSpeech?.key ?? reply.id} text={streamedSpeech?.text ?? reply.spokenContent ?? reply.content} streaming={streamedSpeech?.streaming} automatic={!interview.review && (Boolean(streamedSpeech) || newSpeech.messageId === reply.id)} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== (streamedSpeech?.key ?? reply.id)} onPlayingChange={playbackChanged} onSpeechStart={streamedSpeechStarted} />}
       {!browserSpeech && speech?.status === 'accepted' && <InterviewAudio key={reply.id} interviewId={id} messageId={reply.id} automatic={!interview.review && newSpeech.messageId === reply.id} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== reply.id} onPlayingChange={playbackChanged} />}
       <Button variant="ghost" size="icon" className="size-11" aria-label={muted ? 'Unmute interviewer' : 'Mute interviewer'} title={muted ? 'Unmute interviewer' : 'Mute interviewer'} aria-pressed={muted} onClick={() => setMuted(!muted)}>{muted ? <VolumeX aria-hidden="true" /> : <Volume2 aria-hidden="true" />}</Button>
       </div>
       {interview.status === 'active' && state.skipPending && !state.busy && <p role="status" className="text-sm text-muted-foreground">The skip response was not confirmed. Retry skip to check the same question safely before answering.</p>}
-      {!browserSpeech && (speech?.status === 'failed' || speech?.status === 'expired') && <div className="grid gap-2"><p role="alert">Speech unavailable: {speech.failureCode?.replaceAll('_', ' ') || 'speech failed'}. Saved dialogue is unchanged.</p>{speech.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(speech.id)}>Retry speech</Button> : <p className="text-sm">This speech cannot be retried. Its audio may have expired or reached the recovery limit.</p>}</div>}
+      {!browserSpeech && (speech?.status === 'failed' || speech?.status === 'expired') && <div className="grid gap-2"><ErrorAlert title={interviewFailureTitles.speech} messages={[interviewFailureMessage('speech', speech.failureCode)]} action={<PlanEndedFailureLink failureCode={speech.failureCode} />} />{speech.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(speech.id)}>Retry speech</Button> : <p className="text-sm">This speech cannot be retried. Its audio may have expired or reached the recovery limit.</p>}</div>}
     </div>}
     {state.unresolved && !savingRecording && !state.busy && <div className="grid gap-3 border-t pt-5"><p role="alert">The submission response was not confirmed. Check saved status before retrying. If an unsaved answer cannot be recovered, you will need to type it again after reloading. Your reviewed text is never replaced by recording transcription.</p><div className="flex flex-wrap gap-3"><Button variant="outline" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button><Button disabled={state.busy || state.loading || Boolean(state.loadError)} onClick={() => void state.checkSavedStatus(true)}>Retry same submission</Button></div></div>}
-    {(currentTurn?.status === 'failed' || currentTurn?.status === 'expired') && <div className="grid gap-2"><p role="alert">Answer failed: {currentTurn.failureCode?.replaceAll('_', ' ') || 'execution failed'}.</p>{currentTurn.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(currentTurn.id)}>Retry answer processing</Button> : <p className="text-sm">Record a new answer to continue.</p>}</div>}
+    {(currentTurn?.status === 'failed' || currentTurn?.status === 'expired') && <div className="grid gap-2"><ErrorAlert title={interviewFailureTitles.turn} messages={[interviewFailureMessage('turn', currentTurn.failureCode)]} action={<PlanEndedFailureLink failureCode={currentTurn.failureCode} />} />{currentTurn.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(currentTurn.id)}>Retry answer processing</Button> : <p className="text-sm">Record a new answer to continue.</p>}</div>}
     {interview.review && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} continueDisabled={retrying || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onContinue={() => void state.continueInterview()} onRetry={() => { if (state.startAnswerRetry()) answer.clear() }} />}
     {interview.status === 'active' && (!interview.review || retrying) && <div className="grid gap-4 border-t pt-5">
       {retrying && <div className="grid justify-items-start gap-3"><p className="text-sm text-muted-foreground">Answer this same question again. Your saved answer and feedback stay until your new answer succeeds.</p><Button variant="outline" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button></div>}
-      <AnswerEditor recordingControls={recorder.status === 'recording' ? <Button variant="outline" onClick={answer.stop}><Pause size={20} aria-hidden="true" />Pause recording</Button> : <Button variant="outline" disabled={!canRecord || (recorder.status === 'requesting' || recorder.status === 'finalizing') || savingRecording || reviewPending} onClick={recorder.status === 'ready' ? answer.resume : startCapture}><Mic size={20} aria-hidden="true" />{recorder.status === 'finalizing' ? 'Pausing recording…' : recorder.status === 'requesting' ? 'Requesting microphone…' : recorder.status === 'ready' ? 'Continue recording' : 'Record answer'}</Button>} text={draftText} onTextChange={answer.edit}
+      <AnswerEditor recordingControls={recorder.status === 'recording' ? <Button variant="outline" onClick={answer.stop}><Pause size={20} aria-hidden="true" />Pause recording</Button> : <Button variant="outline" disabled={!canRecord || (recorder.status === 'requesting' || recorder.status === 'finalizing') || savingRecording || reviewPending || recorder.limitReached} onClick={recorder.status === 'ready' ? answer.resume : startCapture}><Mic size={20} aria-hidden="true" />{recorder.status === 'finalizing' ? 'Pausing recording…' : recorder.status === 'requesting' ? 'Requesting microphone…' : recorder.status === 'ready' ? 'Continue recording' : 'Record answer'}</Button>} text={draftText} onTextChange={(text) => { handsFree.endCountdown(); answer.edit(text) }}
         capturing={answer.capturing}
+        autoSend={handsFree.countingDown} onAutoSendEnd={handsFree.endCountdown}
         disabled={!canRecord}
-        onSubmit={answer.submit} />
+        onSubmit={async (text) => { const saved = await answer.submit(text); if (saved) setAnswerSubmitted(true); return saved }} />
       {recorder.recording && <div className="flex flex-wrap gap-3 [&_button]:min-h-11">
           {answer.review.canTranscribe && <Button disabled={!canRecord || savingRecording} aria-busy={savingRecording} onClick={() => { if (canRecord) void answer.transcribe() }}>{savingRecording && <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}{savingRecording ? 'Transcribing recording…' : 'Transcribe recording'}</Button>}
           <Button variant="outline" disabled={recordingLocked} onClick={answer.discardRecording}>Discard recording</Button>
           <Button variant="outline" disabled={!canRecord || savingRecording} onClick={startCapture}>Re-record</Button>
       </div>}
-      {recorder.status === 'ready' && <p className="text-sm text-muted-foreground">{answer.review.canTranscribe && !draftText ? 'Continue recording to add more, or transcribe your recording to review the words.' : 'Continue recording to add more, or review and submit your answer.'}</p>}
+      {recorder.status === 'ready' && <p className="text-sm text-muted-foreground">{recorder.limitReached ? 'This answer reached the 2-minute recording limit. Review and submit it, or re-record.' : answer.review.canTranscribe && !draftText ? 'Continue recording to add more, or transcribe your recording to review the words.' : 'Continue recording to add more, or review and submit your answer.'}</p>}
       {recorder.status === 'finalizing' && <p role="status">Finishing transcription before review…</p>}
       {reviewPending && <div className="grid gap-2"><p role="status">Transcribing your recording… You can type a replacement answer to cancel transcription.</p><Button variant="outline" disabled={state.busy} onClick={answer.cancelReview}>Cancel transcription</Button></div>}
       {answer.review.canRestore && <Button variant="outline" onClick={answer.reviewSavedTranscript}>Review saved transcript</Button>}
       {(reviewOperation?.status === 'failed' || reviewOperation?.status === 'expired') && <div className="grid gap-2"><p role="alert">Transcription unavailable. Your recording and any edited text are retained.</p>{reviewOperation.canRetry && <Button variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(reviewOperation.id)}>Retry transcription</Button>}</div>}
       {recorder.recording && <RecordingReview recording={recorder.recording} />}
       {recorder.status === 'recording' && <p role="status">Recording… Up to 2 minutes of total recording time.</p>}
-      {recorder.status === 'recording' && recorder.effectiveMode !== 'recorded' && !recorder.transcript && !recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Listening for words…</p><p>If you are speaking and no words appear in Your answer, pause recording and choose Transcribe recording. You can also type your answer.</p></div>}
+      {recorder.status === 'recording' && recorder.effectiveMode === 'browser' && !recorder.transcript && !recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Listening for words…</p><p>If you are speaking and no words appear in Your answer, pause recording and choose Transcribe recording. You can also type your answer.</p></div>}
+      {recorder.status === 'recording' && recorder.effectiveMode === 'streaming' && !recorder.transcript && !recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Listening…</p><p>Your words appear in Your answer a few seconds after you pause recording. You can also type your answer.</p></div>}
       {recorder.status === 'recording' && recorder.effectiveMode === 'recorded' && !recorder.fallbackReason && <p className="text-sm text-muted-foreground">This mode records audio first. Pause recording, then choose Transcribe recording to see the words.</p>}
-      {recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Live transcription stopped</p><p>{recorder.fallbackReason}</p><p>{recorder.status === 'recording' ? 'Your microphone is still recording. Pause recording, then choose Transcribe recording to review the words.' : recorder.status === 'finalizing' ? 'Your recording is being finalized. Transcribe recording will be available when it is ready.' : savingRecording || reviewPending ? 'Transcribing your retained recording. Your edited answer stays under your control.' : answer.review.reviewed ? 'Review and edit your answer before submitting. Your recording is retained.' : 'Your recording is safe. When you finish, choose Transcribe recording to check the words before submitting, or just type your answer.'}</p></div>}
+      {recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Live transcription stopped</p><p>{recorder.fallbackReason}</p><p>{recorder.status === 'recording' ? 'Pausing your microphone and keeping your recording…' : recorder.status === 'finalizing' ? 'Your microphone is paused. Your recording is being finalized for review.' : savingRecording || reviewPending ? 'Transcribing your retained recording. Your edited answer stays under your control.' : answer.review.reviewed ? 'Review and edit your answer before submitting. Your recording is retained.' : 'Your microphone is paused and your recording is safe. The live words may be incomplete. Review or edit them, or choose Transcribe recording to recover the complete recording.'}</p></div>}
       {!browserSpeech && hasQuestionText && speech?.status !== 'accepted' && <p className="text-sm text-muted-foreground">You can read the question and record your answer while interviewer audio is unavailable.</p>}
       {recorder.error && <p role="alert" className="text-destructive">{recorder.error}</p>}
     </div>}
-    {state.error && <p role="alert" className="text-destructive">{state.error}</p>}
+    {state.error && <p role="alert" className="text-destructive">{state.error} <PlanEndedErrorLink errorCode={state.errorCode} /></p>}
     </section>
     {/* Career examples sit beside the answer so they never push it below the fold. */}
     <div className="interview-side">
     {interview.status === 'active' && interview.executionMode === 'real' && (reply?.kind === 'opening' || reply?.kind === 'follow_up') && <InterviewCareerReferences key={`references:${reply.id}`} ownerId={user?.id ?? ''} interviewId={id} visitId={referenceVisitId} message={reply} disabled={Boolean(interview.review) || turnActive || state.busy} />}
     <aside className="interview-transcript" aria-label="History">
       <h2 className="mb-4 text-lg font-semibold">History</h2>
-      <ol className="interview-exchanges">
+      <ol ref={attachHistory} onScroll={onHistoryScroll} className="interview-exchanges">
         {historyMessages.map((message) => <li key={message.id} className="interview-exchange" data-speaker={message.kind === 'answer' ? 'you' : 'interviewer'}>
           <p className="text-sm font-medium">{message.kind === 'answer' ? 'Your transcript' : 'Interviewer'}</p>
           {message.acknowledgement && <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed">{message.acknowledgement}</p>}

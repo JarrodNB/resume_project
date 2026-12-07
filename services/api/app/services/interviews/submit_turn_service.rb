@@ -18,6 +18,8 @@ module Interviews
     # are checked here under the same lock as the processing-slot reservation.
     # @return [ServiceResult<InterviewSessionOperation>] original or newly reserved turn
     def call
+      live = TurnBasedOnly.refusal(@interview)
+      return live if live
       return failure("Invalid submission") unless valid_input?
 
       @interview.user.with_lock do
@@ -55,7 +57,7 @@ module Interviews
           message_id: review&.fetch(:answer_message_id),
           expected_revision: @expected_revision, submission_key: @submission_key, request_fingerprint: fingerprint,
           candidate_transcript: @candidate_transcript, transcription_mode: @transcription_mode)
-        ScheduleOperationService.call(operation: operation)
+        AiExecutions::ScheduleOperationService.call(operation: operation)
         success(operation)
       end
     rescue ActiveRecord::RecordInvalid => error

@@ -9,7 +9,7 @@ period here changes, change the code, this page and `legalDetails.ts` together.
 
 | Data | Kept for | Enforced by |
 | --- | --- | --- |
-| Account, profile, career library, jobs, gap responses, resumes, chats, written interview practice, job preferences | Until the user deletes it or the account | User actions; `Accounts::DeleteAccountService` |
+| Account, profile, career library, jobs, gap responses, resumes, chats, written interview practice | Until the user deletes it or the account | User actions; `Accounts::DeleteAccountService` |
 | Uploaded resume files (PDF/DOCX) | 30 days after the parse finishes (completed or failed) | `ResumeImports::PurgeOldUploadsService`, daily via `PurgeOldUploadsJob` |
 | Parsed resume result on the AI task | With the account | Account deletion |
 | Spoken interview questions, transcripts, feedback and answer recordings | 7 days after the interview starts (`interview_sessions.expires_at`) | `Interviews::CleanupService`, every minute |
@@ -17,7 +17,8 @@ period here changes, change the code, this page and `legalDetails.ts` together.
 | Interview media tombstones (random storage keys only) | Until late-write reaping finishes | `Interviews::CleanupService` |
 | Never-verified accounts | 7 days | `Accounts::DeleteUnverifiedAccountsService`, hourly |
 | Browser sessions | Authentication lasts one day; stale rows are pruned | See [Authentication](authentication.md#cleanup-and-operations) |
-| AI usage and cost records | With the account (they belong to its AI tasks) | Account deletion |
+| Per-task AI usage and cost records | With the account (they belong to its AI tasks) | Account deletion |
+| Daily AI spend totals of deleted accounts (date, whether it counted toward the trial budget, cost, request count and row timestamps; no user, task or content) | Kept, so the site-wide trial budget can't be reset by deleting an account. Spend reported after the account is gone (work still running at deletion) is not added | `AiUsage::RecordDeletedAccountSpendService`, run when the account is deleted |
 | Logfire traces | 30 days | Logfire project retention setting (outside this repo) |
 | Database backups | Up to 30 days | S3 lifecycle rule on the nightly `pg_dump` backups (outside this repo) |
 | OpenAI API inputs | Up to 30 days for abuse monitoring; not used for training | OpenAI API data policy |
@@ -33,13 +34,16 @@ The rows marked "outside this repo" are deployment settings. The
 
 `DELETE /auth/account` with `{ user: { current_password } }` (session cookie and CSRF
 required, throttled per IP and per user like password changes). `Auth::AccountsController`
-calls `Accounts::DeleteAccountService`, which locks the user row, checks the password and
-runs `user.destroy!`. On success the controller signs the browser out and resets the session.
+calls `Accounts::DeleteAccountService`, which checks the password, cancels any live Stripe
+subscription immediately (no refund), then locks the user row and runs `user.destroy!`. If Stripe
+can't cancel (down, or not configured while a live subscription exists) the account is kept and
+the user is asked to retry; a subscription Stripe no longer has counts as cancelled. Stripe keeps
+its own customer and invoice records. On success the controller signs the browser out and resets the session.
 
 What the destroy does:
 
 - `dependent:` associations remove the career library, jobs (with gap responses and
-  dismissals), resumes, chats, interview practice, job preferences, embeddings, AI tasks
+  dismissals), resumes, chats, interview practice, embeddings, AI tasks
   and their usage records. Foreign keys without a cascade make a missed association fail
   loudly instead of leaving orphans.
 - Interview sessions run `Interviews::DetachMediaService` first, which turns their audio rows
@@ -61,7 +65,8 @@ The `accountExport` GraphQL query returns a JSON document built by
 fields explicitly, so password hashes, sessions, screening receipts, embeddings and AI
 bookkeeping are never included. It covers the profile, career library, jobs with gap
 responses, resumes with sections, chats, written practice, spoken interviews whose content
-has not expired, job preferences and avoided questions. Uploaded files are not included.
+has not expired (questions, transcript, a live interview's per-question coaching feedback and the
+final feedback) and avoided questions. Uploaded files are not included.
 The field has a high complexity cost so a request can fetch it only once.
 
 The web app saves the result as `careerdrafter-export-YYYY-MM-DD.json` without caching it in

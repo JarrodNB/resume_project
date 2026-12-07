@@ -25,10 +25,7 @@ module Screening
     # Types are processed in this order (task-bound types first, then the career library),
     # which keeps the lock order the older recorders used.
     RECORD_TYPES = {
-      "job_preference_criterion" => { model: JobPreferenceProfile, fields: %w[text].freeze,
-        scope: :preference_scope, approve: :approve_preference_criterion },
-      "job_board_listing" => { model: JobBoardListing, fields: %w[passages].freeze,
-        scope: :preference_scope, approve: :approve_preference_listing },
+      "avoided_interview_question" => { model: AvoidedInterviewQuestion, scope: :avoided_interview_question_scope },
       "interview_question" => { model: InterviewQuestion,
                                 scope: :interview_question_scope, check: :interview_revision_matches? },
       "job" => { model: Job, scope: :job_scope },
@@ -50,31 +47,11 @@ module Screening
       Digest::SHA256.hexdigest(JSON.generate(value))
     end
 
-    # Retired preference conversations cannot emit new receipts. Preserve their exact
-    # successful input checks by importing them into the ordinary fingerprint store.
-    # Current preference checks never infer approval from previous check-task inputs.
-    def self.import_legacy_preference_checks(user:, profile:)
-      return unless profile.user_id == user.id
-
-      profile.with_lock do
-        historical = user.ai_tasks.where(task_type: "elicit_job_preferences", status: %w[completed needs_user_input])
-        fingerprints = profile.confirmed_criteria.filter_map do |criterion|
-          text = criterion["text"]
-          fingerprint = field_fingerprint(text)
-          next if profile.screened_criteria_sha256.include?(fingerprint)
-          next unless historical.where("input @> ?", { criteria: [ { text: text } ] }.to_json).exists?
-
-          fingerprint
-        end
-        combined = profile.screened_criteria_sha256 | fingerprints
-        profile.update!(screened_criteria_sha256: combined) if combined != profile.screened_criteria_sha256
-      end
-    end
-
     # @param user [User] owner of every record that may be approved
     # @param reports [Array<Hash>] receipts with record_type, record_id, fingerprints and optional revision
     # @param ai_task [AiTask, nil] needed for task-bound job, gap_response and interview_question receipts
-    # @param context [Symbol, nil] :chat allows owned active job receipts after chat acceptance fences
+    # @param context [Symbol, nil] :chat allows owned active job and interview question receipts
+    #   after chat acceptance fences
     def initialize(user:, reports:, ai_task: nil, context: nil)
       @user, @reports, @ai_task, @context = user, reports, ai_task, context
     end
@@ -108,8 +85,6 @@ module Screening
     end
 
     def approve_record(entry, scope, record_id, receipts)
-      return send(entry[:approve], record_id, receipts) if entry[:approve]
-
       snapshot = nil
       if scope[:snapshots]
         snapshot = scope[:snapshots][record_id]
@@ -137,56 +112,6 @@ module Screening
         next if entry[:check] && !send(entry[:check], scope: scope, record: record, snapshot: snapshot, receipt: receipt, field: field)
 
         field
-      end
-    end
-
-    # Preferences are JSON entries inside one owned profile, while catalogue listings
-    # are shared rows. Both still use the common receipt shape and exact-value rule.
-    def preference_scope(_record_type)
-      return unless task_for_user? && @ai_task.check_job_preferences?
-
-      { profile_id: @ai_task.input["profile_id"] }
-    end
-
-    def approve_preference_criterion(record_id, receipts)
-      snapshot = Array(@ai_task.input["criteria"]).find { |item| item.is_a?(Hash) && item["id"] == record_id }
-      return unless snapshot
-      profile = @user.job_preference_profile
-      return unless profile && profile.id == @ai_task.input["profile_id"]
-
-      profile.with_lock do
-        next unless profile.confirmed_revision == @ai_task.input["confirmed_revision"]
-        current = profile.confirmed_criteria.find { |item| item["id"] == record_id }
-        next unless JobPreferences::CheckSources.criterion_matches?(snapshot, current)
-        fingerprint = self.class.field_fingerprint(current["text"])
-        next unless receipts.any? { |receipt| receipt["fingerprints"]["text"] == fingerprint }
-
-        combined = profile.screened_criteria_sha256 | [ fingerprint ]
-        profile.update!(screened_criteria_sha256: combined) if combined != profile.screened_criteria_sha256
-      end
-    end
-
-    def approve_preference_listing(record_id, receipts)
-      return unless @ai_task.check_job_preferences?
-      listings = @ai_task.input["listings"]
-      return unless listings.is_a?(Array) && listings.size.between?(1, JobPreferences::StartCheckService::MAX_LISTINGS)
-      snapshot = listings.find { |item| item.is_a?(Hash) && item["id"] == record_id }
-      return unless snapshot
-      record = JobBoardListing.find_by(id: record_id)
-      return unless record
-
-      record.with_lock do
-        # Rebuild the same bounded excerpt, not the whole source digest: a previous
-        # partial check must never approve passages that were not in that check.
-        budget = [ JobPreferences::StartCheckService::TEXT_BUDGET_BYTES / listings.size,
-          JobBoard::PreferenceListingSources::MAX_TEXT_BYTES ].min
-        current = JobBoard::PreferenceListingSources.new(record).projection(max_text_bytes: budget)
-        next unless JobPreferences::CheckSources.listing_matches?(snapshot, current)
-
-        fingerprint = self.class.field_fingerprint(current["passages"].pluck("text"))
-        next unless receipts.any? { |receipt| receipt["fingerprints"]["passages"] == fingerprint }
-
-        record.update!(screened_sha256: fingerprint) unless record.screened_sha256 == fingerprint
       end
     end
 
@@ -248,58 +173,75 @@ module Screening
       { records: job.gap_responses, snapshots: snapshots }
     end
 
-    # Only the task’s owned question and selected generation siblings can receive receipts.
+    # Preferences are immutable owned wording read by written workflows, never arbitrary receipts.
+    def avoided_interview_question_scope(_record_type)
+      return unless task_for_user? && @ai_task.input["source_version"] == 1 &&
+        %w[generate_interview_questions regenerate_interview_question].include?(@ai_task.task_type)
+
+      { records: @user.avoided_interview_questions }
+    end
+
+    # History receipts use the same bounded owned selection as the worker reader.
+    def interview_question_history_scope
+      set = @user.interview_question_sets.find_by(id: @ai_task.subject_id)
+      return unless @ai_task.subject_type == "InterviewQuestionSet" && set &&
+        set.id == @ai_task.input["question_set_id"] && set.set_type == @ai_task.input["set_type"] && set.generated?
+
+      records = InterviewQuestion.active.joins(:interview_question_set)
+        .where(interview_question_sets: { user_id: @user.id, set_type: set.set_type })
+        .order(Arel.sql("interview_question_sets.created_at DESC, interview_question_sets.id DESC, interview_questions.position, interview_questions.id")).limit(20)
+      { records: InterviewQuestion.where(id: records.pluck(:id)), history: true }
+    end
+
+    # Only the task’s owned target, selected siblings or bounded history can receive receipts.
+    # Chat acceptance reads the owner's active practice questions at their current revisions.
     def interview_question_scope(_record_type)
-      return unless task_for_user? && @ai_task.subject_type == "InterviewQuestion" &&
-        %w[review_interview_answer regenerate_interview_question].include?(@ai_task.task_type)
+      if @context == :chat && @ai_task.nil?
+        return { records: InterviewQuestion.active.joins(:interview_question_set)
+          .where(interview_question_sets: { user_id: @user.id }), current_revisions: true }
+      end
+
+      return unless task_for_user? && @ai_task.input["source_version"] == 1
+      return interview_question_history_scope if @ai_task.generate_interview_questions?
+      return unless @ai_task.subject_type == "InterviewQuestion" &&
+        %w[review_interview_answer generate_interview_memory_anchor regenerate_interview_question].include?(@ai_task.task_type)
 
       input = @ai_task.input
       set = @user.interview_question_sets.find_by(id: input["question_set_id"])
-      return unless set && set.set_type == input.fetch("set_type", "general")
+      return unless set && set.set_type == input["set_type"]
 
       target = set.questions.find_by(id: @ai_task.subject_id)
       return unless target && target.id == input["question_id"]
 
-      return unless [ nil, 1 ].include?(input["source_version"])
-      if @ai_task.review_interview_answer? && input["source_version"] == 1
+      if @ai_task.review_interview_answer? || @ai_task.generate_interview_memory_anchor?
         return { records: set.questions.where(id: target.id),
           revisions: { target.id => input.slice("question_revision", "answer_revision") }, target_id: target.id }
       end
 
-      if @ai_task.regenerate_interview_question? && input["source_version"] == 1
+      if @ai_task.regenerate_interview_question?
         peers = input["peer_revisions"]
         return unless peers.is_a?(Hash) && !peers.key?(target.id) &&
           peers.all? { |id, revision| id.is_a?(String) && revision.is_a?(Integer) && revision.positive? }
 
         revisions = peers.transform_values { |revision| { "question_revision" => revision } }
         revisions[target.id] = input.slice("question_revision", "answer_revision")
-        return { records: set.questions.where(id: revisions.keys), revisions: revisions, target_id: target.id }
+        { records: set.questions.where(id: revisions.keys), revisions: revisions, target_id: target.id }
       end
-      { records: set.questions, snapshots: interview_sources(set, target, input), target_id: target.id }
     end
 
-    def interview_sources(set, target, input)
-      sources = { target.id => input }
-      return sources unless @ai_task.regenerate_interview_question?
-
-      peers, texts = input["other_question_snapshots"], input["other_questions"]
-      return sources unless peers.is_a?(Array) && texts.is_a?(Array) && peers.length == texts.length
-
-      ids = peers.filter_map { |peer| peer["question_id"] if peer.is_a?(Hash) }
-      return sources unless ids.length == peers.length && ids.uniq.length == ids.length && !ids.include?(target.id)
-
-      peers.zip(texts).each do |peer, text|
-        next unless peer["question_set_id"] == set.id && peer["question_text"] == text && peer["question_id"].is_a?(String)
-
-        sources[peer["question_id"]] = peer
-      end
-      sources
-    end
-
-    # The question must still be at the commanded revision. An answer is approved only on
-    # the reviewed question itself, during answer review, at its exact answer revision.
+    # The question must still be at the commanded revision. During interview prep, an answer is
+    # approved only on the reviewed question itself, at its exact answer revision. Chat
+    # (current_revisions) approves owned active question text at its current question revision,
+    # and answer text only when both current revisions match.
     def interview_revision_matches?(scope:, record:, snapshot:, receipt:, field:)
       revision = receipt["revision"] || {}
+      if scope[:current_revisions]
+        return revision["question_revision"] == record.question_revision &&
+          (field != "answer_text" || revision["answer_revision"] == record.answer_revision)
+      end
+      if scope[:history]
+        return field == "question_text" && revision["question_revision"] == record.question_revision
+      end
       snapshot ||= scope.fetch(:revisions, {})[record.id]
       return false unless snapshot
 
@@ -309,7 +251,7 @@ module Screening
       return true unless field == "answer_text"
 
       answer_revision = snapshot["answer_revision"]
-      record.id == scope[:target_id] && @ai_task.review_interview_answer? && answer_revision.is_a?(Integer) &&
+      record.id == scope[:target_id] && (@ai_task.review_interview_answer? || @ai_task.generate_interview_memory_anchor?) && answer_revision.is_a?(Integer) &&
         revision["answer_revision"] == answer_revision && record.answer_revision == answer_revision
     end
   end

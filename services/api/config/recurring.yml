@@ -5,6 +5,9 @@ development: &recurring
   cleanup_interviews:
     class: Interviews::CleanupJob
     schedule: every minute
+  recover_live_interview_connections:
+    class: Interviews::RecoverLiveConnectionsJob
+    schedule: every minute
   prune_ai_stream_grants:
     class: AiExecutions::PruneStreamGrantsJob
     schedule: every minute
@@ -17,6 +20,12 @@ development: &recurring
   delete_unverified_accounts:
     class: Accounts::DeleteUnverifiedAccountsJob
     schedule: every hour at minute 37
+  send_trial_ending_emails:
+    class: Accounts::SendTrialEndingEmailsJob
+    schedule: every day at 9:10am
+  reconcile_billing_subscriptions:
+    class: Billing::ReconcileSubscriptionsJob
+    schedule: every day at 4:40am
   purge_old_resume_uploads:
     class: ResumeImports::PurgeOldUploadsJob
     schedule: every day at 3:20am

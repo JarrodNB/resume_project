@@ -50,6 +50,18 @@ retain their current settings and bounded retry policies. Most specs keep the te
 adapter; the queue persistence specs explicitly use the real adapter against the
 isolated test database.
 
+## Recurring account jobs
+
+`Accounts::SendTrialEndingEmailsJob` (`maintenance` queue) runs daily at 9:10am UTC and
+emails users whose free trial ends within the next 36 hours. The window is longer than the
+"tomorrow" in the email so a daily run can never skip someone. Only confirmed users with no
+paid subscription are included (a spend-cap override does not exclude anyone). Each user is
+claimed with a conditional update of `users.trial_ending_email_sent_at` before the mail is
+queued, so reruns and overlapping runs send at most one email; if queuing fails the claim is
+released so the next run retries. The job retries temporary mail enqueue failures every five
+minutes, for up to 12 attempts, without duplicating reminders already queued. The mail goes
+through `AccountMailer#trial_ending` and `AccountMailDeliveryJob`. `Accounts::DeleteUnverifiedAccountsJob` is the hourly sibling.
+
 ## Interactive AI delivery and recovery
 
 Interactive AI execution uses one shared Python runner. Rails first commits an
@@ -85,7 +97,8 @@ Run the offline local transport probe from the AI project with
 `python -m scripts.execution_latency_probe --samples 50 --concurrency 4`.
 It measures actual loopback HTTP receipt/execution-start overhead with a synthetic
 adapter and no queue/model calls; it excludes Rails commits, screening and provider
-latency. Final-only interview execution constructs no Redis or streaming client.
+latency. A runner builds a Redis client only when an opted-in adapter (chat, or interview answer
+turns) is present and `AI_STREAM_REDIS_URL` is set; see [AI output streaming](ai-streaming.md).
 
 ## Moving an existing production queue safely
 
@@ -123,6 +136,13 @@ exact-operation watchdogs. There is no Python discovery or cleanup timer.
 `Interviews::CleanupJob` runs every minute and retains expiry, deletion retries and
 key-only tombstone reaping. Its interrupted queue jobs share the capped process-death
 recovery policy; after exhaustion, the next scheduled maintenance run remains available.
+
+`Interviews::RecoverLiveConnectionsJob` also runs every minute on the `maintenance` queue. It
+ends live interview connections whose agent went quiet (no heartbeat for 150 seconds, or a
+joined room never claimed within 10 minutes), finishing them as `disconnected` or `failed`
+through `Interviews::FinishLiveService`. It re-checks under row locks, so it is safe to run twice
+and to race a late agent heartbeat. See
+[live interview recovery](interview-sessions.md#dropped-connections-rejoin-and-recovery).
 
 After migrations and before retiring the old runtime, run
 `bin/rails interviews:adopt_delivery`. It adopts only legacy pending/running operations

@@ -4,25 +4,19 @@ module Interviews
   module TurnResponse
     def self.save(interview:, question:, questions:, operation:, decision:, reply:, acknowledgement:, answer_count:)
       position = (interview.messages.maximum(:position) || -1) + 1
-      if decision == "advance" || answer_count >= interview.answer_cap
-        next_question = questions.find { |candidate| candidate.position == question.position + 1 }
-        if next_question
-          interview.current_question_position = next_question.position
-          response = interview.messages.create!(question: next_question, kind: "opening", position: position,
-            semantic_key: "question:#{next_question.id}:opening", content: next_question.content, acknowledgement: acknowledgement)
-        else
-          interview.status = "completed"
-          interview.completed_at = Time.current
-          response = interview.messages.create!(question: question, kind: "closing", position: position,
-            semantic_key: "interview:closing", content: AcceptTurnService::CLOSING, acknowledgement: acknowledgement)
-        end
+      # The saved count includes this answer (or its replacement). Keep the same
+      # final-answer rule that execution hydration uses before the answer is saved.
+      final = AcceptTurnService.final_answer?(accepted_answer_count: answer_count - 1, answer_cap: interview.answer_cap)
+      if decision == "advance" || final
+        response = QuestionProgression.open_next_question(interview, questions, question, position: position, acknowledgement: acknowledgement) ||
+          QuestionProgression.complete_with_closing(interview, question, position: position, acknowledgement: acknowledgement)
       else
         response = interview.messages.create!(question: question, kind: "follow_up", position: position,
           semantic_key: "turn:#{operation.id}:reply", content: reply, acknowledgement: acknowledgement)
       end
       if interview.active? && SpeechPlayback.provider?(interview)
         speech = interview.operations.create!(kind: "speech", question: response.question, message: response)
-        ScheduleOperationService.call(operation: speech)
+        AiExecutions::ScheduleOperationService.call(operation: speech)
       end
       response
     end

@@ -11,7 +11,7 @@ RSpec.describe "Interview practice services" do
 
   before { allow(Shoryuken::Client).to receive(:queues).and_return(queue) }
 
-  %w[technical knowledge].each do |set_type|
+  %w[fit_motivation behavioral hypothetical technical knowledge].each do |set_type|
     it "snapshots #{set_type} type for generation, replacement and feedback with sparse context" do
       result = InterviewPrep::StartQuestionSetService.call(user: user, set_type: set_type)
       expect(result).to be_success
@@ -99,7 +99,7 @@ RSpec.describe "Interview practice services" do
   end
 
   it "does not create a set when AI allowance is exhausted" do
-    user.update!(max_in_flight_ai_tasks: 0)
+    stub_const("DEFAULT_MAX_IN_FLIGHT_AI_TASKS", 0)
     result = InterviewPrep::StartQuestionSetService.call(user: user)
     expect(result).not_to be_success
     expect(user.interview_question_sets).to be_empty
@@ -120,7 +120,7 @@ RSpec.describe "Interview practice services" do
   it "saves the feedback answer and queues only references, revisions and a freshness digest" do
     result = start_operation("review_interview_answer", answer_text: "I led a project.")
     expect(result).to be_success
-    expect(result.value.input.keys).to match_array(%w[source_version set_type question_id question_set_id question_revision answer_revision normalized_answer_sha256])
+    expect(result.value.input.keys).to match_array(%w[source_version set_type question_id question_set_id question_revision answer_revision answer_format normalized_answer_sha256])
     expect(result.value.input).to include("question_revision" => 1, "answer_revision" => 1)
     expect(result.value.input.to_json).not_to include("I led a project.", question.question_text, "screened_fields")
     expect(question.reload.answer_text).to eq("I led a project.")
@@ -132,24 +132,24 @@ RSpec.describe "Interview practice services" do
     question.update!(answer_text: "I led a project.", answer_revision: 1, feedback: feedback,
       feedback_question_revision: 1, feedback_answer_revision: 1)
     create(:ai_task, user: user, subject: question, task_type: "review_interview_answer", status: "completed",
-      input: { "question_revision" => 1, "answer_revision" => 1, "answer_text" => question.answer_text },
+      input: { "question_revision" => 1, "answer_revision" => 1, "normalized_answer_sha256" => InterviewPrep::ActiveAnswer.fingerprint(question.answer_text) },
       result: { "interview_feedback" => feedback })
     InterviewPrep::SaveAnswerService.call(question: question, answer_text: "  I LED\n a PROJECT. ")
     expect(question.reload.answer_revision).to eq(2)
     expect(question.feedback_answer_revision).to eq(1)
-    expect(InterviewPrep::FeedbackOutdatedService.call(question: question).value).to be(false)
+    expect(InterviewPrep::ActiveAnswer.feedback_outdated?(question)).to be(false)
     InterviewPrep::SaveAnswerService.call(question: question, answer_text: "I led two projects.")
-    expect(InterviewPrep::FeedbackOutdatedService.call(question: question.reload).value).to be(true)
+    expect(InterviewPrep::ActiveAnswer.feedback_outdated?(question.reload)).to be(true)
   end
 
   it "keeps coaching outdated when its reviewed snapshot cannot be verified" do
     question.update!(answer_text: "Same text", answer_revision: 2, feedback: { "strengths" => [ "Clear" ] },
       feedback_question_revision: 1, feedback_answer_revision: 1)
-    expect(InterviewPrep::FeedbackOutdatedService.call(question: question).value).to be(true)
+    expect(InterviewPrep::ActiveAnswer.feedback_outdated?(question)).to be(true)
     create(:ai_task, user: user, subject: question, task_type: "review_interview_answer", status: "completed",
-      input: { "question_revision" => 1, "answer_revision" => 1, "answer_text" => "same text" },
+      input: { "question_revision" => 1, "answer_revision" => 1, "normalized_answer_sha256" => InterviewPrep::ActiveAnswer.fingerprint("same text") },
       result: { "interview_feedback" => { "strengths" => [ "Different feedback" ] } })
-    expect(InterviewPrep::FeedbackOutdatedService.call(question: question).value).to be(true)
+    expect(InterviewPrep::ActiveAnswer.feedback_outdated?(question)).to be(true)
   end
 
   it "rejects blank and oversized feedback answers without queueing" do
@@ -160,7 +160,7 @@ RSpec.describe "Interview practice services" do
   end
 
   it "retains the saved answer when allowance prevents feedback" do
-    user.update!(max_in_flight_ai_tasks: 0)
+    stub_const("DEFAULT_MAX_IN_FLIGHT_AI_TASKS", 0)
     expect(start_operation("review_interview_answer", answer_text: "My answer")).not_to be_success
     expect(question.reload.answer_text).to eq("My answer")
     expect(question.ai_tasks).to be_empty
@@ -185,6 +185,19 @@ RSpec.describe "Interview practice services" do
     expect(result.value.input["peer_revisions"]).to eq(question_set.questions.where.not(id: question.id).to_h { |peer| [ peer.id, peer.question_revision ] })
     expect(question.reload.answer_text).to eq("Existing")
     expect(question.feedback).to be_present
+  end
+
+  # Only the active answer counts, so text left in an inactive format draft needs no confirmation.
+  it "replaces without confirmation when only an inactive format draft has text" do
+    question.update!(answer_format: "star", answer_text: "", answer_drafts: { "car" => { "action" => "Unused draft" } })
+    expect(start_operation("regenerate_interview_question")).to be_success
+  end
+
+  it "still asks for confirmation when the active structured answer has text" do
+    question.update!(answer_format: "car", answer_text: "Action: Done", answer_drafts: { "car" => { "action" => "Done" } })
+    result = start_operation("regenerate_interview_question")
+    expect(result).not_to be_success
+    expect(result.errors).to eq([ "Confirm replacement of this question and its answer." ])
   end
 
   it "rejects a second successful feedback request for the same saved version" do

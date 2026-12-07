@@ -18,9 +18,10 @@ module AiReaderAccess
   READABLE_TASK_COLUMNS = %w[id user_id task_type status input subject_id subject_type].freeze
 
   READABLE_PRACTICE_COLUMNS = {
-    "interview_question_sets" => %w[id user_id number set_type created_at],
-    "interview_questions" => %w[id interview_question_set_id position question_text question_revision answer_revision retired_at answer_text screened_fields],
-    "avoided_interview_questions" => %w[id user_id question_text created_at]
+    "interview_question_sets" => %w[id user_id number set_type origin created_at],
+    "interview_questions" => %w[id interview_question_set_id position question_text question_revision answer_revision retired_at answer_text answer_format answer_drafts screened_fields
+                                feedback feedback_question_revision feedback_answer_revision],
+    "avoided_interview_questions" => %w[id user_id question_text origin screened_fields created_at]
   }.freeze
 
   READABLE_RESUME_COLUMNS = %w[id user_id].freeze
@@ -29,14 +30,16 @@ module AiReaderAccess
     interview_clarifications: %w[id interview_session_id message_id ai_task_id claimed_at deadline attempt_count],
     interview_career_references: %w[id interview_session_id message_id ai_task_id claimed_at deadline attempt_count],
     interview_session_feedbacks: %w[id interview_session_id ai_task_id claimed_at deadline attempt_count expected_revision],
-    interview_sessions: %w[id user_id job_id status execution_mode revision current_question_position expires_at content_purged_at career_focus preparation_kind prepared_role fixture_context setup_config],
+    interview_sessions: %w[id user_id job_id status execution_mode revision current_question_position answer_cap expires_at content_purged_at career_focus preparation_kind prepared_role fixture_context setup_config conversation_mode],
+    # The live agent checks its connection is still open; room names and billing stay private.
+    interview_live_connections: %w[id interview_session_id status],
     interview_session_operations: %w[id interview_session_id question_id message_id recording_id kind status attempt_id claim_generation lease_expires_at execution_deadline expected_revision candidate_transcript transcription_mode],
-    interview_session_questions: %w[id interview_session_id content position skipped_at created_at],
+    interview_session_questions: %w[id interview_session_id content position accepted_answer_count skipped_at created_at],
     interview_session_messages: %w[id interview_session_id question_id kind content acknowledgement position],
     chat_conversations: %w[id user_id summary_text summary_version summary_through_position],
     chat_operations: %w[id chat_conversation_id message status attempt_id claim_generation lease_expires_at execution_deadline expected_position summary_base_version summary_plan],
     chat_messages: %w[chat_conversation_id position role content screened_sha256],
-    avoided_interview_questions: %w[user_id question_text created_at id]
+    avoided_interview_questions: %w[user_id question_text origin screened_fields created_at id]
   }.freeze
 
   module_function
@@ -56,6 +59,8 @@ module AiReaderAccess
       AiStudyGuideReaderViews.create(connection)
       connection.execute("ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE ALL ON TABLES FROM #{role}")
       connection.execute("REVOKE ALL ON ALL TABLES IN SCHEMA public FROM #{role}")
+      # Table-level revocation leaves the retired reranker's column grants intact.
+      connection.execute("REVOKE SELECT (id, payload) ON job_board_listings FROM #{role}")
       connection.execute(<<~SQL)
         CREATE OR REPLACE VIEW ai_accepted_resume_prose AS
         SELECT accepted.user_id, prose.value AS prose FROM ai_tasks accepted
@@ -70,20 +75,8 @@ module AiReaderAccess
       connection.execute("GRANT SELECT (#{READABLE_SECTION_COLUMNS.join(', ')}) ON resume_sections TO #{role}")
       connection.execute("GRANT USAGE ON SCHEMA public TO #{role}")
       connection.execute("GRANT SELECT ON ai_study_guide_commands, ai_study_guide_questions TO #{role}")
-      connection.execute(<<~SQL)
-        CREATE OR REPLACE VIEW ai_generated_preference_criteria WITH (security_barrier = true) AS
-        SELECT DISTINCT tasks.user_id, criterion.value->>'text' AS text
-        FROM ai_tasks tasks CROSS JOIN LATERAL jsonb_array_elements(
-          CASE WHEN jsonb_typeof(tasks.result->'criteria') = 'array'
-            THEN tasks.result->'criteria' ELSE '[]'::jsonb END) criterion(value)
-        WHERE tasks.task_type = 'elicit_job_preferences' AND tasks.status = 'completed'
-          AND jsonb_typeof(criterion.value->'text') = 'string'
-      SQL
-      connection.execute("GRANT SELECT ON ai_generated_preference_criteria TO #{role}")
       connection.execute("GRANT SELECT ON #{tables} TO #{role}")
       connection.execute("GRANT SELECT (#{user_columns}) ON users TO #{role}")
-      connection.execute("GRANT SELECT (id, payload, screened_sha256) ON job_board_listings TO #{role}")
-      connection.execute("GRANT SELECT (id, user_id, confirmed_revision, confirmed_criteria, screened_criteria_sha256) ON job_preference_profiles TO #{role}")
       task_columns = READABLE_TASK_COLUMNS.map { |column| connection.quote_column_name(column) }.join(", ")
       connection.execute("GRANT SELECT (#{task_columns}) ON ai_tasks TO #{role}")
       # A nonmaterialized projection keeps other task outputs/history private.

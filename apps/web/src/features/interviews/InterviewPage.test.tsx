@@ -8,28 +8,29 @@ import { act, render, cleanup, fireEvent, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event'
 import { renderPage } from '@/test/renderPage'
 import { InterviewPage } from './InterviewPage'
-import { AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES } from './interviewOperations'
+import { AUTHORIZE_INTERVIEW_OUTPUT, AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES, LIVE_INTERVIEW_ALLOWANCE } from './interviewOperations'
+import { cancelInterviewTiming } from './interviewLatency'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 const { state, recorder, start } = vi.hoisted(() => ({
-  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null, unresolved: null as unknown, retryOperationId: null as string | null, startAnswerRetry: vi.fn(), cancelAnswerRetry: vi.fn(), transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), continueInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
-  recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), refresh: (() => {}) as () => void },
+  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null as string | null, errorCode: null as string | null, unresolved: null as unknown, retryOperationId: null as string | null, startAnswerRetry: vi.fn(), cancelAnswerRetry: vi.fn(), continueInterview: vi.fn(), transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
+  recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, liveFailed: false, limitReached: false, options: {} as { pauseAtLimit?: boolean }, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), microphoneStream: (() => null) as () => unknown, refresh: (() => {}) as () => void },
   start: vi.fn(),
 }))
 vi.mock('./useInterviewSession', () => ({ useInterviewSession: () => state, useStartInterview: () => ({ start, loading: false, error: null }) }))
 vi.mock('./useInterviewRecorder', async () => {
   const { useState } = await import('react')
-  return { useInterviewRecorder: () => { const [, setTick] = useState(0); recorder.refresh = () => setTick((value) => value + 1); return recorder } }
+  return { useInterviewRecorder: (options: { pauseAtLimit?: boolean }) => { const [, setTick] = useState(0); recorder.refresh = () => setTick((value) => value + 1); recorder.options = options; return recorder } }
 })
 vi.mock('./RecentInterviews', () => ({ RecentInterviews: () => <p>Recent saved interviews</p> }))
 vi.mock('@/features/auth/useAuth', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }))
 const snapshot = {
   setup: { questionCount: 9, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] },
-  id: 'session', status: 'active', interviewType: 'basic', executionMode: 'real', speechPlaybackMode: 'provider', revision: 0, answerCap: 2, currentQuestionPosition: 1, expiresAt: '2099-10-27',
+  id: 'session', status: 'active', interviewType: 'basic', conversationMode: 'TURN_BASED', executionMode: 'real', speechPlaybackMode: 'provider', revision: 0, answerCap: 2, currentQuestionPosition: 1, expiresAt: '2099-10-27',
   questions: [{ id: 'question', content: 'Describe a project.', position: 1, acceptedAnswerCount: 0 }],
   messages: [{ id: 'opening', questionId: 'question', kind: 'opening', position: 1, content: 'Describe a project.', careerReferences: { id: 'saved-references', status: 'empty', canRetry: true, attemptCount: 1, aiTaskId: null, deadline: null, references: [] } }],
   operations: [{ id: 'speech', questionId: 'question', messageId: 'opening', kind: 'speech', status: 'accepted', failureCode: null, checkpoint: null, submissionKey: null, canRetry: true }],
 }
-function renderInterview(url = '/practice/interviews/session', mocks: MockLink.MockedResponse[] = [], savedJobs = jobsMock(), historyState?: unknown) { return renderPage({ path: '/practice/interviews/:id?', url, historyState, mocks: [...mocks, { request: { query: REQUEST_INTERVIEW_REFERENCES, variables: () => true }, maxUsageCount: Infinity, result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } } }, savedJobs], element: <InterviewPage />, extraRoutes: [{ path: '/practice/questions', element: <p>Written practice</p> }, { path: '/jobs/:jobId/interview', element: <p>Job practice setup</p> }] }) }
+function renderInterview(url = '/practice/interviews/session', mocks: MockLink.MockedResponse[] = [], savedJobs = jobsMock(), historyState?: unknown) { return renderPage({ path: '/practice/interviews/:id?', url, historyState, mocks: [...mocks, { request: { query: REQUEST_INTERVIEW_REFERENCES, variables: () => true }, maxUsageCount: Infinity, result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errorCode: null, errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } } }, savedJobs], element: <InterviewPage />, extraRoutes: [{ path: '/practice/questions', element: <p>Written practice</p> }, { path: '/jobs/:jobId/interview', element: <p>Job practice setup</p> }] }) }
 type SavedJob = { id: string; title: string; company: string | null; stage: 'UNAPPLIED' | 'APPLIED' | 'INTERVIEWING' | 'REJECTED' | 'OFFER' }
 /** Saved jobs offered on the role step; mocked on every render so setup never waits on an unmocked query. */
 function jobsMock(jobs: SavedJob[] = []): MockLink.MockedResponse {
@@ -50,8 +51,21 @@ function playbackMock(messageId = 'opening') {
     interviewPlayback: { __typename: 'InterviewPlaybackPayload', errors: [], playback: { __typename: 'InterviewPlayback', playbackUrl: 'https://storage.test/speech', expiresIn: 60, contentType: 'audio/wav' } },
   } } }
 }
-beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+/** Most tests drive the mic by hand with browser recognition; the new-account defaults have their own test. */
+function useManualMicrophone() {
+  localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: false }))
+  localStorage.setItem('Careerdrafter:interview-transcription:owner', 'browser')
+}
+beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); useManualMicrophone(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; recorder.liveFailed = false; recorder.limitReached = false; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.errorCode = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
+afterEach(async () => {
+  cleanup()
+  // Unmounting stops the mocked Apollo client and rejects requests still in flight (for example the
+  // career examples request). Let those settle now, while the test environment still exists, so a late
+  // state update cannot run after the last test has torn down the window.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 describe('InterviewPage', () => {
   it('retries the exact follow-up while retaining saved feedback and allows cancelling the draft', async () => {
     const coaching = { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'We saved [verified impact].' }
@@ -220,7 +234,15 @@ describe('InterviewPage', () => {
     expect(screen.getByRole('link', { name: 'Back to job' })).toHaveAttribute('href', '/jobs/job-1')
     await userEvent.click(screen.getByRole('link', { name: 'Practice again' }))
     expect(router.state.location.pathname).toBe('/jobs/job-1/interview')
-    expect(router.state.location.state).toEqual({ practiceSetup: snapshot.setup })
+    expect(router.state.location.state).toEqual({ practiceSetup: { ...snapshot.setup, conversationMode: 'TURN_BASED' } })
+  })
+  it('practices a completed live interview again with Live already chosen', async () => {
+    state.interview = { ...snapshot, status: 'completed', conversationMode: 'LIVE' }
+    const allowance = { request: { query: LIVE_INTERVIEW_ALLOWANCE }, maxUsageCount: Infinity, result: { data: { me: { __typename: 'User', id: 'owner', liveInterviewRefusal: null } } } }
+    const { router } = renderInterview('/practice/interviews/session', [allowance])
+    await userEvent.click(screen.getByRole('link', { name: 'Practice again' }))
+    expect(router.state.location.state).toEqual({ practiceSetup: { ...snapshot.setup, conversationMode: 'LIVE' } })
+    expect(await screen.findByRole('radio', { name: /^Live/ })).toBeChecked()
   })
   it('returns an abandoned job interview to that job’s Interview tab', async () => {
     state.interview = { ...snapshot, jobContext: { id: 'job-1', title: 'Original laboratory technician', company: 'Original Labs', description: null, requirements: [], responsibilities: [], niceToHaves: [] } }
@@ -270,13 +292,27 @@ describe('InterviewPage', () => {
     expect(recorder.start).not.toHaveBeenCalled()
   })
 
+  it('starts a new account with streaming, hands-free and a 3 second automatic microphone', async () => {
+    localStorage.clear()
+    stubMicrophoneSupport()
+    await renderPracticeRoleSetup()
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
+    const transcription = screen.getByRole('radiogroup', { name: 'Transcription' })
+    expect(within(transcription).getAllByRole('radio')[0]).toBe(within(transcription).getByRole('radio', { name: 'Streaming' }))
+    expect(within(transcription).getByRole('radio', { name: 'Streaming' })).toBeChecked()
+    expect(within(screen.getByRole('radiogroup', { name: 'Microphone' })).getByRole('radio', { name: 'Automatic' })).toBeChecked()
+    expect(within(screen.getByRole('radiogroup', { name: 'Thinking time' })).getByRole('radio', { name: '3 sec' })).toBeChecked()
+    expect(within(screen.getByRole('radiogroup', { name: 'Hands-free' })).getByRole('radio', { name: 'On' })).toBeChecked()
+    expect(recorder.start).not.toHaveBeenCalled()
+  })
+
   it('shares microphone preferences from setup without starting capture', async () => {
     stubMicrophoneSupport()
     const view = await renderPracticeRoleSetup()
     expect(screen.queryByRole('radiogroup', { name: 'Microphone' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     await userEvent.click(screen.getByRole('radio', { name: 'Streaming' }))
-    expect(screen.getByText(/Try it if Browser misses words/)).toBeVisible()
+    expect(screen.getByText(/Fills in when you pause, using OpenAI/)).toBeVisible()
     expect(screen.queryByRole('radiogroup', { name: 'Thinking time' })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('radio', { name: 'Automatic' }))
     await userEvent.click(within(screen.getByRole('radiogroup', { name: 'Thinking time' })).getByRole('radio', { name: '10 sec' }))
@@ -307,14 +343,14 @@ describe('InterviewPage', () => {
     await userEvent.keyboard('{Escape}')
     await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     await userEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'stretch', interviewer: 'priya', focusAreas: ['leadership'] })
+    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'stretch', interviewer: 'priya', focusAreas: ['leadership'] }, undefined, 'TURN_BASED')
   })
   it('passes the selected question format with the requested length', async () => {
     await renderPracticeRoleSetup()
     await userEvent.click(screen.getByRole('radio', { name: /HR Screening/ }))
     await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     await userEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'screening', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] })
+    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'screening', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }, undefined, 'TURN_BASED')
   })
   it('defaults to eight core questions and sends the selected interview length', async () => {
     await renderPracticeRoleSetup()
@@ -322,14 +358,14 @@ describe('InterviewPage', () => {
     await userEvent.click(screen.getByRole('radio', { name: /Full loop/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-    expect(start).toHaveBeenCalledWith('', { questionCount: 12, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] })
+    expect(start).toHaveBeenCalledWith('', { questionCount: 12, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }, undefined, 'TURN_BASED')
   })
   it('clarifies the latest follow-up while preserving typed draft and progress', async () => {
     state.interview = { ...snapshot, messages: [...snapshot.messages,
       { ...snapshot.messages[0], id: 'follow-up', kind: 'follow_up', content: 'How did you test it?' }] }
     renderInterview('/practice/interviews/session', [{ request: { query: REQUEST_INTERVIEW_CLARIFICATION,
       variables: { input: { interviewId: 'session', messageId: 'follow-up', retryFailed: false } } },
-      result: { data: { requestInterviewClarification: { __typename: 'RequestInterviewClarificationPayload', errors: [],
+      result: { data: { requestInterviewClarification: { __typename: 'RequestInterviewClarificationPayload', errorCode: null, errors: [],
         clarification: { __typename: 'InterviewClarification', id: 'clarification', status: 'completed', explanation: 'Describe how you checked that the project worked.',
           attemptCount: 1, aiTaskId: null, deadline: null } } } } }])
     await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'I wrote tests and reviewed the results.')
@@ -379,6 +415,77 @@ describe('InterviewPage', () => {
     })
     expect(screen.getByRole('heading', { name: saved ? 'Your interviewer is thinking' : 'Check your submission' })).toBeVisible()
     if (!saved) expect(screen.getByRole('alert')).toHaveTextContent('submission response was not confirmed')
+  })
+
+  it('walks a submitted answer through sending, thinking and the next question arriving', async () => {
+    vi.useFakeTimers()
+    try {
+      let finish!: (saved: boolean) => void
+      state.answerText.mockImplementation(() => {
+        state.busy = true
+        recorder.refresh()
+        return new Promise<boolean>((resolve) => { finish = resolve })
+      })
+      renderInterview()
+      const stage = screen.getByRole('region', { name: 'Current interview turn' })
+      expect(stage).toHaveAttribute('data-waiting', 'false')
+      fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'My reviewed answer.' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+      const spinner = () => screen.getByRole('heading', { level: 2, name: /Saving changes|Your interviewer is thinking/ }).querySelector('svg.animate-spin')
+      expect(stage).toHaveAttribute('data-waiting', 'true')
+      expect(screen.getByRole('heading', { name: 'Saving changes' })).toBeVisible()
+      expect(spinner()).not.toBeNull()
+      await act(async () => {
+        state.busy = false
+        state.interview = { ...snapshot, operations: [...snapshot.operations, { id: 'turn', kind: 'turn', status: 'running' }] }
+        finish(true)
+        recorder.refresh()
+      })
+      expect(stage).toHaveAttribute('data-waiting', 'true')
+      expect(screen.getByRole('heading', { name: 'Your interviewer is thinking' })).toBeVisible()
+      expect(spinner()).not.toBeNull()
+      expect(screen.getByText('Answer received')).toBeVisible()
+      expect(screen.queryByText('Next question ready')).not.toBeInTheDocument()
+      act(() => {
+        state.interview = { ...snapshot, messages: [...snapshot.messages,
+          { ...snapshot.messages[0], id: 'answer', kind: 'answer', position: 2, content: 'My reviewed answer.' },
+          { ...snapshot.messages[0], id: 'follow-up', kind: 'follow_up', position: 3, content: 'How did you test it?' },
+        ], operations: [...snapshot.operations, { id: 'turn', kind: 'turn', status: 'completed' }] }
+        recorder.refresh()
+      })
+      expect(stage).toHaveAttribute('data-waiting', 'false')
+      expect(screen.queryByText('Answer received')).not.toBeInTheDocument()
+      expect(screen.getByText('Next question ready')).toBeVisible()
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      expect(screen.queryByText('Next question ready')).not.toBeInTheDocument()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('does not announce a next question when a reply arrives without a submitted answer', () => {
+    renderInterview()
+    act(() => {
+      state.interview = { ...snapshot, messages: [...snapshot.messages,
+        { ...snapshot.messages[0], id: 'follow-up', kind: 'follow_up', position: 2, content: 'How did you test it?' },
+      ] }
+      recorder.refresh()
+    })
+    expect(within(screen.getByRole('region', { name: 'Current interview turn' })).getByText('How did you test it?')).toBeVisible()
+    expect(screen.queryByText('Next question ready')).not.toBeInTheDocument()
+  })
+
+  it('does not announce a next question after a submit that was not saved', async () => {
+    state.answerText.mockResolvedValue(false)
+    renderInterview()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'My reviewed answer.' } })
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Submit answer' })) })
+    act(() => {
+      state.interview = { ...snapshot, messages: [...snapshot.messages,
+        { ...snapshot.messages[0], id: 'follow-up', kind: 'follow_up', position: 2, content: 'How did you test it?' },
+      ] }
+      recorder.refresh()
+    })
+    expect(within(screen.getByRole('region', { name: 'Current interview turn' })).getByText('How did you test it?')).toBeVisible()
+    expect(screen.queryByText('Next question ready')).not.toBeInTheDocument()
   })
 
   it('appends the active interviewer message to history immediately and once', () => {
@@ -480,7 +587,7 @@ describe('InterviewPage', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Record answer' }))
     expect(recorder.start).toHaveBeenCalledOnce()
     const recording = new Blob(['answer'], { type: 'audio/webm' })
-    recorder.status = 'ready'; recorder.recording = recording
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = recording
     act(() => recorder.refresh())
     expect(screen.getByRole('button', { name: 'Transcribe recording' })).toBeEnabled()
     await userEvent.click(screen.getByRole('button', { name: 'Transcribe recording' }))
@@ -694,7 +801,7 @@ describe('InterviewPage', () => {
     expect(screen.queryByText(/offline scripted/i)).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
     await userEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] })
+    expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }, undefined, 'TURN_BASED')
   })
   it('retires old scripted sessions without recording or retry controls', () => {
     state.interview = { ...snapshot, executionMode: 'fake' }
@@ -711,7 +818,7 @@ describe('InterviewPage', () => {
     expect(answerActions.getByRole('button', { name: 'Submit answer' })).toBeDisabled()
     await userEvent.dblClick(screen.getByRole('button', { name: 'Pause recording' }))
     expect(state.answer).not.toHaveBeenCalled()
-    recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
     act(() => recorder.refresh())
     expect(state.answer).not.toHaveBeenCalled()
     await userEvent.click(screen.getByText('Review recording'))
@@ -723,7 +830,7 @@ describe('InterviewPage', () => {
     expect(state.transcribeRecording).toHaveBeenCalledOnce()
   })
   it('offers continuation and explains transcription when a paused recording has no text', async () => {
-    recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
     renderInterview()
     expect(screen.getByRole('heading', { name: 'Recording paused' })).toBeVisible()
     expect(screen.getByText('Continue recording to add more, or transcribe your recording to review the words.')).toBeVisible()
@@ -731,13 +838,23 @@ describe('InterviewPage', () => {
     expect(recorder.resume).toHaveBeenCalledOnce()
     expect(recorder.start).not.toHaveBeenCalled()
   })
+  it('hides Transcribe recording when live recognition already filled the answer', () => {
+    recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' }); recorder.candidateTranscript = 'I led the migration.'
+    renderInterview()
+    expect(screen.queryByRole('button', { name: 'Transcribe recording' })).not.toBeInTheDocument()
+  })
+  it('offers Transcribe recording when live recognition failed earlier in this recording', () => {
+    recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' }); recorder.liveFailed = true
+    renderInterview()
+    expect(screen.getByRole('button', { name: 'Transcribe recording' })).toBeEnabled()
+  })
   it('never submits a ready blob without explicit Pause recording intent', () => {
     recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
     renderInterview()
     expect(state.answer).not.toHaveBeenCalled()
   })
   it('locks conflicting actions and prevents duplicate explicit submissions', async () => {
-    recorder.status = 'ready'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = new Blob(['answer'], { type: 'audio/webm' })
     let resolve!: (saved: boolean) => void
     state.transcribeRecording.mockReturnValue(new Promise((done) => { resolve = done }))
     renderInterview()
@@ -758,7 +875,7 @@ describe('InterviewPage', () => {
     expect(state.answer).not.toHaveBeenCalled()
   })
   it('keeps submit and re-record available after preview playback fails', async () => {
-    recorder.status = 'ready'; recorder.recording = new Blob(['answer'])
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = new Blob(['answer'])
     renderInterview()
     fireEvent.error(screen.getByLabelText('Your recording preview'))
     expect(screen.getByRole('alert')).toHaveTextContent('could not play')
@@ -835,7 +952,7 @@ describe('InterviewPage', () => {
     expect(state.checkSavedStatus).toHaveBeenCalledWith(true)
   })
   it('keeps the recording when upload or authorization fails before durable submission', async () => {
-    recorder.status = 'ready'; recorder.recording = new Blob(['audio'], { type: 'audio/webm' })
+    recorder.status = 'ready'; recorder.effectiveMode = 'recorded'; recorder.recording = new Blob(['audio'], { type: 'audio/webm' })
     state.transcribeRecording.mockResolvedValue(null)
     renderInterview()
     await userEvent.click(screen.getByRole('button', { name: 'Transcribe recording' }))
@@ -864,6 +981,10 @@ it('shows durable preparation progress and retry without recording controls', as
   expect(screen.getByRole('heading', { name: 'Getting your interview ready' })).toBeVisible()
   expect(screen.getByText(/setting up a fictional role for your interview/)).toBeVisible()
   expect(screen.queryByRole('button', { name: 'Record answer' })).not.toBeInTheDocument()
+  const alert = screen.getByRole('alert')
+  expect(alert).toHaveTextContent("Couldn't prepare your interview")
+  expect(alert).toHaveTextContent('The AI service is unavailable right now. Try again shortly.')
+  expect(alert).not.toHaveTextContent('dependency')
   await userEvent.click(screen.getByRole('button', { name: 'Retry preparation' }))
   expect(state.retryOperation).toHaveBeenCalledWith('prep')
 })
@@ -884,7 +1005,7 @@ it('prepares without a career-focus field or library review link', async () => {
   expect(screen.queryByRole('link', { name: 'Review your career library' })).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
   await userEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-  expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] })
+  expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }, undefined, 'TURN_BASED')
 })
 
 
@@ -922,7 +1043,7 @@ describe('prepared interview begin', () => {
 })
 
 
-it('defaults to browser recognition, remembers a choice, and locks it while an answer is captured', async () => {
+it('shows a saved browser recognition choice, remembers a change, and locks it while an answer is captured', async () => {
   const first = renderInterview()
   expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   await userEvent.click(screen.getByRole('button', { name: 'Interview settings' }))
@@ -1011,6 +1132,7 @@ it('shows the effective recorded fallback and keeps explicit submission availabl
   await userEvent.keyboard('{Escape}')
   expect(screen.getByText(recorder.fallbackReason)).toBeVisible()
   expect(screen.getByText('Live transcription stopped')).toBeVisible()
+  expect(screen.getByText(/Your microphone is paused and your recording is safe/)).toBeVisible()
   expect(screen.getByRole('button', { name: 'Transcribe recording' })).toBeEnabled()
 })
 
@@ -1376,7 +1498,7 @@ it('summarizes disjoint review outcomes and repeats through editable setup witho
   expect(state.beginInterview).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
   fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-  expect(start).toHaveBeenCalledWith('', { questionCount: 5, questionFormat: 'mixed', difficulty: 'stretch', interviewer: 'daniel', focusAreas: ['leadership'] })
+  expect(start).toHaveBeenCalledWith('', { questionCount: 5, questionFormat: 'mixed', difficulty: 'stretch', interviewer: 'daniel', focusAreas: ['leadership'] }, undefined, 'TURN_BASED')
 })
 
 it('restores core progress without inventing follow-ups after early advancement', () => {
@@ -1400,7 +1522,7 @@ it('uses supported defaults when repeating a legacy setup', async () => {
   expect(screen.getByRole('radio', { name: /Daniel/ })).toBeChecked()
   fireEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
   fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
-  expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: ['leadership'] })
+  expect(start).toHaveBeenCalledWith('', { questionCount: 8, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: ['leadership'] }, undefined, 'TURN_BASED')
 })
 
 it('saves the visible follow-up after retry while preserving text and recording', async () => {
@@ -1409,8 +1531,8 @@ it('saves the visible follow-up after retry while preserving text and recording'
   recorder.status = 'ready'
   const request = { query: AVOID_INTERVIEW_PROMPT, variables: { interviewId: 'session', messageId: 'follow-up' } }
   renderInterview('/practice/interviews/session', [
-    { request, result: { data: { avoidInterviewPrompt: { __typename: 'AvoidInterviewPromptPayload', saved: false, errors: ['Try saving again.'] } } } },
-    { request, result: { data: { avoidInterviewPrompt: { __typename: 'AvoidInterviewPromptPayload', saved: true, errors: [] } } } },
+    { request, result: { data: { avoidInterviewPrompt: { __typename: 'AvoidInterviewPromptPayload', errorCode: null, saved: false, errors: ['Try saving again.'] } } } },
+    { request, result: { data: { avoidInterviewPrompt: { __typename: 'AvoidInterviewPromptPayload', errorCode: null, saved: true, errors: [] } } } },
   ])
   const editor = screen.getByRole('textbox', { name: /answer/i })
   fireEvent.change(editor, { target: { value: 'My unsaved answer.' } })
@@ -1435,7 +1557,7 @@ it('automatically retrieves references by default without blocking the draft', a
   state.interview = { ...snapshot, messages: [{ ...snapshot.messages[0], careerReferences: null }] }
   renderInterview('/practice/interviews/session', [{ request: { query: REQUEST_INTERVIEW_REFERENCES,
     variables: { input: { interviewId: 'session', messageId: 'opening', retryFailed: false, visitId: '00000000-0000-4000-8000-000000000001' } } }, delay: 30,
-    result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errors: [], careerReferences: {
+    result: { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errorCode: null, errors: [], careerReferences: {
       __typename: 'InterviewCareerReferences', id: 'references', status: 'empty', canRetry: true, attemptCount: 1, aiTaskId: null, deadline: null, references: [],
     } } } } }])
   const answer = screen.getByRole('textbox', { name: 'Your answer' })
@@ -1548,7 +1670,7 @@ it('keeps a reference visit through rerenders and gives a reopened interview a n
   const visits: string[] = []
   const result = vi.fn((variables) => {
     visits.push(variables.input.visitId)
-    return { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } }
+    return { data: { requestInterviewReferences: { __typename: 'RequestInterviewReferencesPayload', errorCode: null, errors: [], careerReferences: { __typename: 'InterviewCareerReferences', ...snapshot.messages[0].careerReferences } } } }
   })
   const view = renderInterview('/practice/interviews/session', [{ request: { query: REQUEST_INTERVIEW_REFERENCES, variables: () => true }, maxUsageCount: Infinity, result }])
   await waitFor(() => expect(result).toHaveBeenCalledTimes(1))
@@ -1559,4 +1681,382 @@ it('keeps a reference visit through rerenders and gives a reopened interview a n
   await act(() => view.router.navigate('/practice/interviews/session'))
   await waitFor(() => expect(result).toHaveBeenCalledTimes(2))
   expect(visits).toEqual(['00000000-0000-4000-8000-000000000011', '00000000-0000-4000-8000-000000000012'])
+})
+
+it.each(['active', 'preparing'])('links a %s interview mutation refusal to billing', (status) => {
+  state.interview = { ...snapshot, status }
+  state.error = 'Subscribe to continue.'
+  state.errorCode = 'PLAN_ENDED'
+  renderInterview()
+  expect(screen.getByRole('link', { name: 'Plan & billing' })).toHaveAttribute('href', '/account/billing')
+})
+
+describe('hands-free answers', () => {
+  const microphone = { level: 0 }
+  beforeEach(() => {
+    vi.useFakeTimers()
+    microphone.level = 0
+    recorder.microphoneStream = () => ({ getAudioTracks: () => [] })
+    vi.stubGlobal('MediaStream', class {})
+    vi.stubGlobal('AudioContext', class {
+      state = 'running'
+      resume() { return Promise.resolve() }
+      close() { return Promise.resolve() }
+      createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+      createAnalyser() { return { fftSize: 32, getFloatTimeDomainData(target: Float32Array) { target.fill(microphone.level) } } }
+    })
+  })
+  afterEach(() => { vi.useRealTimers(); recorder.microphoneStream = () => null })
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+  function rememberMicrophone(settings: object, transcription = 'browser') {
+    localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: true, seconds: 0, ...settings }))
+    localStorage.setItem('Careerdrafter:interview-transcription:owner', transcription)
+  }
+  /** The automatic mic opens, the candidate says some words, then goes quiet long enough to end the answer. */
+  async function speakThenGoQuiet(words = 'I led the migration.') {
+    renderInterview()
+    await advance(1000)
+    expect(recorder.start).toHaveBeenCalledOnce()
+    recorder.status = 'recording'
+    act(() => recorder.refresh())
+    await advance(5000)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    microphone.level = 0.2
+    recorder.transcript = words
+    act(() => recorder.refresh())
+    await advance(1000)
+    microphone.level = 0
+  }
+  function finishTranscript(words: string) {
+    recorder.status = 'finalizing'
+    act(() => recorder.refresh())
+    recorder.status = 'ready'; recorder.recording = new Blob(['audio']); recorder.candidateTranscript = words
+    act(() => recorder.refresh())
+  }
+
+  it('stops capture after 2.5 s of silence, counts down politely, and sends the final transcript', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2300)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    await advance(300)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    finishTranscript('I led the migration.')
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.')
+    const countdown = screen.getByText('Sending in 3…')
+    expect(countdown.closest('[aria-live="polite"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Keep editing' })).toBeEnabled()
+    expect(screen.getByRole('button', { name: 'Send now' })).toBeEnabled()
+    await advance(1000)
+    expect(screen.getByText('Sending in 2…')).toBeVisible()
+    await advance(1000)
+    expect(screen.getByText('Sending in 1…')).toBeVisible()
+    expect(state.answerText).not.toHaveBeenCalled()
+    await advance(1000)
+    expect(state.answerText).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+  })
+
+  it('sends at once with Send now', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2600)
+    finishTranscript('I led the migration.')
+    fireEvent.click(screen.getByRole('button', { name: 'Send now' }))
+    await advance(0)
+    expect(state.answerText).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+  })
+
+  it('keeps the text and leaves manual Submit when the candidate chooses Keep editing', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2600)
+    finishTranscript('I led the migration.')
+    fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+    await advance(10_000)
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(state.answerText).not.toHaveBeenCalled()
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.')
+    fireEvent.click(screen.getByRole('button', { name: 'Submit answer' }))
+    await advance(0)
+    expect(state.answerText).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+  })
+
+  it('cancels the countdown when the candidate edits the answer', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2600)
+    finishTranscript('I led the migration.')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your answer' }), { target: { value: 'I led the database migration.' } })
+    await advance(10_000)
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(state.answerText).not.toHaveBeenCalled()
+  })
+
+  it('cancels the countdown and keeps recording into the same answer when the candidate speaks again', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2600)
+    finishTranscript('I led the migration.')
+    expect(screen.getByText('Sending in 3…')).toBeVisible()
+    microphone.level = 0.2
+    await advance(100)
+    expect(recorder.resume).not.toHaveBeenCalled()
+    await advance(300)
+    expect(recorder.resume).toHaveBeenCalledOnce()
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    recorder.status = 'recording'; recorder.recording = null; recorder.candidateTranscript = null; recorder.transcript = 'It shipped early.'
+    act(() => recorder.refresh())
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.\n\nIt shipped early.')
+    await advance(10_000)
+    expect(state.answerText).not.toHaveBeenCalled()
+    microphone.level = 0
+    await advance(2600)
+    expect(recorder.stop).toHaveBeenCalledTimes(2)
+  })
+
+  it('starts the countdown when the recording limit pauses a hands-free answer, without offering to continue', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    expect(recorder.options.pauseAtLimit).toBe(true)
+    microphone.level = 0.2
+    recorder.limitReached = true
+    finishTranscript('I led the migration.')
+    expect(recorder.stop).not.toHaveBeenCalled()
+    expect(screen.getByText('Sending in 3…')).toBeVisible()
+    expect(screen.getByText(/reached the 2-minute recording limit/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Continue recording' })).toBeDisabled()
+    await advance(1000)
+    expect(recorder.resume).not.toHaveBeenCalled()
+    for (const _second of [2, 1]) await advance(1000)
+    expect(state.answerText).toHaveBeenCalledExactlyOnceWith('I led the migration.')
+  })
+
+  it('in streaming mode, ends the answer on silence once the microphone has heard speech, before any words arrive', async () => {
+    rememberMicrophone({ handsFree: true }, 'streaming')
+    recorder.effectiveMode = 'streaming'
+    renderInterview()
+    await advance(1000)
+    expect(recorder.start).toHaveBeenCalledOnce()
+    recorder.status = 'recording'
+    act(() => recorder.refresh())
+    expect(screen.getByText(/Your words appear in Your answer a few seconds after you pause recording/)).toBeVisible()
+    await advance(5000)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    microphone.level = 0.2
+    await advance(1000)
+    microphone.level = 0
+    await advance(2300)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    await advance(300)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    finishTranscript('I led the migration.')
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.')
+    expect(screen.getByText('Sending in 3…')).toBeVisible()
+  })
+
+  it('starts no countdown and keeps listening when the final transcript is blank', async () => {
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet('um')
+    await advance(2600)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    finishTranscript('')
+    expect(recorder.resume).toHaveBeenCalledOnce()
+    await advance(10_000)
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(state.answerText).not.toHaveBeenCalled()
+    expect(recorder.resume).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the text after a failed automatic send and does not retry', async () => {
+    state.answerText.mockResolvedValue(false)
+    rememberMicrophone({ handsFree: true })
+    await speakThenGoQuiet()
+    await advance(2600)
+    finishTranscript('I led the migration.')
+    for (const _second of [3, 2, 1]) await advance(1000)
+    expect(state.answerText).toHaveBeenCalledOnce()
+    await advance(10_000)
+    expect(state.answerText).toHaveBeenCalledOnce()
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('I led the migration.')
+  })
+
+  it.each([['off', { handsFree: false }, 'browser'], ['in recorded mode', { handsFree: true }, 'recorded']])('never ends an answer on silence when hands-free is %s', async (_label, settings, transcription) => {
+    rememberMicrophone(settings, transcription)
+    await speakThenGoQuiet()
+    await advance(10_000)
+    expect(recorder.stop).not.toHaveBeenCalled()
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(recorder.options.pauseAtLimit).toBe(false)
+  })
+})
+
+describe('hands-free setting', () => {
+  it('lets the candidate choose and keep the silence length in the room, and the detector waits that long', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      localStorage.setItem('Careerdrafter:interview-transcription:owner', 'browser')
+      recorder.microphoneStream = () => ({ getAudioTracks: () => [] })
+      vi.stubGlobal('MediaStream', class {})
+      let level = 0
+      vi.stubGlobal('AudioContext', class {
+        state = 'running'
+        resume() { return Promise.resolve() }
+        close() { return Promise.resolve() }
+        createMediaStreamSource() { return { connect() {}, disconnect() {} } }
+        createAnalyser() { return { fftSize: 32, getFloatTimeDomainData(target: Float32Array) { target.fill(level) } } }
+      })
+      renderInterview()
+      fireEvent.click(screen.getByRole('button', { name: 'Interview settings' }))
+      const silence = screen.getByRole('combobox', { name: 'Silence before your answer ends' })
+      expect(silence).toBeDisabled()
+      fireEvent.click(screen.getByRole('switch', { name: 'Hands-free mode' }))
+      expect(silence).toBeEnabled()
+      expect(silence).toHaveValue('2.5')
+      fireEvent.change(silence, { target: { value: '4' } })
+      expect(JSON.parse(localStorage.getItem('Careerdrafter:interview-microphone:owner') ?? '{}')).toMatchObject({ handsFree: true, silenceSeconds: 4 })
+      fireEvent.keyDown(silence, { key: 'Escape' })
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      recorder.status = 'recording'; recorder.transcript = 'I led the migration.'; level = 0.2
+      act(() => recorder.refresh())
+      await act(async () => { await vi.advanceTimersByTimeAsync(500) })
+      level = 0
+      await act(async () => { await vi.advanceTimersByTimeAsync(3800) })
+      expect(recorder.stop).not.toHaveBeenCalled()
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      expect(recorder.stop).toHaveBeenCalledOnce()
+    } finally { vi.useRealTimers(); recorder.microphoneStream = () => null }
+  })
+
+  it('turns automatic capture on with hands-free in the room, and hands-free off with automatic capture', async () => {
+    renderInterview()
+    await userEvent.click(screen.getByRole('button', { name: 'Interview settings' }))
+    const handsFree = screen.getByRole('switch', { name: 'Hands-free mode' })
+    const automatic = screen.getByRole('switch', { name: 'Turn the microphone on automatically' })
+    expect(handsFree).not.toBeChecked()
+    await userEvent.click(handsFree)
+    expect(handsFree).toBeChecked()
+    expect(automatic).toBeChecked()
+    await userEvent.click(automatic)
+    expect(automatic).not.toBeChecked()
+    expect(handsFree).not.toBeChecked()
+  })
+
+  it('disables hands-free with a reason in recorded mode and keeps the saved choice', async () => {
+    localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: true, seconds: 0, handsFree: true }))
+    localStorage.setItem('Careerdrafter:interview-transcription:owner', 'recorded')
+    renderInterview()
+    await userEvent.click(screen.getByRole('button', { name: 'Interview settings' }))
+    expect(screen.getByRole('switch', { name: 'Hands-free mode' })).toBeDisabled()
+    expect(screen.getByText(/Hands-free mode needs live transcription/)).toBeVisible()
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Answer transcription' }), 'browser')
+    expect(screen.getByRole('switch', { name: 'Hands-free mode' })).toBeEnabled()
+    expect(screen.getByRole('switch', { name: 'Hands-free mode' })).toBeChecked()
+  })
+
+  it('offers hands-free in setup, turning on automatic capture, and disables it for recorded transcription', async () => {
+    stubMicrophoneSupport()
+    await renderPracticeRoleSetup()
+    await userEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
+    const handsFree = within(screen.getByRole('radiogroup', { name: 'Hands-free' }))
+    expect(handsFree.getByRole('radio', { name: 'Off' })).toBeChecked()
+    await userEvent.click(handsFree.getByRole('radio', { name: 'On' }))
+    expect(screen.getByRole('radio', { name: 'Automatic' })).toBeChecked()
+    await userEvent.click(screen.getByRole('radio', { name: 'Tap to start' }))
+    expect(handsFree.getByRole('radio', { name: 'Off' })).toBeChecked()
+    await userEvent.click(handsFree.getByRole('radio', { name: 'On' }))
+    const silence = within(screen.getByRole('radiogroup', { name: 'Silence length' }))
+    expect(silence.getByRole('radio', { name: 'Normal 2.5 sec' })).toBeChecked()
+    await userEvent.click(silence.getByRole('radio', { name: 'Quick 1.5 sec' }))
+    expect(JSON.parse(localStorage.getItem('Careerdrafter:interview-microphone:owner') ?? '{}')).toMatchObject({ handsFree: true, silenceSeconds: 1.5 })
+    expect(silence.getByRole('radio', { name: 'Patient 4 sec' })).toBeEnabled()
+    await userEvent.click(screen.getByRole('radio', { name: 'Recorded' }))
+    expect(handsFree.getByRole('radio', { name: 'On' })).toBeDisabled()
+    expect(silence.getByRole('radio', { name: 'Quick 1.5 sec' })).toBeDisabled()
+    expect(screen.getByText(/Hands-free mode needs live transcription/)).toBeVisible()
+  })
+})
+
+describe('coaching speech handoff', () => {
+  class Socket {
+    static instances: Socket[] = []
+    onopen: (() => void) | null = null
+    onmessage: ((event: { data: string }) => void) | null = null
+    onclose: (() => void) | null = null
+    onerror: (() => void) | null = null
+    constructor() { Socket.instances.push(this) }
+    send() {}
+    close() {}
+    receive(value: object) { act(() => this.onmessage?.({ data: JSON.stringify({ version: 1, feature: 'interviews', operation_id: 'turn', attempt_id: 'attempt', claim_generation: 1, ...value }) })) }
+  }
+  // Streaming is skipped on the last question, so these turns answer the first of two.
+  const streamedSnapshot = { ...snapshot, questions: [...snapshot.questions, { ...snapshot.questions[0], id: 'next-question', position: 2, content: 'How do you review code?' }] }
+  const speak = vi.fn()
+  const cancel = vi.fn()
+  const authorize = { request: { query: AUTHORIZE_INTERVIEW_OUTPUT, variables: { input: { feature: 'interviews', operationId: 'turn' } } }, maxUsageCount: Infinity,
+    result: { data: { authorizeAiExecutionStream: { __typename: 'AuthorizeAiExecutionStreamPayload', token: 'observer-capability', expiresAt: '2099-12-01T00:01:00Z', errors: [] } } } }
+  const answer = { id: 'answer', questionId: 'question', kind: 'answer', position: 2, content: 'I shortened the wait.' }
+  const turn = (status: string, failureCode: string | null = null) => ({ id: 'turn', questionId: 'question', messageId: null, kind: 'turn', status, failureCode, checkpoint: null, submissionKey: 'key', canRetry: false })
+  function interviewWith(status: string, revision: number, extra: object[] = [], failureCode: string | null = null) {
+    return { ...streamedSnapshot, speechPlaybackMode: 'browser', revision, operations: [turn(status, failureCode)], messages: [snapshot.messages[0], answer, ...extra] }
+  }
+  const followUp = (content: string, acknowledgement: string | null) => ({ id: 'follow-up', questionId: 'question', kind: 'follow_up', position: 3, content, acknowledgement, spokenContent: [acknowledgement, content].filter(Boolean).join('\n\n') })
+  function saveTurn(next: object) {
+    state.interview = next
+    act(() => recorder.refresh())
+  }
+  const spoken = () => speak.mock.calls.map(([utterance]) => utterance.text)
+  beforeEach(() => {
+    Socket.instances = []
+    vi.stubGlobal('WebSocket', Socket)
+    vi.stubGlobal('speechSynthesis', { speak, cancel })
+    vi.stubGlobal('SpeechSynthesisUtterance', class { text: string; onstart: (() => void) | null = null; onend: (() => void) | null = null; onerror: (() => void) | null = null; constructor(text: string) { this.text = text } })
+  })
+  afterEach(() => {
+    performance.clearMeasures()
+    for (const stage of ['submit-to-reply', 'reply-to-audio', 'submit-to-audio'] as const) cancelInterviewTiming(stage)
+  })
+
+  it('does not observe or speak a provisional reply while a coaching turn is processing', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(Socket.instances).toHaveLength(0)
+    expect(speak).not.toHaveBeenCalled()
+    expect(screen.getByText('Answer received')).toBeVisible()
+  })
+
+  it('keeps saved coaching quiet and plays the canonical reply only after Continue', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
+    const review = { operationId: 'turn', answerMessageId: 'answer', promptMessageId: 'opening',
+      coaching: { strengths: ['A specific action.'], improvements: ['Explain the outcome.'], example_answer: 'I shortened the wait by [your result].' } }
+    saveTurn({ ...interviewWith('accepted', 2), review })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(Socket.instances).toHaveLength(0)
+    expect(speak).not.toHaveBeenCalled()
+    expect(screen.getByRole('region', { name: 'Answer feedback' })).toHaveTextContent('A specific action.')
+    state.continueInterview.mockImplementation(async () => {
+      saveTurn({ ...interviewWith('accepted', 3, [followUp('How did you measure it?', 'You cut the wait.')]), review: null })
+      return true
+    })
+    await userEvent.click(screen.getByRole('button', { name: /^Continue$/ }))
+    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
+    act(() => speak.mock.calls[0][0].onstart())
+    act(() => speak.mock.calls[0][0].onend())
+    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.', 'How did you measure it?']))
+    expect(Socket.instances).toHaveLength(0)
+  })
+
+  it('keeps a failed coaching turn silent and preserves the existing recovery message', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
+    saveTurn(interviewWith('failed', 2, [], 'provider_error'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Careerdrafter could not process your answer.')
+    expect(speak).not.toHaveBeenCalled()
+    expect(Socket.instances).toHaveLength(0)
+  })
 })

@@ -26,7 +26,7 @@ it('offers a three-question round without changing the default length', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
   await waitFor(() => expect(start).toHaveBeenCalledWith('', {
     questionCount: 3, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [],
-  }, 'job-1'))
+  }, 'job-1', 'TURN_BASED'))
 })
 
 it('starts the selected saved job with the chosen round settings', async () => {
@@ -44,7 +44,7 @@ it('starts the selected saved job with the chosen round settings', async () => {
   fireEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
   fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
   expect(start).toHaveBeenCalledWith('', { questionCount: 5, questionFormat: 'mixed', difficulty: 'stretch',
-    interviewer: 'daniel', focusAreas: [] }, 'job-1')
+    interviewer: 'daniel', focusAreas: [] }, 'job-1', 'TURN_BASED')
   expect(await screen.findByText('Saved interview preparation')).toBeVisible()
   expect(router.state.location.pathname).toBe('/practice/interviews/session')
 })

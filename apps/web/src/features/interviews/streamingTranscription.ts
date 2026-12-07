@@ -1,9 +1,21 @@
 /** Stream one answer through the AI runtime while a separate recorder preserves fallback audio.
  * The caller authorizes through the signed-in GraphQL client; provider credentials stay server-side.
+ * The audio streams while the candidate speaks, but the AI service's transcription model returns the
+ * words only after recording pauses, as one finished text (any partial text comes just before it).
  */
+import { PlanEndedError } from '@/lib/planEnded'
+import { TranscriptionRefusedError } from './transcriptionCapture'
 type Callbacks = { text(text: string): void; fallback(reason: string): void }
 type Authorization = () => Promise<{ captureId: string; token: string }>
 type Dependencies = { audio(): AudioContext; socket(): WebSocket }
+// About ten seconds of PCM24 audio. Startup audio waits in the queue until the relay is ready, then
+// sits in the socket buffer, so both use the same bound or flushing a full queue would fail.
+const MAX_UNSENT_BYTES = 480_000
+// How long to wait for the finished words after pausing. The AI service's transcription model starts
+// on the answer only once it is committed, so a long answer can take several seconds. This stays above
+// the AI service's own wait (TRANSCRIPT_WAIT_SECONDS in services/ai interviews/live_transcription.py),
+// so its error, or a late transcript it saved, arrives first.
+const FINAL_TRANSCRIPT_WAIT_MS = 25_000
 
 export class Pcm24Encoder {
   private offset = 0
@@ -73,18 +85,18 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
   }
   function fail(message: string) {
     if (ended) return
-    callbacks.fallback(message)
     complete(null)
+    callbacks.fallback(message)
   }
   function send(value: ArrayBuffer | string) {
-    if (!socket || socket.readyState !== 1 || socket.bufferedAmount > 256_000) throw new Error('Streaming disconnected')
+    if (!socket || socket.readyState !== 1 || socket.bufferedAmount > MAX_UNSENT_BYTES) throw new Error('Streaming disconnected')
     socket.send(value)
   }
   function commit() {
     if (!ready || committed || ended) return
     committed = true
     clearTimeout(deadline)
-    deadline = setTimeout(() => fail('Live transcription didn\'t finish in time.'), 10_000)
+    deadline = setTimeout(() => fail('Live transcription didn\'t finish in time.'), FINAL_TRANSCRIPT_WAIT_MS)
     send(JSON.stringify({ type: 'commit' }))
   }
   try {
@@ -104,10 +116,13 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
           if (ready) send(frame)
           else {
             queued.push(frame); queuedBytes += frame.byteLength
-            if (queuedBytes > 480_000) throw new Error('Streaming connection is too slow')
+            if (queuedBytes > MAX_UNSENT_BYTES) throw new Error('Streaming connection is too slow')
           }
         }
-      } catch { fail('Live transcription was interrupted.') }
+      } catch (error) {
+        console.warn('Live transcription audio failed:', error)
+        fail('Live transcription was interrupted.')
+      }
     }
     source.connect(processor); processor.connect(audio.destination)
     void audio.resume().catch(() => fail('We couldn\'t start listening for live transcription.'))
@@ -138,9 +153,16 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
           } else if (message.type === 'error' || message.type === 'final') {
             fail('Live transcription couldn\'t pick up your words.')
           }
-        } catch { fail('Live transcription sent back something unexpected.') }
+        } catch (error) {
+          console.warn('Live transcription message failed:', error)
+          fail('Live transcription sent back something unexpected.')
+        }
       }
-    }).catch(() => fail('We couldn\'t start live transcription.'))
+    }).catch((error: unknown) => {
+      if (error instanceof PlanEndedError) fail(error.message)
+      else if (error instanceof TranscriptionRefusedError) fail(`We couldn't start live transcription: ${error.message}`)
+      else fail('We couldn\'t start live transcription.')
+    })
   } catch { fail('This browser can\'t do live transcription.') }
   return {
     finish() {

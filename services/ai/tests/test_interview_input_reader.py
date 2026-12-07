@@ -211,6 +211,23 @@ def test_retry_reads_exact_prompt_without_the_answer_being_replaced(admin_connec
     assert [message.content for message in hydrated.payload.earlier_dialogue.groups[0].messages] == [
         "Earlier core question?", "Earlier retained answer"]
     assert hydrated.payload.candidate_transcript == "Replacement answer marker"
+
+
+@pytest.mark.parametrize("follow_up,accepted_answers,answer_cap,final_answer", [
+    (False, 1, 2, False),
+    (True, 2, 3, False),
+    (True, 2, 2, True),
+])
+def test_retry_preserves_the_answer_slot_when_computing_final_answer(
+    admin_connection, follow_up, accepted_answers, answer_cap, final_answer,
+):
+    claim = retry_claim(admin_connection, follow_up=follow_up)
+    admin_connection.execute("UPDATE interview_sessions SET answer_cap=%s WHERE id=%s",
+        (answer_cap, claim.payload.interview_id))
+    admin_connection.execute("UPDATE interview_session_questions SET accepted_answer_count=%s WHERE interview_session_id=%s AND position=1",
+        (accepted_answers, claim.payload.interview_id))
+    hydrated = read_as_reader(admin_connection, claim)
+    assert hydrated.payload.final_answer is final_answer
     assert "Replaced answer marker" not in str(hydrated.payload)
     assert "Private coaching marker" not in str(hydrated.payload)
 
@@ -447,31 +464,25 @@ def test_preparation_receives_earlier_generic_main_questions(admin_connection):
 
 
 @pytest.mark.parametrize("saved_job", [False, True])
-def test_recent_history_is_owned_and_scoped_by_preparation_kind_and_exact_job(
-    admin_connection, saved_job
-):
+def test_recent_history_is_owned_and_spans_every_job_and_role(admin_connection, saved_job):
+    # Questions from other jobs and fictional roles count, so a new job does not repeat the same opener.
     claim, job = seed(admin_connection, saved_job=saved_job)
-    prior_questions(admin_connection, claim, ["In scope?"], job_id=job,
+    prior_questions(admin_connection, claim, ["Same job?"], job_id=job,
         career_focus="A different focus", setup_config=Jsonb({"question_format": "screening"}))
     other_owner = _insert_user(admin_connection)
     prior_questions(admin_connection, claim, ["Other user?"], job_id=job, user_id=other_owner)
     other_job = _insert(admin_connection, "jobs", user_id=claim.payload.user_id, title="Other job")
     prior_questions(admin_connection, claim, ["Other job?"], job_id=other_job)
-    # A deleted saved job leaves job_id null but must not become generic history.
     prior_questions(admin_connection, claim, ["Deleted job?"], preparation_kind="saved_job")
-    if saved_job:
-        prior_questions(admin_connection, claim, ["Generic question?"])
-    else:
-        prior_questions(admin_connection, claim, ["Saved-job question?"], job_id=other_job)
+    prior_questions(admin_connection, claim, ["Fictional role?"])
     _insert(admin_connection, "interview_session_questions",
         interview_session_id=claim.payload.interview_id, position=0, content="Current session?")
     prior_questions(admin_connection, claim, ["Purged content?"], job_id=job,
         content_purged_at=datetime.now(UTC))
     prior_questions(admin_connection, claim, ["Fixture content?"], job_id=job,
         execution_mode="fake", execution_config=Jsonb(FAKE_CONFIGURATION.model_dump()))
-    assert read_as_reader(admin_connection, claim).payload.preparation_context["recent_questions"] == [
-        "In scope?"
-    ]
+    recent = read_as_reader(admin_connection, claim).payload.preparation_context["recent_questions"]
+    assert sorted(recent) == ["Deleted job?", "Fictional role?", "Other job?", "Same job?"]
 
 
 def test_recent_history_limits_questions_and_orders_by_creation_with_stable_ties(admin_connection):
@@ -504,3 +515,20 @@ def test_recent_history_keeps_expired_but_retained_prepared_questions(admin_conn
 def test_recent_history_is_empty_on_first_preparation(admin_connection):
     claim, _ = seed(admin_connection)
     assert read_as_reader(admin_connection, claim).payload.preparation_context["recent_questions"] == []
+
+
+# The same cases as services/api/spec/services/interviews/final_answer_spec.rb, so both rules stay in step.
+@pytest.mark.parametrize("accepted_answers,answer_cap,final_answer", [(0, 2, False), (1, 2, True), (1, 3, False), (2, 3, True)])
+def test_turn_says_whether_this_answer_is_the_final_one_allowed(admin_connection, accepted_answers, answer_cap, final_answer):
+    claim, _ = seed(admin_connection)
+    connection = admin_connection
+    session = claim.payload.interview_id
+    question = _insert(connection, "interview_session_questions", interview_session_id=session, position=0,
+                       content="Prepared question?", accepted_answer_count=accepted_answers)
+    connection.execute("UPDATE interview_sessions SET status = 'active', answer_cap = %s WHERE id = %s", (answer_cap, session))
+    connection.execute(
+        "UPDATE interview_session_operations SET kind = 'turn', question_id = %s, expected_revision = 0, submission_key = 'typed', request_fingerprint = 'fingerprint', transcription_mode = 'typed', candidate_transcript = 'Reviewed answer' WHERE id = %s",
+        (question, claim.operation_id),
+    )
+    hydrated = read_as_reader(connection, claim.model_copy(update={"kind": "turn"}))
+    assert hydrated.payload.final_answer is final_answer

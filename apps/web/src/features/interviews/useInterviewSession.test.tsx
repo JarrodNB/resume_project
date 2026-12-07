@@ -4,14 +4,14 @@ import { MockedProvider } from '@apollo/client/testing/react'
 import type { MockLink } from '@apollo/client/testing'
 import { GraphQLError } from 'graphql'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { useInterviewSession, useStartInterview } from './useInterviewSession'
+import { recordingUploadTimeout, useInterviewSession, useStartInterview } from './useInterviewSession'
 import { loadPendingSubmission, savePendingSubmission } from './pendingSubmission'
-import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, START_INTERVIEW, SKIP_QUESTION, CONTINUE_INTERVIEW } from './interviewOperations'
+import { RETRY_OPERATION, ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, START_INTERVIEW, SKIP_QUESTION, START_INTERVIEW_FROM, CONTINUE_INTERVIEW } from './interviewOperations'
 const snapshot = {
   feedback: null, review: null, jobContext: null,
   setup: { __typename: 'InterviewSetup' as const, questionCount: 9, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] },
-  __typename: 'InterviewSession' as const, id: 'session', status: 'active', interviewType: 'basic', executionMode: 'fake', speechPlaybackMode: 'provider', preparedRole: {}, revision: 0, answerCap: 2, currentQuestionPosition: 0, expiresAt: '2026-10-27T00:00:00Z',
-  questions: [{ __typename: 'InterviewSessionQuestion', id: 'question', content: 'Question', questionType: 'behavioral', position: 0, acceptedAnswerCount: 0, skipped: false }],
+  __typename: 'InterviewSession' as const, id: 'session', status: 'active', interviewType: 'basic', conversationMode: 'TURN_BASED', executionMode: 'fake', speechPlaybackMode: 'provider', preparedRole: {}, revision: 0, answerCap: 2, currentQuestionPosition: 0, expiresAt: '2026-10-27T00:00:00Z',
+  questions: [{ __typename: 'InterviewSessionQuestion', id: 'question', content: 'Question', questionType: 'behavioral', position: 0, acceptedAnswerCount: 0, skipped: false, liveFeedback: null }],
   messages: [], operations: [],
 }
 const pending = { questionId: 'question', recordingId: 'recording', expectedRevision: 0, submissionKey: 'stable-key' }
@@ -23,19 +23,34 @@ function mount(mocks: MockLink.MockedResponse[], subscribed: unknown = snapshot)
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 it('sends only the selected job id and setup when starting job-specific preparation', async () => {
   const setup = { questionCount: 5, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }
-  const mocks = [{ request: { query: START_INTERVIEW, variables: { careerFocus: null, setup, jobId: 'job-1' } },
+  const mocks = [{ request: { query: START_INTERVIEW, variables: { careerFocus: null, setup, conversationMode: 'TURN_BASED', jobId: 'job-1' } },
     result: { data: { startInterview: { __typename: 'StartInterviewPayload', errors: [], interview: { ...snapshot, status: 'preparing' } } } } }]
   const { result } = renderHook(() => useStartInterview(), { wrapper: ({ children }) => <MockedProvider mocks={mocks}>{children}</MockedProvider> })
   await act(async () => { expect(await result.current.start('', setup, 'job-1')).toBe('session') })
   expect(result.current.error).toBeNull()
 })
 it('starts preparation with the selected length and trimmed career focus', async () => {
-  const mocks = [{ request: { query: START_INTERVIEW, variables: { careerFocus: 'Laboratory', setup: { questionCount: 5, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] } } },
+  const mocks = [{ request: { query: START_INTERVIEW, variables: { careerFocus: 'Laboratory', setup: { questionCount: 5, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] }, conversationMode: 'TURN_BASED' } },
     result: { data: { startInterview: { __typename: 'StartInterviewPayload', errors: [],
       interview: { ...snapshot, status: 'preparing', setup: { __typename: 'InterviewSetup', questionCount: 5, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] } } } } } }]
   const { result } = renderHook(() => useStartInterview(), { wrapper: ({ children }) => <MockedProvider mocks={mocks}>{children}</MockedProvider> })
   await act(async () => { expect(await result.current.start(' Laboratory ', { questionCount: 5, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [] })).toBe('session') })
   expect(result.current.error).toBeNull()
+})
+
+it('starts with an earlier interview\'s setup by sending only its id, so Rails copies the setup, job and career focus', async () => {
+  const mocks = [{ request: { query: START_INTERVIEW_FROM, variables: { fromInterviewId: 'live-session' } },
+    result: { data: { startInterview: { __typename: 'StartInterviewPayload', errors: [], errorCode: null, interview: { ...snapshot, status: 'preparing' } } } } }]
+  const { result } = renderHook(() => useStartInterview(), { wrapper: ({ children }) => <MockedProvider mocks={mocks}>{children}</MockedProvider> })
+  await act(async () => { expect(await result.current.startFrom('live-session')).toBe('session') })
+  expect(result.current.error).toBeNull()
+})
+it('reports a refused start from an earlier interview with its code', async () => {
+  const mocks = [{ request: { query: START_INTERVIEW_FROM, variables: { fromInterviewId: 'live-session' } },
+    result: { data: { startInterview: { __typename: 'StartInterviewPayload', errors: ['Daily limit reached'], errorCode: 'AI_DAILY_LIMIT', interview: null } } } }]
+  const { result } = renderHook(() => useStartInterview(), { wrapper: ({ children }) => <MockedProvider mocks={mocks}>{children}</MockedProvider> })
+  await act(async () => { expect(await result.current.startFrom('live-session')).toBeNull() })
+  expect(result.current).toMatchObject({ error: 'Daily limit reached', errorCode: 'AI_DAILY_LIMIT' })
 })
 
 describe('useInterviewSession', () => {
@@ -429,7 +444,7 @@ it('asks for re-entry after reload when a typed identity is absent from the serv
   expect(loadPendingSubmission('owner', 'session')).toBeNull()
 })
 
-it('uploads recorded review once and retries its exact capture after a lost receipt without submitting an answer', async () => {
+it.each(['network', 'plan'])('uploads recorded review once and preserves recovery after a %s refusal', async (failure) => {
   sessionStorage.clear()
   const put = vi.fn().mockResolvedValue({ ok: true })
   vi.stubGlobal('fetch', put)
@@ -438,13 +453,16 @@ it('uploads recorded review once and retries its exact capture after a lost rece
     { request: query, result: { data: { interviewSession: snapshot } } },
     { request: { query: AUTHORIZE_RECORDING, variables: { input: { interviewId: 'session', questionId: 'question', expectedRevision: 0, contentType: 'audio/webm', byteSize: 3, checksum: 'kAFQmDzST7DWlj99KOF/cg==' } } }, result: { data: { authorizeInterviewRecording: { __typename: 'AuthorizeInterviewRecordingPayload', errors: [], upload: { __typename: 'InterviewRecordingUpload', mediaId: 'recording', uploadUrl: 'https://storage.test/upload', headers: { 'Content-Type': 'audio/webm' }, expiresIn: 60 } } } } },
     { request: { query: REGISTER_RECORDING, variables: { input: { interviewId: 'session', mediaId: 'recording' } } }, result: { data: { registerInterviewRecording: { __typename: 'RegisterInterviewRecordingPayload', interview: snapshot, errors: [] } } } },
-    { request: startRequest, error: new Error('Lost capture receipt') },
-    { request: startRequest, result: { data: { startRecordedTranscription: { __typename: 'StartRecordedTranscriptionPayload', operationId: 'capture', interview: snapshot, errors: [] } } } },
+    failure === 'network' ? { request: startRequest, error: new Error('Lost capture receipt') } :
+      { request: startRequest, result: { data: { startRecordedTranscription: { __typename: 'StartRecordedTranscriptionPayload', operationId: null, interview: null, errors: ['Subscribe to continue.'], errorCode: 'PLAN_ENDED' } } } },
+    { request: startRequest, result: { data: { startRecordedTranscription: { __typename: 'StartRecordedTranscriptionPayload', operationId: 'capture', interview: snapshot, errors: [], errorCode: null } } } },
   ])
   await waitFor(() => expect(result.current.loading).toBe(false))
   const blob = new Blob(['abc'], { type: 'audio/webm' })
   await act(async () => expect(await result.current.transcribeRecording(blob)).toBeNull())
+  expect(result.current.errorCode).toBe(failure === 'plan' ? 'PLAN_ENDED' : null)
   await act(async () => expect(await result.current.transcribeRecording(blob)).toBe('capture'))
+  expect(result.current.errorCode).toBeNull()
   expect(put).toHaveBeenCalledOnce()
   expect(result.current.interview?.revision).toBe(0)
   expect(result.current.interview?.operations).toEqual([])
@@ -493,4 +511,40 @@ it('reconciles the original skip when live progression advances after a lost res
   expect(result.current.skipPending).toBe(false)
   expect(result.current.interview?.currentQuestionPosition).toBe(1)
   expect(crypto.randomUUID).toHaveBeenCalledOnce()
+})
+
+it('preserves a plan-ended retry refusal and clears it after a successful retry', async () => {
+  sessionStorage.clear()
+  const request = { query: RETRY_OPERATION, variables: { input: { interviewId: 'session', operationId: 'operation' } } }
+  const { result } = mount([
+    { request: query, result: { data: { interviewSession: snapshot } } },
+    { request, result: { data: { retryInterviewOperation: { __typename: 'RetryInterviewOperationPayload', interview: null, errors: ['Subscribe to continue.'], errorCode: 'PLAN_ENDED' } } } },
+    { request, result: { data: { retryInterviewOperation: { __typename: 'RetryInterviewOperationPayload', interview: snapshot, errors: [], errorCode: null } } } },
+  ])
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  await act(() => result.current.retryOperation('operation'))
+  expect(result.current.errorCode).toBe('PLAN_ENDED')
+  await act(() => result.current.retryOperation('operation'))
+  expect(result.current.errorCode).toBeNull()
+  expect(result.current.error).toBeNull()
+})
+
+it('gives slow connections time to upload a full two-minute recording', () => {
+  expect(recordingUploadTimeout(3)).toBe(60_000)
+  // A two-minute answer at 128 kbps is about 1.9 MB.
+  expect(recordingUploadTimeout(1_920_000)).toBe(120_000)
+  expect(recordingUploadTimeout(10 * 1024 * 1024)).toBe(656_000)
+})
+
+it('explains a timed-out recording upload and keeps the recording for another try', async () => {
+  sessionStorage.clear()
+  const put = vi.fn().mockRejectedValue(new DOMException('signal timed out', 'TimeoutError'))
+  vi.stubGlobal('fetch', put)
+  const { result } = mount([
+    { request: query, result: { data: { interviewSession: snapshot } } },
+    { request: { query: AUTHORIZE_RECORDING, variables: { input: { interviewId: 'session', questionId: 'question', expectedRevision: 0, contentType: 'audio/webm', byteSize: 3, checksum: 'kAFQmDzST7DWlj99KOF/cg==' } } }, result: { data: { authorizeInterviewRecording: { __typename: 'AuthorizeInterviewRecordingPayload', errors: [], upload: { __typename: 'InterviewRecordingUpload', mediaId: 'recording', uploadUrl: 'https://storage.test/upload', headers: { 'Content-Type': 'audio/webm' }, expiresIn: 60 } } } } },
+  ])
+  await waitFor(() => expect(result.current.loading).toBe(false))
+  await act(async () => expect(await result.current.transcribeRecording(new Blob(['abc'], { type: 'audio/webm' }))).toBeNull())
+  expect(result.current.error).toBe('Uploading your recording took too long. Check your connection, then choose Transcribe recording again.')
 })

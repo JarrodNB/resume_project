@@ -12,14 +12,6 @@
 #   - ai_task(id:)
 module Types
   class QueryType < Types::BaseObject
-    field :job_preferences, Types::JobPreferenceProfileType, null: false
-
-    def job_preferences
-      raise GraphQL::ExecutionError, "Authentication required" unless current_user
-
-      ::JobPreferences::ReadProfileService.call(user: current_user).value
-    end
-
     field :chat_settings, Types::ChatSettingsType, null: false
     field :chat_conversations, Types::ChatConversationPageType, null: false do
       argument :cursor, String, required: false
@@ -83,7 +75,10 @@ module Types
     end
 
     def job_board_search(keyword:, remote_only: false, cursor: nil, experience_levels: [], filters: nil)
-      result = JobBoard::SearchCatalogueService.call(keyword: keyword, remote_only: remote_only, experience_levels: experience_levels, cursor: cursor, filters: filters&.to_h || {})
+      raise GraphQL::ExecutionError, "Authentication required" unless current_user
+
+      result = JobBoard::SearchCatalogueService.call(keyword: keyword, remote_only: remote_only, experience_levels: experience_levels, cursor: cursor, filters: filters&.to_h || {},
+        provider: JobBoard::ProviderCallLimit.provider_for(user: current_user))
       result.value || { listings: [], next_cursor: nil, retrieved_at: nil, stale: false, errors: result.errors }
     end
 
@@ -92,6 +87,9 @@ module Types
     end
 
     def job_board_locations(query:)
+      raise GraphQL::ExecutionError, "Authentication required" unless current_user
+      return { locations: [], errors: [ JobBoard::ProviderCallLimit::MESSAGE ] } unless JobBoard::ProviderCallLimit.allow?(user: current_user, kind: :locations)
+
       result = JobBoard::SuggestLocationsService.call(query: query)
       result.value || { locations: [], errors: result.errors }
     end

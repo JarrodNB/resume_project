@@ -10,6 +10,8 @@
 #     career_contexts (answers the user added from gap analysis, by created_at)
 #   - jobs, resumes, ai_tasks, ai_task_outcomes, interview_question_sets, interview_sessions, chat_conversations
 #   - library_embeddings: vectors of the career library entries (derived data)
+#   - trial_ends_at: end of the free trial; billing_subscription: the paid plan (see Billing::ResolvePlanService)
+#   - daily_ai_spend_cap_microdollars: operator override of the daily AI spend cap size; does not grant access
 class User < ApplicationRecord
   include ScreenedFields
   screenable_fields %w[summary]
@@ -22,22 +24,25 @@ class User < ApplicationRecord
   has_many :skills, -> { order(:position) }, dependent: :destroy
   has_many :career_contexts, -> { order(:created_at) }, dependent: :destroy
   has_many :chat_conversations, dependent: :destroy
-  has_one :job_preference_profile, dependent: :destroy
   has_many :jobs, dependent: :destroy
   has_many :resumes, dependent: :destroy
   has_many :avoided_interview_questions, dependent: :destroy
   has_many :interview_question_sets, -> { order(created_at: :desc, id: :desc) }, dependent: :destroy
   has_many :interview_sessions, -> { order(created_at: :desc, id: :desc) }, dependent: :destroy
   has_many :ai_task_outcomes, dependent: :delete_all
+  # Runs before the dependent deletes below remove the rows it reads.
+  before_destroy :keep_ai_spend_totals, prepend: true
   has_many :ai_tasks, dependent: :destroy
   has_many :ai_embedding_requests, dependent: :delete_all
   has_many :library_embeddings, dependent: :delete_all
+  has_one :billing_subscription, dependent: :delete
 
   validates :include_summary, inclusion: { in: [ true, false ] }
 
   validates :name, :contact_email, :phone, :location, length: { maximum: TextLimits::SHORT }
   validates :summary, length: { maximum: TextLimits::PROSE }
   validate :links_within_limits
+  validate :link_urls_are_web_addresses, if: :links_changed?
   validate :resume_section_order_lists_each_section_once
   validate :password_safe_for_bcrypt
 
@@ -110,5 +115,21 @@ class User < ApplicationRecord
       values.any? { |value| value.to_s.length > TextLimits::SHORT }
     end
     errors.add(:links, "is too long (maximum is #{TextLimits::SHORT} characters)") if too_long
+  end
+
+  # Keeps the account's AI cost as anonymous daily totals, so deleting it can't reset the
+  # site-wide trial budget. See AiUsage::RecordDeletedAccountSpendService.
+  def keep_ai_spend_totals
+    AiUsage::RecordDeletedAccountSpendService.call(user: self)
+  end
+
+  # Link addresses are opened from the app and put into exported resumes, so only web addresses
+  # (see WebAddress) are saved. Only checked when links change, so older saved data never
+  # blocks an unrelated save.
+  def link_urls_are_web_addresses
+    return unless links.is_a?(Array)
+
+    unsafe = links.any? { |link| link.is_a?(Hash) && !WebAddress.valid?(link["url"]) }
+    errors.add(:links, "must use web addresses that start with http:// or https://") if unsafe
   end
 end

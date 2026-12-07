@@ -10,6 +10,8 @@ applications, interviews, contacts, goals.
 Rails (API mode), PostgreSQL with pgvector (`neighbor` gem), graphql-ruby, Devise + Rails sessions
 auth, Shoryuken (SQS) for publishing AI jobs and consuming results, ActionCable with Solid Cable
 for GraphQL subscriptions, the official `openai` gem for career-library and interview Q&A embeddings only.
+`livekit-server-sdk` signs live interview room join tokens only (`Interviews::JoinLiveService`);
+Rails never calls the LiveKit API.
 
 ## Local Rules
 
@@ -18,7 +20,7 @@ for GraphQL subscriptions, the official `openai` gem for career-library and inte
 - GraphQL resolvers and mutations stay thin: authorize, call a service, return the result.
 - Shared `JobBoardListing` and `JobBoardSearchPage` records contain only provider data and are
   intentionally unscoped by user. Authenticated Job Board operations may read these shared tables;
-  AI readers have narrow listing ID/payload/screening-receipt grants, while search pages remain private to Rails. All private-domain reads retain the rule below.
+  AI readers have narrow listing ID/payload grants, while search pages remain private to Rails. All private-domain reads retain the rule below.
 - **Every read goes through `current_user`** (`current_user.jobs.find(id)`), never
   `Job.find(id)`. That is the entire authorization model; a missing record and someone
   else's record both return "Record not found".
@@ -58,8 +60,8 @@ Configuration must work in Docker development and production. Preserve owned dat
   (also used for WebSocket origins in `config/application.rb`)
 - `config/initializers/shoryuken.rb` — SQS client (ElasticMQ locally), queue name constants
 - `config/shoryuken.yml` — Shoryuken process config (queues it consumes, concurrency)
-- `config/initializers/ai_usage_limits.rb` — independent general AI and spoken-interview
-  limits (monthly budget, hourly starts, in-flight work) from ENV
+- `config/initializers/ai_usage_limits.rb` — daily spend caps by plan, general AI and
+  spoken-interview hourly starts and in-flight work, and the site-wide trial budget, from ENV
 - `config/initializers/text_limits.rb` — character and count caps for user-written text
   (`TextLimits`) and `MaxRequestBody` (JSON 413 over 8 MB, including a body with no
   Content-Length). The AI worker repeats the caps it

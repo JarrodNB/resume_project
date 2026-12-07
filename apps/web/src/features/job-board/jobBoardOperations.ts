@@ -6,7 +6,6 @@ export const JOB_BOARD_SEARCH_QUERY = graphql(`
     jobBoardSearch(keyword: $keyword, remoteOnly: $remoteOnly, cursor: $cursor, experienceLevels: $experienceLevels, filters: $filters) {
       listings {
         id
-        preferenceSourceDigest
         title
         company
         location
@@ -45,21 +44,6 @@ export const JOB_BOARD_LOCATIONS_QUERY = graphql(`
       locations { kind providerId label }
       errors
     }
-  }
-`)
-
-export const RERANK_JOB_BOARD_LISTINGS_MUTATION = graphql(`
-  mutation RerankJobBoardListings($keyword: String!, $listingIds: [ID!]!) {
-    rerankJobBoardListings(input: { keyword: $keyword, listingIds: $listingIds }) {
-      aiTask { id status result errorMessage }
-      errors
-    }
-  }
-`)
-
-export const JOB_BOARD_RERANKING_SUBSCRIPTION = graphql(`
-  subscription JobBoardReranking($id: ID!) {
-    aiTaskUpdated(id: $id) { id status result errorMessage }
   }
 `)
 

@@ -23,7 +23,10 @@ test support. See docs/architecture/interview-sessions.md.
   does not create a second scheduling or accounting lifecycle. `/internal/executions`
   receipts acknowledge a nudge only; Rails owns durable delivery and watchdog jobs.
 - Streaming is an opt-in output sink on that runner, never another lifecycle.
-  Interviews remain final-only. `execution/stream_runtime.py` creates no Redis client
+  Interviews opt into the answer-turn output sink (`interviews/spoken_stream.py`). Real coaching
+  turns consume the model stream and publish lifecycle status, but withhold provisional spoken
+  text until the owner chooses Continue. Candidate transcription and LiveKit stay separate.
+  `execution/stream_runtime.py` creates no Redis client
   when only final-only adapters are registered; observer sockets never start work.
   See docs/architecture/ai-streaming.md for capability, replay and latency contracts.
 
@@ -34,8 +37,8 @@ test support. See docs/architecture/interview-sessions.md.
   See docs/architecture/interview-sessions.md for the boundary and staged implementation.
   The database connection uses the read-only `ai_reader` role (career library and jobs for gap
   analysis; career library embeddings for memory retrieval); never attempt writes. Rails writes
-  the embeddings; the worker embeds search queries and bounded job-listing excerpts for optional reranking. Private queries are scoped by the task
-  message's `user_id`; shared catalogue reads select only IDs from its owned queued command.
+  the embeddings; the worker embeds search queries. Private queries are scoped by the task
+  message's `user_id`.
   SQL lives only in `database/`. Rails grants the role its tables
   (`lib/ai_reader_access.rb`); a new table needs a grant there. Queued-task uploaded files are read (never written) from the S3 uploads bucket by
   their Active Storage blob key.
@@ -80,8 +83,9 @@ test support. See docs/architecture/interview-sessions.md.
 - **User-written text is screened for prompt injection before it enters a prompt** (`screening/`),
   including an uploaded resume before it is parsed; a blocked resume fails the import.
   Every generative agent declares an official Harness `InputGuardrail` through `capabilities`,
-  and trusted builders bind exact assembled prompts to approved sources. Spoken preparation and answer
-  turns are an explicit user-authorized exception: no injection classifier runs; exact
+  and trusted builders bind exact assembled prompts to approved sources. Spoken preparation career/job context and answer
+  turns are an explicit user-authorized exception: no injection classifier runs; manual
+  avoided-question preferences still require an existing approval or operation-billed screening; exact
   input integrity, context limits, contact replacement and accounting remain. A missing
   `TYPESAFE_API_KEY` prevents Jev calls. Job study-guide generation is a scoped exception:
   it reads bounded current owned job text without injection classification or source approvals.
@@ -161,7 +165,33 @@ skip it. Export indexes are not required.
 - `Dockerfile.dev` — local dev image (virtualenv at `/opt/venv`)
 - `.env.example` — secrets template
 
-- `chat/` — authenticated accepted-history chat adapter on the same shared execution runner; fixed Jev newest-message screening, general AI allowance/accounting, bounded text replies and optional public streaming. The local `save_career_context` tool stages distinct user-requested creations for fenced atomic Rails acceptance; MCP stays read-only. Replies can call the read-only `read_career_library` tool on the `ai-mcp` server, with a signed token for the claim's user; it reads no saved job facts. `CHAT_MODEL` and the configured generative fallback support Luna/Nano.
+- `chat/` — authenticated accepted-history chat adapter on the same shared execution runner; fixed Jev newest-message screening, general AI allowance/accounting, bounded text replies and optional public streaming. The local `save_career_context` tool stages distinct user-requested creations for fenced atomic Rails acceptance; MCP stays read-only. Replies can call read-only tools (career library, saved jobs, practice questions) on the `ai-mcp` server, with a signed token for the claim's user. `CHAT_MODEL` and the configured generative fallback support Luna/Nano.
+- `live_interviews/` — the `ai-live` LiveKit Agents worker for live interviews, model-led: the
+  realtime interviewer runs the conversation and code only records what it does and enforces hard
+  limits. `agent.py` runs one agent for the whole interview, replacing its instructions (and
+  emptying its conversation) at each question. Its tools (`keep_listening`, `ask_follow_up`,
+  `give_feedback`, `retry_question`, `next_question`, `end_interview`) record what the model decided
+  and ask for no reply of their own; code then has the model speak the follow-up, the feedback, the
+  next opening or the goodbye (`tool_choice="none"`), strictly in order and each with a bounded start;
+  a follow-up is saved, and feedback reported, only once spoken. Transcripts are matched to prompts by
+  conversation item id. Tests fake the realtime ordering (late transcripts, item ids, two tools in
+  one response) on a text-mode session; the realtime-only paths (VAD silence waits, the realtime chat
+  sync) need a live voice check.
+  The room has no coaching buttons (the candidate asks out loud); the clock, live budget, a quiet
+  room (a check-in after 20 s), a candidate who stays away and End interview (the only room RPC) end
+  it from code.
+  `question_state.py` is the small pure place-keeper (positions, answer cap, retries, prompt
+  receipts, answers captured by order); it checks structure and limits only and never judges what
+  the candidate meant. Also: prose instruction builder, Rails client, report types (`reports.py`),
+  an ordered LiveKit-free reporter (`reporter.py`: order, resends, heartbeat usage), usage pricing
+  and content-free tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
+  OpenAI realtime plugin rather than Pydantic AI, with LiveKit function tools; this is the
+  approved live speech exception. LiveKit takes the candidate's turns on the worker (Silero VAD,
+  the candidate's silence length, adaptive interruption) with OpenAI's turn detection off. Tests
+  drive a real `AgentSession` in text mode with a scripted model (`tests/live_interview_fakes.py`);
+  `evals/run_live_interviewer_evals.py` checks real tool choice (see
+  docs/architecture/interview-sessions.md, "Live conversation mode").
 - `mcp_tools/` — the standalone `ai-mcp` MCP tool server (streamable HTTP, token auth, read-only) and the generic client agents use to call it; each tool's server and client halves share one file (see `mcp_tools/AGENTS.md`)
 
+- `mcp_tools/interview_questions.py` lists active saved practice questions with answer/feedback status and signed question references, and reads one referenced question with its answer and current feedback, with caller-owned screening.
 - `mcp_tools/saved_jobs.py` exposes active saved-job listing and selected current posting summaries, with operation-bound references and caller-owned screening.

@@ -5,7 +5,14 @@ require "digest"
 
 module Interviews
   class AcceptTurnService < ApplicationService
-    CLOSING = "Thank you. This interview is complete.".freeze
+    CLOSING = QuestionProgression::CLOSING
+
+    # Whether this answer uses the question's last allowed answer, so the interview moves on whatever
+    # the model decides. Mirrored in services/ai/database/interview_inputs.py (`final_answer`), which
+    # stops streamed speech from voicing a follow-up that would be discarded; both test the same cases.
+    def self.final_answer?(accepted_answer_count:, answer_cap:)
+      accepted_answer_count + 1 >= answer_cap
+    end
 
     def initialize(operation:, attempt_id:, claim_generation:, transcript:, decision:, reply: nil,
       acknowledgement: nil, coaching: nil)
@@ -21,6 +28,8 @@ module Interviews
       return failure("Invalid acceptance payload") unless valid_payload?
 
       interview = @operation.interview_session
+      live = TurnBasedOnly.refusal(interview)
+      return live if live
       interview.user.with_lock(requires_new: true) do
         interview.lock!
         @questions = interview.questions.lock.to_a

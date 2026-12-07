@@ -154,10 +154,6 @@ unknown expiration within partially stated periods.
 - `test_interview_evaluators.py` — synthetic dataset loading and deterministic checks against
   valid output, duplicates, incorrect counts/categories, invented quotes and missing placeholders.
 
-- `test_job_listing_reranking.py` — bounded snapshot validation, hybrid ordering, dispatch,
-  single-batch embedding accounting, request/token caps, timeout cancellation and empty
-  indexed-library failures. `test_library_embedding_search.py` also verifies reranking SQL
-  under ai_reader with owner/model isolation, nearest-three averaging and empty libraries.
 
 - `test_interview_session_feedback.py` — completed-session claim/dispatch, readable source reuse, exact question IDs, aggregate bounds, privacy and explicit provider-failure recovery.
 
@@ -172,5 +168,6 @@ unknown expiration within partially stated periods.
 
 - `test_summary_source_reader.py` — actual ai_reader ownership, currentness and exact owned accepted-prose trust; `test_summary_references.py` verifies source loading and legacy rejection before paid work.
 
+- `test_mcp_interview_questions.py` — real HTTP practice-question list and single-question read: token-only owner scope, rejected tokens and references, hidden database errors, feedback status and current/out-of-date/none feedback rendering, STAR answers, `Q-` references that never resolve as jobs, screening reuse, blocked entries, answer receipts, caps and empty bank. `test_interview_question_bank_reader.py` verifies owner, active-slot filtering and order under reader grants.
 - `test_mcp_saved_jobs.py` — real HTTP list auth, owner scope, references, screened rendering, fail-closed checks and caps. `test_saved_jobs_reader.py` verifies active owner filtering and ordering under reader grants. Chat execution tests cover accounted saved-job listing and recent-job context, including left-out labels.
 - Saved-job tests cover summary reference rejection, owned detail reads, accounted field checks, list-to-summary receipt bounds and per-run caching.

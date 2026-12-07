@@ -1,12 +1,12 @@
 /**
  * Description: Add a job from a posting link (/jobs/new). Starts scraping, then moves to the task
- * page, where progress shows live.
+ * page, where progress shows live. Links to pasting the job ad (/jobs/paste) for sites that block reading.
  * Index:
  *   - AddJobFromUrlPage: page component
  */
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
-import { ErrorAlert } from '@/components/ErrorAlert'
+import { Link, useNavigate } from 'react-router'
+import { MutationErrorAlert } from '@/features/billing/PlanBillingLink'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -18,7 +18,7 @@ import { useScrapeJob } from './useScrapeJob'
 /** A URL form that calls scrapeJob and opens the new task's page. */
 export function AddJobFromUrlPage() {
   const navigate = useNavigate()
-  const { scrapeJob, submitting, errors } = useScrapeJob()
+  const { scrapeJob, submitting, errors, errorCode } = useScrapeJob()
   const [url, setUrl] = useState('')
   const [urlError, setUrlError] = useState<string | null>(null)
 
@@ -47,12 +47,12 @@ export function AddJobFromUrlPage() {
           <CardTitle>Job posting link</CardTitle>
           <CardDescription>
             Open the specific job and copy its address. If the website requires login or blocks access,
-            you can paste the job description instead.
+            you can <Link to="/jobs/paste" className="font-medium text-foreground underline underline-offset-4">paste the job ad instead</Link>.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <form noValidate className="grid gap-4" onSubmit={(event) => void handleSubmit(event)}>
-            <ErrorAlert messages={errors} title="Couldn't add this job" />
+            <MutationErrorAlert errors={errors} errorCode={errorCode} title="Couldn't add this job" />
             <div className="grid gap-2">
               <Label htmlFor="job-url" className="after:ml-0.5 after:content-['*']">Link</Label>
               <Input

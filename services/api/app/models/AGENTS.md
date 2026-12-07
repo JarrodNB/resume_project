@@ -6,8 +6,6 @@ Domain models. Associations, validations, enums, and tiny predicates only; no bu
 
 ## Contents
 
-- `job_preference_profile.rb` — private next-job preference draft and confirmed snapshots with monotonic edit versions.
-
 - `chat_operation.rb`, `chat_execution_attempt.rb` and `chat_provider_attempt.rb` — logical chat submissions, fenced execution/provider identities and shared general-allowance accounting receipts. Accepted messages remain separate from pending or failed output.
 
 - `chat_conversation.rb` and `chat_message.rb` — owner-scoped saved chats and ordered accepted public messages, separate from provisional output and failed attempts. Conversations retain one bounded summary with a versioned covered-position checkpoint; full visible history stays saved.
@@ -26,15 +24,18 @@ Domain models. Associations, validations, enums, and tiny predicates only; no bu
   unknown reports may reconcile once to known through `Interviews::RecordUsageService`;
   known reports remain immutable.
 - `ai_embedding_request.rb` — independent background embedding batches retained through
-  vector/source deletion; included in general/combined monthly spend without task-rate slots.
+  vector/source deletion; counted in the user's daily spend without task-rate slots.
 - `ai_usage_reconciliation.rb` — audited operator-verified replacements of task/embedding
   receipts; runtime reports cannot overwrite reconciled charges.
 
 - `user.rb` — account (Devise + Rails sessions); owns everything below. Profile columns (`name`,
   `contact_email`, `phone`, `location`, `links`, `summary`) are filled from an imported resume
-  where blank and copied into tailored resumes. Nullable
-  `monthly_ai_budget_microdollars`, `ai_tasks_per_hour_limit`, `max_in_flight_ai_tasks` override
-  the general AI usage limits; spoken interviews have separate environment-backed limits
+  where blank and copied into tailored resumes. `trial_ends_at` (set at
+  email verification) and `billing_subscription` decide the plan (`Billing::ResolvePlanService`); nullable
+  `daily_ai_spend_cap_microdollars` overrides the plan's daily spend cap and grants AI access (see
+  [billing](../../../../docs/architecture/billing.md))
+- `billing_subscription.rb` — a user's paid subscription and status as last reported by the payment provider;
+  `paid` means status active or past_due
 - `jwt_denylist.rb` — legacy token records retained for migration safety; browser
   authentication no longer accepts JWTs.
 - Career library (source of truth for the user's facts):
@@ -49,7 +50,8 @@ Domain models. Associations, validations, enums, and tiny predicates only; no bu
   - `concerns/most_recent_first.rb` — `most_recent_first` scope for experiences, projects, and
     educations (ongoing first, then by end date, undated last); `User` lists them this way
   - `concerns/library_size_limit.rb` — `library_size_limit` stops a create once the user is at
-    the cap in `config/initializers/text_limits.rb` (roles, projects, education, skills, career context)
+    the cap in `config/initializers/text_limits.rb` (roles, projects, education, skills, certifications,
+    career context). The count is only safe under the owner lock, which `CareerLibrary::SaveLibraryEntryService` takes
 - `job.rb` — job profile + application stage; `ai_tasks` it is the subject of (scrape,
   gap analyses, tailoring; nulled, not deleted, with the job so costs stay counted),
   `gap_responses` (deleted with the job; career context entries they point at are kept),
@@ -78,7 +80,7 @@ Domain models. Associations, validations, enums, and tiny predicates only; no bu
 
 - `avoided_interview_question.rb` — account-owned immutable generated question text and normalized digest; independent of source deletion.
 - `interview_question_set.rb` + `interview_question.rb` — user-owned practice sets, ordered question slots, typed answers, and revision-bound feedback; separate from the career library. AI task subjects are nulled on deletion to preserve usage accounting.
-- Practice set scopes are immutable `general`, `technical`, or `knowledge`; legacy data defaults to general.
+- Practice set scopes are immutable `fit_motivation`, `behavioral`, `hypothetical`, `technical`, or `knowledge`.
 
 - Interview task types: `generate_interview_questions`, `regenerate_interview_question`, and `review_interview_answer`; Python handlers return structured results, and `InterviewPrep` services apply them through `AiTasks::ApplyAiResultService`.
 

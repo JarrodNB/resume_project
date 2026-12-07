@@ -2,6 +2,11 @@
 
 Only PCM16 audio and commit/cancel controls cross the browser socket. The provider
 key stays here; final text is persisted by Rails before it becomes usable input.
+
+The provider session uses the cheaper batch transcription model, told the answer is in English
+(interviews are English-only, and on noise the model can otherwise guess another language). It
+transcribes the audio only after the browser commits it, so the finished text arrives once, a
+few seconds after the candidate pauses, rather than word by word while they speak.
 """
 import asyncio
 import base64
@@ -14,7 +19,16 @@ from decimal import ROUND_CEILING, Decimal
 
 import logfire
 
-MODEL = "gpt-live-transcribe"
+from telemetry.provider_costs import record_provider_cost
+
+# Rails records usage under the model the redeem request names (Interviews::TranscriptionCaptureService),
+# so this name and price must match its MODELS and cost limits.
+MODEL = "gpt-transcribe"
+MICRODOLLARS_PER_MINUTE = 4_500  # US$0.0045 per minute of audio (75 per second)
+# How long to wait for the finished transcript after the commit. The model starts on the answer only
+# once it is committed, and an answer can be up to two minutes long, so this leaves room for that.
+# The browser's own wait (streamingTranscription.ts in apps/web) must stay above it.
+TRANSCRIPT_WAIT_SECONDS = 20
 MAX_AUDIO_BYTES = 24_000 * 2 * 120
 MAX_FRAME_BYTES = 32_768
 MAX_TEXT = 4_000
@@ -22,7 +36,7 @@ SESSION_UPDATE = {
     "type": "session.update",
     "session": {"type": "transcription", "audio": {"input": {
         "format": {"type": "audio/pcm", "rate": 24_000},
-        "transcription": {"model": MODEL}, "turn_detection": None,
+        "transcription": {"model": MODEL, "language": "en"}, "turn_detection": None,
     }}},
 }
 
@@ -48,7 +62,7 @@ def duration_usage(value):
     duration = Decimal(str(seconds))
     return {
         "audio_milliseconds": int((duration * 1000).to_integral_value(rounding=ROUND_CEILING)),
-        "cost_microdollars": int((duration * Decimal(17000) / 60).to_integral_value(rounding=ROUND_CEILING)),
+        "cost_microdollars": int((duration * MICRODOLLARS_PER_MINUTE / 60).to_integral_value(rounding=ROUND_CEILING)),
     }
 
 
@@ -61,7 +75,7 @@ def message_json(value):
     return parsed
 
 
-async def relay_transcription(browser, owner, connect):
+async def relay_transcription(browser, owner, connect, on_authorized=None):
     """Handle a single one-use capability, with no automatic provider reconnects."""
     capture_id = None
     usage = None
@@ -84,7 +98,9 @@ async def relay_transcription(browser, owner, connect):
             auth = message_json(first.get("text"))
             if auth.get("type") != "authorize" or not isinstance(auth.get("token"), str):
                 raise ValueError("invalid_authorization")
-            grant = await owner.request("redeem", {"token": auth["token"]})
+            grant = await owner.request("redeem", {"token": auth["token"], "model": MODEL})
+            if on_authorized:
+                on_authorized()
             capture_id = grant["capture_id"]
             trace.set_attribute("capture_id", capture_id)
             if grant.get("observation_id") is not None:
@@ -154,6 +170,8 @@ async def relay_transcription(browser, owner, connect):
                             if not isinstance(item_id, str) or not item_id:
                                 raise ValueError("invalid_commit")
                         elif kind == "conversation.item.input_audio_transcription.delta":
+                            # The batch model sends partial text, if any, only after the commit; the
+                            # completed event below is what saves the answer either way.
                             identity, delta = event.get("item_id"), event.get("delta")
                             if not isinstance(identity, str) or not isinstance(delta, str):
                                 raise ValueError("invalid_transcript")
@@ -182,7 +200,7 @@ async def relay_transcription(browser, owner, connect):
                 async def finalization_deadline():
                     async with asyncio.timeout(120):
                         await committed.wait()
-                    async with asyncio.timeout(10):
+                    async with asyncio.timeout(TRANSCRIPT_WAIT_SECONDS):
                         await completed.wait()
 
                 tasks = [asyncio.create_task(work()) for work in
@@ -232,7 +250,8 @@ async def relay_transcription(browser, owner, connect):
         trace.set_attribute("audio_milliseconds", total_bytes * 1000 / 48_000)
         if usage is not None:
             trace.set_attribute("provider_audio_milliseconds", usage["audio_milliseconds"])
-            trace.set_attribute("provider_cost_microdollars", usage["cost_microdollars"])
+            # Before the span closes, so the cost also reaches the socket's root span.
+            record_provider_cost(trace, usage["cost_microdollars"], provider="openai", model=MODEL)
         traces.close()
         if provider is not None:
             with suppress(Exception):
@@ -242,16 +261,23 @@ async def relay_transcription(browser, owner, connect):
             await browser.close()
 
 
-def install_streaming(app, *, allowed_origins, api_key):
+def install_streaming(app, *, allowed_origins, api_key, limits=None):
     """Install a browser relay with exact origin checks and a fixed provider endpoint."""
     from fastapi import WebSocket
+
+    from routes.client_limits import REFUSED_CLOSE_CODE, ClientLimits, client_key
+
+    limits = limits or ClientLimits()
 
     @app.websocket("/interview-transcription/stream")
     async def transcription_stream(socket: WebSocket):
         if socket.headers.get("origin") not in allowed_origins or not getattr(app.state, "capture_owner", None):
             await socket.close(code=1008)
             return
-        await socket.accept()
+        ticket = limits.admit(client_key(socket))
+        if ticket is None:
+            await socket.close(code=REFUSED_CLOSE_CODE)
+            return
 
         async def connect():
             from websockets.asyncio.client import connect as websocket_connect
@@ -262,4 +288,8 @@ def install_streaming(app, *, allowed_origins, api_key):
                 proxy=None,
             )
 
-        await relay_transcription(socket, app.state.capture_owner, connect)
+        try:
+            await socket.accept()
+            await relay_transcription(socket, app.state.capture_owner, connect, on_authorized=ticket.authorized)
+        finally:
+            ticket.close()

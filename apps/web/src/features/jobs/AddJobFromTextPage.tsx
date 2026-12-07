@@ -1,12 +1,12 @@
 /**
  * Description: Add a job by pasting the advertisement (/jobs/paste). Starts parsing, then moves
- * to the task page, where progress shows live.
+ * to the task page, where progress shows live. Links to adding from a posting link (/jobs/new).
  * Index:
  *   - AddJobFromTextPage: page component
  */
 import { useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router'
-import { ErrorAlert } from '@/components/ErrorAlert'
+import { Link, useNavigate } from 'react-router'
+import { MutationErrorAlert } from '@/features/billing/PlanBillingLink'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Label } from '@/components/ui/label'
@@ -16,7 +16,7 @@ import { useParseJobPosting } from './useParseJobPosting'
 /** A text form that calls parseJobPosting and opens the new task's page. */
 export function AddJobFromTextPage() {
   const navigate = useNavigate()
-  const { parseJobPosting, submitting, errors } = useParseJobPosting()
+  const { parseJobPosting, submitting, errors, errorCode } = useParseJobPosting()
   const [text, setText] = useState('')
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -36,11 +36,14 @@ export function AddJobFromTextPage() {
       <Card>
         <CardHeader>
           <CardTitle>Job advertisement</CardTitle>
-          <CardDescription>Copy the posting from the job site and paste it here, including the title. The company can be unknown.</CardDescription>
+          <CardDescription>
+            Copy the posting from the job site and paste it here, including the title. The company can be unknown.
+            Have a link to a public posting? <Link to="/jobs/new" className="font-medium text-foreground underline underline-offset-4">Add it from the link</Link>.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form noValidate className="grid gap-4" onSubmit={(event) => void handleSubmit(event)}>
-            <ErrorAlert messages={errors} title="Couldn't add this job" />
+            <MutationErrorAlert errors={errors} errorCode={errorCode} title="Couldn't add this job" />
             <div className="grid gap-2">
               <Label htmlFor="job-ad" className="after:ml-0.5 after:content-['*']">Job ad</Label>
               <Textarea

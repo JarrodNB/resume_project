@@ -160,14 +160,22 @@ def _short(text):
     return text if len(text) <= _TITLE_CHARACTERS else text[:_TITLE_CHARACTERS - 1].rstrip() + "…"
 
 
-def job_preference_records(criteria, listings=()):
-    """Keep each criterion and exact listing excerpt distinct; metadata stays out of text."""
-    records = [ScreenableRecord(record_type="job_preference_criterion", record_id=str(item.id),
-        fields={"text": item.text}, display_title=_short(item.text),
-        approved_fields=frozenset({"text"}) if item.screened or getattr(item, "trusted_generated", False) else frozenset())
-        for item in criteria]
-    records.extend(ScreenableRecord(record_type="job_board_listing", record_id=str(item.id),
-        fields={"passages": [passage.text for passage in item.passages]},
-        display_title=_short(item.passages[0].text),
-        approved_fields=frozenset({"passages"}) if item.screened else frozenset()) for item in listings)
+def interview_question_records(sources: Iterable[Mapping], *, avoided: bool = False) -> list[ScreenableRecord]:
+    """Screen manual saved questions; generated provenance is selected by the owned reader."""
+    from screening.session import trust_generated_source
+
+    records = []
+    for source in sources:
+        if source["origin"] == "generated":
+            trust_generated_source(source["question_text"])
+        elif source["origin"] == "manual":
+            if avoided:
+                records.append(ScreenableRecord(record_type="avoided_interview_question",
+                    record_id=str(source["id"]), fields={"question_text": source["question_text"]},
+                    display_title=_short(source["question_text"]),
+                    approved_fields=frozenset(source.get("screened_fields", []))))
+            else:
+                records.append(interview_answer_record(source, "question_text", source["question_text"]))
+        else:
+            raise ValueError("Unknown interview question origin")
     return records

@@ -38,6 +38,8 @@ from prompts.interview_style import follow_up_style, preparation_style
 from prompts.spoken_interviewer_instructions import SPOKEN_INTERVIEW_PROMPT_VERSION
 from screening.conversation import screen_with_operation_models
 from screening.prompt_guardrail import screening_failure_code
+from screening.record_adapters import interview_question_records
+from screening.records import screen_records
 from settings import load_settings
 from telemetry.privacy import telemetry_scope
 from telemetry.tracing import record_prompt_version
@@ -67,7 +69,7 @@ class RealInterviewExecutor(InterviewExecutor):
         ):
             yield
 
-    async def execute(self, claim, *, deadline_managed=False):
+    async def execute(self, claim, *, deadline_managed=False, output=None):
         """Standalone calls own their timeout; the shared runner supplies it otherwise."""
         if claim.execution_mode != "real":
             raise ValueError("Real executor requires a real claim")
@@ -88,7 +90,7 @@ class RealInterviewExecutor(InterviewExecutor):
             async with asyncio.timeout(None if deadline_managed else remaining):
                 version = INTERVIEW_PREPARATION_PROMPT_VERSION if claim.kind == "preparation" else SPOKEN_INTERVIEW_PROMPT_VERSION
                 with self._trace(claim), record_prompt_version(version):
-                    await super().execute(claim)
+                    await super().execute(claim, output=output)
         except ContextLimitExceeded:
             await self.client.fail(claim, "context_limit", False)
         except ModelAPIError:
@@ -133,6 +135,17 @@ class RealInterviewExecutor(InterviewExecutor):
         formatted = system_context(context) + "\n\n" + preparation_style(claim.payload.setup)
         if len(formatted) > MAX_PROMPT_TEXT:
             raise ScreeningRejected("context_limit")
+        avoided_sources = context.get("avoided_question_sources", [])
+        if [r["question_text"] for r in avoided_sources] != context.get("avoided_questions", []):
+            raise ValueError("Avoided question provenance is unavailable")
+        records = interview_question_records(avoided_sources, avoided=True)
+        if records:
+            async def screen_preferences(text):
+                return await screen_with_operation_models(text, 120,
+                    lambda model: self.models.accounted(self.client, claim, "screening", model))
+            outcome = await screen_records(records, screen=screen_preferences)
+            if not outcome.allowed:
+                raise ScreeningRejected(screening_failure_code(outcome.decision))
         if "job" in context:
             prompt = f"Prepare exactly {claim.payload.setup.question_count} main questions for the saved job in the system context. The output role must be null."
         else:
@@ -146,7 +159,7 @@ class RealInterviewExecutor(InterviewExecutor):
         output = result.output.model_dump(mode="json")
         await self._reconcile(claim, lambda: self.client.accept_preparation(claim, **output))
 
-    async def _turn(self, claim):
+    async def _turn(self, claim, output=None):
         payload = claim.payload
         role = payload.interview_context.fictional_role if payload.interview_context else None
         formatted = "# Prepared interview\nUse the prepared question and accepted dialogue. Do not infer unsupplied career facts."
@@ -183,13 +196,22 @@ class RealInterviewExecutor(InterviewExecutor):
             return True
 
         agent, options = self._interviewer(claim, guard, system_prompt=formatted)
+        if output:
+            # Consume the same SDK stream for execution/accounting, but keep speech
+            # private while Rails holds this answer's coaching review for Continue.
+            await output.start(final_answer=claim.payload.final_answer, defer_speech=True)
+            options = {**options, "event_stream_handler": output.handle_events}
         result = await agent.run(prompt, message_history=history,
             usage_limits=UsageLimits(request_limit=3, tool_calls_limit=2), **options)
+        if output:
+            await output.finish(result.output)
         async def accept():
             return await self.client.accept(claim, transcript=transcript, decision=result.output.decision,
                 reply=result.output.reply, acknowledgement=result.output.acknowledgement,
                 coaching=result.output.coaching.model_dump(mode="json"))
         await self._reconcile(claim, accept)
+        if output:
+            await output.complete()
 
     async def _synthesize(self, claim):
         try:

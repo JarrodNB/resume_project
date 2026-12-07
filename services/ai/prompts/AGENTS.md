@@ -43,14 +43,14 @@ Credential dates retain `year`, `month`, or `day` precision. Exact expiration wi
 definitely expired. `schemas/certification_dates.py` centralizes
 formatting and expiry boundaries; tailoring prompts accept an injectable `today`.
 
-- `interview_question_instructions.py` — versioned shared rules plus only the selected English general, practical technical,
+- `interview_question_instructions.py` — versioned shared rules plus only the selected English fit/motivation, behavioral, hypothetical, practical technical,
   or subject knowledge scope; temporary evidence IDs and semantic comparison for replacement exclusions.
 
 - `interview_feedback_instructions.py` — versioned English coaching and freely paraphrased illustrative examples,
   with placeholders for missing personal facts and optional exact evidence quotes.
-  A general-only supplement uses flexible STAR coaching for behavioral examples; technical requests retain the base policy.
+  A behavioral-only supplement coaches story clarity. All five types also receive the active Plain text, CAR, CARL or STAR policy; frameworks never require invented or inapplicable sections.
 - `interview_knowledge_feedback_instructions.py` — separate subject corrections and direct illustrative answers without personal-experience invention or subject-fact placeholders.
-  The feedback agent selects these instructions using trusted deps; general/technical runs receive the personal-fact base policy, with STAR guidance added only for general.
+  The feedback agent selects these instructions using trusted deps; personal-answer runs receive the personal-fact base policy, with story guidance for behavioral, honest motivation guidance for fit, and proposed-approach guidance for hypothetical. Plain text remains free-form; structured formats remain optional aids for nonstory questions.
 
 - Spoken preparation reads current owned job/library/preferences and scoped recent-question variety
   guidance once and uses no classifiers
@@ -67,3 +67,12 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
 - `chat_summary_instructions.py` — versioned rolling career memory, factual provenance and source-as-data rules.
 
 - `summary_generation_instructions.py` — versioned evidence-only missing-summary writing instructions.
+
+- `live_interviewer_instructions.py` — versioned framing for the model-led live interviewer: it runs each question
+  (ask, listen, follow up when useful, "Quick feedback:" with one strength and one fix, act on the candidate's
+  choice) and records those steps with its tools; never gives the model answer, never sees career references;
+  supplied text is data. `LIVE_INTERVIEWER_PROMPT_VERSION` also covers `live_interviewer_turns.py`, and the agent
+  records it on the `live_interview.session` span.
+- `live_interviewer_turns.py` — the current question's section (`question_section`: question N of M, follow-ups and
+  retries allowed) and the step texts code starts (open, retry or resume a question, the time
+  warning, a check-in, welcome back, the closing by reason); same prompt version as the framing.

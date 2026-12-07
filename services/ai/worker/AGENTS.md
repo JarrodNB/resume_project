@@ -6,8 +6,6 @@ The worker process: polls SQS, dispatches each task to the right handler, publis
 
 ## Contents
 
-- `job_preference_handler.py` — one current 1–100-listing preference batch hydrated from owned database references, no injection classification, task-wide request/token/envelope caps, up to four JEV runs concurrently, and compact exact evidence; no database writes.
-
 - `result_delivery.py` owns queue publication and safe production failure diagnostics.
   It forwards delivery outcomes to the optional local transcript hook.
 
@@ -124,7 +122,7 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   generated sources. Retained copies are freshness checks only, never prompt sources.
 
 - `interview_feedback_handler.py` — reuses saved question/answer checks or screens pending
-  answer checks before model use, trusts the Rails-owned generated question, screens library
+  answer checks before model use, trusts Rails-owned generated questions, screens manual questions or reuses their exact saved checks, screens library
   notes and career context requirement context, and reports coaching plus usage without writes.
   Requirement context clarifies a response but cannot support personal claims or evidence quotes.
   Knowledge inputs allow corrected subject examples while preserving the original answer and source-only optional evidence.
@@ -144,18 +142,13 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   questions are not. Saved history restores coverage so later feedback does not rescreen old pairs.
   Source/input/history/turn caps bound every exchange.
 
-- Written question generation/replacement reads owned saved preferences and generated
-  active slots directly. Trust those exact database values without rescreening generated
-  text. Recent same-type questions are bounded soft context, separate from hard exclusions
+- Written question generation/replacement reads owned saved preferences and active
+  slots directly with immutable generated/manual origins. Trust generated text; screen
+  manual text or reuse its exact saved checks. Missing provenance fails closed. Recent same-type questions are bounded soft context, separate from hard exclusions
   and career evidence; never add overlap retries or drop exclusions at the prompt cap.
 
 - `study_guide_handler.py` — loads current owned job text and successful prior question prompts by durable task identity; returns bounded guide material and a source fingerprint without injection classification, source copies, or career-library reads.
 
-- `rerank_job_listings_handler.py` — optional loaded-listing reranking. Embeds the bounded
-  Rails-owned excerpt batch once through Pydantic AI, reuses the owner/model-scoped
-  stored library vectors through an injected scorer, and returns ranked IDs. No generative
-  prompts or seniority inference. Embedding requests have deadline/request/token limits,
-  known charges and incomplete-usage accounting; missing indexed evidence fails clearly.
 - `interview_references_handler.py` claims one owned prompt before query embedding/search. Returns exact saved career references for the candidate UI, never interviewer context. Duplicate claims perform no paid work; failures use explicit bounded retry like clarification. Selection/projection lives in `interviews/references.py`.
 
 - `interview_session_feedback_handler.py` — once-only completed-session claims, approved saved dialogue reuse, bounded coaching and usage through the results queue.
@@ -165,3 +158,5 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   ordinary handlers and schemas use only canonical career-context names.
 
 - `summary_generation_handler.py` — resolves reference-only commands through the owned database reader, verifies source hashes before paid work, reuses exact saved approvals, screens unchecked fields and returns cited proposals; no domain writes. Old copied-source commands fail safely.
+
+- `interview_memory_anchor_handler.py` reads one owned saved answer with revision fences, reuses exact answer screening approvals, and generates an editable cue without reading the library or previous cue. Shared execution accounting, privacy and retries apply.

@@ -7,14 +7,6 @@ this folder only reads what an AI task needs.
 
 ## Contents
 
-- `job_preferences.py` — reads an owned queued preference command, its current confirmed
-  profile and selected catalogue sources in one repeatable read. Revision/fingerprint changes
-  fail closed; exact generated provenance comes from `ai_generated_preference_criteria`,
-  while profile drafts and unrelated task results remain unreadable.
-
-- `job_listing_reranking.py` — verifies an owned queued command before reading selected
-  shared public catalogue IDs/payloads. Catalogue rows have no private owner; selection
-  and every career-library read remain owner-scoped.
 - `task_commands.py` — loads only the ID/owner/type-matched queued task input.
   Rails grants only task identity, status and input columns. The separate library exchange
   view exposes generated outputs/history only for the two library workflows.
@@ -34,6 +26,10 @@ this folder only reads what an AI task needs.
   Tailoring calls it for summary/experience with an explicit mixed-type selection
 - `profile_contact.py` — `read_profile_contact(connection, user_id)`: `name`, `contact_email`,
   and `phone` for masking outbound text
+
+- `live_interview_inputs.py` — `read_live_interview_inputs(connection, interview_id=, user_id=, connection_id=)`:
+  setup, ordered prepared questions, fictional role or current saved job and masking contact for one
+  live interview, only while its live connection is `connected`
 
 ## Local Rules
 
@@ -61,9 +57,6 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
 
 - `career_library_reader.py` also exposes `read_career_library` / `build_database_library_reader` for job-independent, user-scoped reads; gap analysis shares the same row reader.
 
-- `job_listing_similarity.py` — one read-only lateral query averages each listing vector’s
-  three nearest library similarities, scoped by task user and configured model. Its
-  production builder bounds connection/statement deadlines; it never reads the catalogue.
 
 - `summary_sources.py` — current owned profile/resume evidence with exact reference hashes; resume prose trust reads only the narrow `ai_accepted_resume_prose` view. No sources are stored in commands.
 - `tailoring_sources.py` reads current owned job/library/contact and job gap responses in one
@@ -87,7 +80,7 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
 - `study_guide_sources.py` binds queued task/owner/type/Job identity and expiry before
   reading current job text and valid completed prompts through narrow ordinary views.
   It preserves batch/slot order and rejects excess context without dropping history.
-- `interview_questions.py` reads queued task-owned written-practice sources in one repeatable-read transaction. It checks set/subject ownership, target and peer revisions, then selects active generated slots and account-owned preferences. Feedback reads only the selected active question’s answer and current approvals at its commanded revisions. Narrow grants exclude feedback, vectors, provider receipts and accounting; retained source copies are checks only.
+- `interview_questions.py` reads queued task-owned written-practice sources in one repeatable-read transaction. It checks set/subject ownership, target and peer revisions, then selects active slots with durable generated/manual origins and account-owned preferences. Feedback reads only the selected active question’s answer and current approvals at its commanded revisions. Narrow grants exclude feedback, vectors, provider receipts and accounting. Written execution accepts only versioned identity/revision commands.
 
 - `chat_inputs.py` verifies live owned operation fences, expected message position and
   saved summary checkpoints/plans in one repeatable-read transaction. It loads only
@@ -100,3 +93,4 @@ formatting and expiry boundaries; tailoring prompts accept an injectable `today`
 
 - `saved_jobs.py` — reads only current owned active job titles, companies and saved checks, newest first with ID tie-breaker; one extra row detects overflow by default, and chat hydration asks for its five newest.
 - `saved_jobs.py` also reads one selected job's current posting facts, scoped by owner and active state.
+- `interview_question_bank.py` — reads the owner's active practice questions (newest set, then slot) with answer/feedback presence and revisions, never answer or feedback text; one extra row detects overflow. `read_interview_question` reads one owned active question with its answer, format, feedback and revisions (never answer drafts).

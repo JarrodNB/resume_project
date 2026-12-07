@@ -15,6 +15,11 @@
     column-gap: 16px;
     align-items: baseline;
   }
+
+  /* Save and feedback belong to the answer, so keep them out of the narrow label column. */
+  .interview-review .review-message-extras {
+    grid-column: 2;
+  }
 }
 
 @media (max-width: 599px) {

@@ -324,12 +324,26 @@ second and asks the model again with `REPLY_LOST` and the current stop. That ret
 tour, the same as a reply code asks for after Next. After three lost replies in a row the tour ends as
 `failed`. Nothing is retried while the tour is ending.
 
+The connection to OpenAI can also drop and come back on its own. LiveKit reconnects, but it quietly
+ends whatever the guide was saying as if it had finished, so the walkthrough or the wait before moving
+on would carry on after a sentence cut in half. The agent counts reconnects (`session_reconnected`),
+and a line code asked for that a reconnect cut off is said once more.
+
 A slow upload makes this happen on every turn. The worker streams the visitor's audio to OpenAI as
 24 kHz PCM, about 64 KB/s, and OpenAI handles a session's events in order, so on a link that
 uploads less than that (a VPN on home Wi-Fi measured about 20 KB/s) every acknowledgement falls
 further behind: 6 s, then 21 s, then 31 s. Retries can't catch up. Live interviews stream the same
 way. Run the guide where upload is plentiful (the production server); to test it locally, turn
 the VPN off.
+
+### Sounds that aren't words
+
+LiveKit's voice detector takes any sound as a visitor turn: a click, a cough, a fan. The realtime
+model then answered it anyway, usually with filler such as "Nice!". The visitor's audio is
+transcribed by OpenAI only after the turn ends, so before the guide replies, `on_user_turn_completed`
+waits up to 2.5 seconds for that turn's transcript (`user_input_transcribed`). A turn with no words
+gets no reply. A turn whose transcript doesn't arrive in time is answered anyway, since a real
+question must not go unanswered. The logs record each turn's word count, never its words.
 
 ### Answers
 

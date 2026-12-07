@@ -875,6 +875,73 @@ async def test_too_many_lost_replies_in_a_row_end_the_tour_as_failed(tour):
 
 
 @with_tour
+async def test_a_line_a_model_reconnect_cut_off_is_said_again(tour):
+    await tour.start()
+    generate_reply, asked, drops = tour.session.generate_reply, [], [True]
+
+    def drop_once(**options):
+        asked.append(options["instructions"])
+        if drops and drops.pop():
+            tour.runner.on_model_reconnected(None)  # the connection drops while this line plays
+        return generate_reply(**options)
+
+    tour.session.generate_reply = drop_once
+    assert await tour.runner._speak("Say this line.", tool_choice="none")
+    assert asked == ["Say this line.", "Say this line."]
+    asked.clear()
+    assert await tour.runner._speak("Say this line.", tool_choice="none")
+    assert asked == ["Say this line."]  # no reconnect, said once
+
+
+def transcribed(text):
+    return SimpleNamespace(is_final=True, transcript=text)
+
+
+def visitor_turn(tour, transcript=None):
+    """The visitor makes a sound and stops; OpenAI then transcribes it as `transcript` (None: not yet)."""
+    tour.runner.on_user_state_changed(SimpleNamespace(new_state="speaking"))
+    tour.runner.on_user_state_changed(SimpleNamespace(new_state="listening"))
+    if transcript is not None:
+        tour.runner.on_visitor_transcribed(transcribed(transcript))
+
+
+@with_tour
+async def test_a_visitor_turn_with_no_words_gets_no_reply(tour):
+    await tour.start()
+    agent, empty = tour.session.current_agent, llm.ChatMessage(role="user", content=[""])
+    for noise in ("", " ... ", "-"):
+        visitor_turn(tour, noise)  # a click, a cough, a fan
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(llm.ChatContext(), empty)
+    visitor_turn(tour, "What does this page do?")
+    await agent.on_user_turn_completed(llm.ChatContext(), empty)  # replied to
+
+
+@with_tour
+async def test_a_visitor_turn_waits_for_its_transcript(tour):
+    await tour.start()
+    tour.runner.on_visitor_transcribed(transcribed("An earlier question."))
+    visitor_turn(tour)  # transcribed after the turn ends, as OpenAI does
+    asked = asyncio.ensure_future(tour.runner.visitor_said_words(""))
+    await asyncio.sleep(0.05)
+    assert not asked.done()  # the earlier turn's transcript doesn't count
+    tour.runner.on_visitor_transcribed(transcribed(""))
+    assert await asked is False
+
+
+@with_tour
+async def test_a_visitor_turn_never_transcribed_is_replied_to(tour):
+    await tour.start()
+    original, guide_agent.TRANSCRIPT_WAIT_SECONDS = guide_agent.TRANSCRIPT_WAIT_SECONDS, 0.05
+    try:
+        visitor_turn(tour)
+        assert await tour.runner.visitor_said_words("")
+    finally:
+        guide_agent.TRANSCRIPT_WAIT_SECONDS = original
+    assert await tour.runner.visitor_said_words("Typed words are seen at once.")
+
+
+@with_tour
 async def test_the_opening_waits_until_the_visitor_can_hear_it(tour):
     await tour.start(sound=False)
     assert not tour.told(OPENING) and not tour.runner._hearing

@@ -165,6 +165,7 @@ AUTO_ADVANCE_SECONDS = 5.0  # quiet after a stop's walkthrough (and no AI work r
 WALK_GAP_SECONDS = 0.3  # pause between walkthrough steps
 VISITOR_SETTLE_SECONDS = 2.0  # after the visitor talked, wait this long (longer than SILENCE_MS) before a step
 WALK_WAIT_SECONDS = 120.0  # longest a walkthrough waits for a quiet moment before it gives up
+TRANSCRIPT_WAIT_SECONDS = 2.5  # longest a visitor turn waits for its transcript before the guide replies anyway
 GUIDE_ANSWERS = 2  # practice interview questions the guide answers as Maya before the tour moves on
 CLOSING_WAIT_SECONDS = 20.0  # the goodbye may take this long before the tour finishes anyway
 AFTER_TOOL_WAIT_SECONDS = 15.0  # longest wait for end_tour's own response to end before the goodbye
@@ -200,6 +201,10 @@ def guide_realtime_options() -> dict:
         "input_audio_noise_reduction": NoiseReduction(type="far_field"),
         "input_audio_transcription": AudioTranscription(model=TRANSCRIPTION_MODEL, language=GUIDE_LANGUAGE),
     }
+
+
+def _word_count(text: str) -> int:
+    return sum(1 for word in text.split() if any(character.isalnum() for character in word))
 
 
 def is_visitor(participant) -> bool:
@@ -238,6 +243,7 @@ class DemoGuideRunner:
         self._moving_on = False  # a Next press is moving the tour on
         self._code_replies = 0  # replies code asked for (a work update, the interview handover) now under way
         self._lost_replies = 0  # replies in a row the realtime model never produced
+        self._reconnects = 0  # times the realtime model's connection dropped and came back
         self._sound_on = asyncio.Event()  # the visitor's browser may play sound (they clicked or typed on the page)
         self._job_title: str | None = None  # the saved job the tour shows, once one has been opened
         self._resume_exists = False  # the resume stop found the job already has a resume
@@ -256,6 +262,11 @@ class DemoGuideRunner:
         self._visitor_spoke_at = -math.inf  # when the visitor last stopped talking (loop time)
         self._agent_state = "initializing"
         self._visitor_talking = False
+        # The visitor's words: a turn with none (a click, a cough, noise) gets no reply.
+        self._transcripts = 0  # final transcripts of the visitor's turns so far
+        self._transcripts_at_turn_start = 0
+        self._last_transcript = ""
+        self._transcribed = asyncio.Event()
         self._tasks: set[asyncio.Task] = set()
         self._reporter = GuideReporter(rails, connection_id, usage_totals=self.usage_totals,
                                        on_heartbeat=self._heartbeat_replied, on_ended=self._rails_ended,
@@ -283,6 +294,8 @@ class DemoGuideRunner:
     def start(self, agent: Agent) -> None:
         """Begin at the welcome stop (from the agent's `on_enter`, without waiting for the opening)."""
         self._agent = agent
+        with contextlib.suppress(RuntimeError):  # only a realtime model has a session to watch
+            agent.realtime_llm_session.on("session_reconnected", self.on_model_reconnected)
         self.phase = "touring"
         self._last_tick = self._clock()  # the clock counts from here
         self._reporter.deliver(RecordStop(self.tour.stop))
@@ -325,23 +338,35 @@ class DemoGuideRunner:
 
     async def _speak(self, instructions: str, *, tool_choice: str, allow_interruptions: bool = True,
                      wait_seconds: float = REPLY_SECONDS) -> bool:
-        """Have the model say one reply code asked for and wait (bounded) until it ends."""
-        if self._left:
-            return False
-        try:
-            handle = self._session.generate_reply(instructions=instructions, tool_choice=tool_choice,
-                                                  allow_interruptions=allow_interruptions)
-        except RuntimeError as error:
-            logger.warning("Demo guide reply could not start: %s", type(error).__name__)
-            return False
-        try:
-            await asyncio.wait_for(handle.wait_for_playout(), wait_seconds)
-        except (TimeoutError, RuntimeError) as error:
-            logger.warning("Demo guide reply did not end in time: %s", type(error).__name__)
-            with contextlib.suppress(RuntimeError):
-                handle.interrupt(force=True)
-            return False
+        """Have the model say one reply code asked for and wait (bounded) until it ends. A reply the model's
+        connection dropped during is said once more: LiveKit ends it quietly, cut off, as if it had finished."""
+        for attempt in range(2):
+            if self._left:
+                return False
+            reconnects = self._reconnects
+            try:
+                handle = self._session.generate_reply(instructions=instructions, tool_choice=tool_choice,
+                                                      allow_interruptions=allow_interruptions)
+            except RuntimeError as error:
+                logger.warning("Demo guide reply could not start: %s", type(error).__name__)
+                return False
+            try:
+                await asyncio.wait_for(handle.wait_for_playout(), wait_seconds)
+            except (TimeoutError, RuntimeError) as error:
+                logger.warning("Demo guide reply did not end in time: %s", type(error).__name__)
+                with contextlib.suppress(RuntimeError):
+                    handle.interrupt(force=True)
+                return False
+            if self._reconnects == reconnects or handle.interrupted or self.closing or attempt == 1:
+                return True
+            logger.warning("Demo guide reply cut off by a model reconnect; saying it again")
         return True
+
+    def on_model_reconnected(self, _event) -> None:
+        """LiveKit callback: the realtime model's connection dropped and came back. What it was saying is
+        lost; `_speak` says it again."""
+        self._reconnects += 1
+        logger.warning("Demo guide model connection came back after dropping")
 
     def _tool_allowed(self) -> bool:
         if self.closing:
@@ -886,10 +911,43 @@ class DemoGuideRunner:
         else:
             self._cancel_auto_advance()
 
+    def on_visitor_transcribed(self, event) -> None:
+        """LiveKit callback: OpenAI transcribed a turn of the visitor's audio."""
+        if not event.is_final:
+            return
+        self._transcripts += 1
+        self._last_transcript = event.transcript or ""
+        self._transcribed.set()
+
+    async def visitor_said_words(self, heard: str) -> bool:
+        """Whether the visitor turn that just ended had words in it. The voice detector takes any sound
+        (a click, a cough, a fan) as a turn, and the model would answer it with filler like "Nice!",
+        so code waits (bounded) for OpenAI's transcript and lets only a turn with words through. A
+        transcript that doesn't come in time counts as words: a real question must not go unanswered.
+        `heard` is the turn's text when LiveKit already has it (typed text in tests); a realtime model
+        transcribes after the turn ends."""
+        if _word_count(heard):
+            return True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + TRANSCRIPT_WAIT_SECONDS
+        while self._transcripts == self._transcripts_at_turn_start:
+            self._transcribed.clear()
+            left = deadline - loop.time()
+            if left <= 0:
+                logger.info("Demo guide visitor turn not transcribed in time; replying anyway")
+                return True
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._transcribed.wait(), left)
+        words = _word_count(self._last_transcript)
+        logger.info("Demo guide visitor turn had %d words", words)
+        return words > 0
+
     def on_user_state_changed(self, event: UserStateChangedEvent) -> None:
         """LiveKit callback: the visitor talking stops the tour moving on; their falling silent with no
         reply (a cough, a word to someone else) starts the wait again."""
         talking = event.new_state == "speaking"
+        if talking and not self._visitor_talking:
+            self._transcripts_at_turn_start = self._transcripts
         if self._visitor_talking and not talking:
             self._visitor_spoke_at = asyncio.get_running_loop().time()
         self._visitor_talking = talking
@@ -983,6 +1041,8 @@ class DemoGuideAgent(Agent):
         """No reply of LiveKit's own once the tour is ending (the goodbye is the last thing said) or while
         the guide isn't hearing the visitor in a practice interview."""
         if self._runner.closing or self._runner.in_interview:
+            raise StopResponse()
+        if not await self._runner.visitor_said_words(new_message.text_content or ""):
             raise StopResponse()
 
     @function_tool()
@@ -1078,6 +1138,7 @@ async def run_demo_guide(ctx, *, rails, make_session, clock=time.monotonic, tick
             ctx.room.local_participant.register_rpc_method(SOUND_ON, visitor_turned_sound_on)
             session.on("agent_state_changed", runner.on_agent_state_changed)
             session.on("user_state_changed", runner.on_user_state_changed)
+            session.on("user_input_transcribed", runner.on_visitor_transcribed)
             session.on("speech_created", runner.on_speech_created)
             session.on("close", runner.on_session_close)
             ctx.room.on("participant_connected", runner.on_participant_connected)

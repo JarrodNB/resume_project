@@ -3,7 +3,7 @@ import { ApolloClient, ApolloLink, InMemoryCache } from '@apollo/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 import type { GuideWorkScreen } from './guideWork'
-import { createGuideTools, DIALOG_OPEN_ERROR, HIGHLIGHT_WAIT_MS, MAX_GUIDE_ANSWER_LENGTH, NAVIGATE_WAIT_MS, PRESS_SHOW_MS, TYPING_ERROR, UNSAVED_CHANGES_ERROR } from './guideTools'
+import { createGuideTools, DIALOG_OPEN_ERROR, HIGHLIGHT_WAIT_MS, MAX_GUIDE_ANSWER_LENGTH, NAVIGATE_WAIT_MS, PAUSED_ERROR, PRESS_SHOW_MS, TYPING_ERROR, UNSAVED_CHANGES_ERROR } from './guideTools'
 import { clearTourHighlight, TOUR_HIGHLIGHT_MS } from './tourHighlight'
 
 const JOBS = [
@@ -11,13 +11,13 @@ const JOBS = [
   { __typename: 'Job' as const, id: '9', title: 'Product Analyst', company: 'Contoso', location: null, stage: 'APPLIED' as const, url: null, createdAt: '2026-12-02T00:00:00Z' },
 ]
 
-function setup(path = '/jobs', jobs = JOBS, work: GuideWorkScreen[] = []) {
+function setup(path = '/jobs', jobs = JOBS, work: GuideWorkScreen[] = [], tour = { paused: false }) {
   const client = new ApolloClient({ cache: new InMemoryCache(), link: ApolloLink.empty() })
   client.writeQuery({ query: JOBS_QUERY, data: { jobs } })
   const state = { path }
   // Like the router: the visitor arrives at the path (a test can make it stay put instead).
   const navigate = vi.fn((target: string) => { state.path = target })
-  const tools = createGuideTools({ client, navigate, currentPath: () => state.path, workOnScreen: () => work })
+  const tools = createGuideTools({ client, navigate, currentPath: () => state.path, workOnScreen: () => work, paused: () => tour.paused })
   const call = async (method: keyof typeof tools, payload: unknown) => JSON.parse(await tools[method](typeof payload === 'string' ? payload : JSON.stringify(payload)))
   return { navigate, state, call }
 }
@@ -236,6 +236,39 @@ it('refuses to press anything outside the press list, a disabled button or over 
   expect(await disabled).toMatchObject({ ok: false, error: expect.stringContaining("can't be pressed") })
   document.body.insertAdjacentHTML('beforeend', '<div role="dialog"></div>')
   expect(await call('guide.press', { anchor: 'interview-enter-room' })).toEqual({ ok: false, error: DIALOG_OPEN_ERROR })
+})
+
+it('does not press when the visitor pauses the tour before or while the button is outlined', async () => {
+  vi.useFakeTimers()
+  const tour = { paused: true }
+  const { call } = setup('/jobs/7/resume/write', JOBS, [], tour)
+  const clicked = vi.fn()
+  document.body.innerHTML = '<button data-tour="resume-start-writing">Start writing</button>'
+  document.querySelector('button')!.addEventListener('click', clicked)
+  expect(await call('guide.press', { anchor: 'resume-start-writing' })).toEqual({ ok: false, error: PAUSED_ERROR, paused: true })
+  tour.paused = false
+  const pressed = call('guide.press', { anchor: 'resume-start-writing' })
+  await vi.advanceTimersByTimeAsync(PRESS_SHOW_MS / 2)
+  tour.paused = true // the visitor clicks the app while the button is outlined
+  await vi.advanceTimersByTimeAsync(PRESS_SHOW_MS)
+  expect(await pressed).toEqual({ ok: false, error: PAUSED_ERROR, paused: true })
+  expect(clicked).not.toHaveBeenCalled()
+})
+
+it('takes its typed answer back out and does not submit when the visitor pauses before Submit', async () => {
+  vi.useFakeTimers()
+  const tour = { paused: false }
+  const { call } = setup('/practice/interviews/3', JOBS, [], tour)
+  document.body.innerHTML = '<textarea data-tour="interview-answer"></textarea><button data-tour="interview-submit">Submit answer</button>'
+  const submitted = vi.fn()
+  document.querySelector('button')!.addEventListener('click', submitted)
+  const answered = call('guide.answer', { text: 'I rebuilt the weekly sales report.' })
+  await vi.advanceTimersByTimeAsync(PRESS_SHOW_MS / 2)
+  tour.paused = true
+  await vi.advanceTimersByTimeAsync(PRESS_SHOW_MS)
+  expect(await answered).toEqual({ ok: false, error: PAUSED_ERROR, paused: true })
+  expect(submitted).not.toHaveBeenCalled()
+  expect(document.querySelector('textarea')!.value).toBe('')
 })
 
 it('types the answer into the interview answer box and submits it', async () => {

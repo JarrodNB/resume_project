@@ -2,7 +2,7 @@
 # one open DemoGuideConnection and signs a short join token that also asks LiveKit to dispatch the
 # guide agent. A new room needs enough of the guide allowance left, the all-demo daily budget not
 # spent and fewer than 5 earlier rooms on the account (Demo::GuideAllowance); a rejoin of the open
-# room does not. Only demo accounts may join.
+# room does not. Only demo accounts may join. A new room is also counted on the demo's visit record.
 # No LiveKit call happens here.
 module Demo
   class JoinGuideService < ApplicationService
@@ -37,6 +37,7 @@ module Demo
 
           id = SecureRandom.uuid
           connection = @user.demo_guide_connections.build(id: id, room_name: "demo-guide-#{id}-#{SecureRandom.urlsafe_base64(12)}")
+          VisitLog.guide_room_opened(user: @user)
         end
         # Every join signs a fresh token, so the wait for the agent's claim starts again (recovery).
         connection.update!(authorized_at: Time.current)

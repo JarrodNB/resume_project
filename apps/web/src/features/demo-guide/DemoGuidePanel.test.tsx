@@ -12,10 +12,16 @@ import { AuthContext, type AuthContextValue } from '@/features/auth/authContext'
 import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
 import { requestGuideAutoStart } from './guideAutoStart'
 import { UNSAVED_CHANGES_ERROR } from './guideTools'
-import { DEMO_GUIDE_AGENT_WAIT_MS } from './useDemoGuideRoom'
+import { DEMO_GUIDE_AGENT_WAIT_MS, DEMO_GUIDE_PAUSE_ENDED_MESSAGE } from './useDemoGuideRoom'
 import { useGuideWorkStatus } from './useGuideWork'
 
 vi.mock('@/features/ai-tasks/TaskNotifications', () => ({ TaskNotifications: () => null }))
+// jsdom can't make a trusted click, so a test click marked `visitorsOwn` stands in for one.
+vi.mock('./guideTakeOver', async (importOriginal) => {
+  const original = await importOriginal<typeof import('./guideTakeOver')>()
+  return { ...original, isTakeOverClick: (event: MouseEvent) =>
+    original.isTakeOverClick({ isTrusted: Reflect.get(event, 'visitorsOwn') === true, target: event.target }) }
+})
 
 type RpcHandler = (data: { requestId: string; callerIdentity: string; payload: string; responseTimeout: number }) => Promise<string>
 type TextHandler = (reader: AsyncIterable<string> & { info: { id: string; attributes?: Record<string, string> } }, participant: { identity: string }) => void
@@ -71,7 +77,7 @@ function endMock(log?: string[]) {
 
 function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | null = DEMO_EXPIRY, strict = false) {
   const router = createMemoryRouter([{ element: <AppLayout />, children: [
-    { path: '/', element: <p>Home page</p> },
+    { path: '/', element: <><p>Home page</p><button type="button">Open a job</button></> },
     { path: '/library', element: <p>Library page</p> },
     { path: '/jobs', element: <p>Jobs page</p> },
     { path: '/editing', element: <EditingPage /> },
@@ -455,3 +461,109 @@ it('sends no work updates before the guide has joined', async () => {
   expect(await screen.findByRole('button', { name: 'Finish the draft' })).toBeVisible()
   expect(room.performRpc).not.toHaveBeenCalled()
 })
+
+async function guideJoins(room: FakeRoom) {
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await screen.findByRole('button', { name: 'Pause' })
+}
+
+/** A click the browser would mark as the visitor's own (testing-library's clicks count as untrusted, like the guide's presses). */
+function visitorClick(target: Element) {
+  const event = new MouseEvent('click', { bubbles: true, cancelable: true })
+  Reflect.set(event, 'visitorsOwn', true)
+  act(() => { target.dispatchEvent(event) })
+}
+
+function rpcCalls(room: FakeRoom, method: string) {
+  return room.performRpc.mock.calls.map(([call]) => call as { method: string; payload: string })
+    .filter((call) => call.method === method).map((call) => JSON.parse(call.payload) as unknown)
+}
+
+it('pauses the tour and resumes it, telling the guide whether the visitor wandered off', async () => {
+  stubSoundAllowed(true)
+  const { room, router } = await startTour()
+  await guideJoins(room)
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(rpcCalls(room, 'guide.pause')).toEqual([{ reason: 'button' }])
+  expect(await screen.findByText("Paused. Explore on your own; press Resume when you're ready.")).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Guided tour' })).toHaveAttribute('data-activity', 'paused')
+  await act(() => router.navigate('/library'))
+  await userEvent.click(screen.getByRole('button', { name: 'Resume' }))
+  expect(rpcCalls(room, 'guide.resume')).toEqual([{ wandered: true }])
+  expect(await screen.findByRole('button', { name: 'Pause' })).toBeEnabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Resume' }))
+  expect(rpcCalls(room, 'guide.resume')).toEqual([{ wandered: true }, { wandered: false }])
+})
+
+it("pauses when the visitor clicks something on the app themselves, not for the guide's presses, the bar or empty space", async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  await userEvent.click(screen.getByRole('button', { name: 'Open a job' })) // untrusted, like the guide's own presses
+  visitorClick(screen.getByRole('button', { name: 'Mute' }))
+  visitorClick(screen.getByText('Home page')) // plain text: refocusing the window, or reading
+  expect(rpcCalls(room, 'guide.pause')).toEqual([])
+  visitorClick(screen.getByRole('button', { name: 'Open a job' }))
+  expect(rpcCalls(room, 'guide.pause')).toEqual([{ reason: 'took_over' }])
+  expect(await screen.findByRole('button', { name: 'Resume' })).toBeVisible()
+  visitorClick(screen.getByRole('button', { name: 'Open a job' })) // already paused
+  expect(rpcCalls(room, 'guide.pause')).toHaveLength(1)
+})
+
+it('ignores a take-over click while a Next press is waiting for the guide, which resumes the tour anyway', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  let answer: (text: string) => void = () => {}
+  room.performRpc.mockReturnValueOnce(new Promise<string>((resolve) => { answer = resolve }))
+  await userEvent.click(screen.getByRole('button', { name: 'Next' }))
+  visitorClick(screen.getByRole('button', { name: 'Open a job' }))
+  await act(async () => answer('{"ok":true}'))
+  expect(rpcCalls(room, 'guide.pause')).toEqual([])
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeEnabled()
+})
+
+it('turns Pause and Resume off while the connection is coming back', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  act(() => room.handlers.get('reconnecting')!())
+  expect(screen.getByRole('button', { name: 'Pause' })).toBeDisabled()
+  act(() => room.handlers.get('reconnected')!())
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  act(() => room.handlers.get('reconnecting')!())
+  expect(await screen.findByRole('button', { name: 'Resume' })).toBeDisabled()
+})
+
+it('stays unpaused when the guide refuses the pause', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  room.performRpc.mockResolvedValueOnce('{"ok":false,"error":"The tour is ending."}')
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  expect(await screen.findByRole('button', { name: 'Pause' })).toBeVisible()
+  expect(screen.queryByText(/Paused\./)).not.toBeInTheDocument()
+})
+
+it('resumes when Next is pressed while paused', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Next' }))
+  expect(await screen.findByRole('button', { name: 'Pause' })).toBeVisible()
+})
+
+it('says the tour ended after a long pause when the guide leaves while paused', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  await guideJoins(room)
+  await userEvent.click(screen.getByRole('button', { name: 'Pause' }))
+  await screen.findByRole('button', { name: 'Resume' })
+  room.remoteParticipants.delete(GUIDE.identity)
+  act(() => room.handlers.get('participantDisconnected')!(GUIDE))
+  expect(await screen.findByText(DEMO_GUIDE_PAUSE_ENDED_MESSAGE)).toBeVisible()
+})
+

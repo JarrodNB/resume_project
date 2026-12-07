@@ -2,6 +2,7 @@
 #   bin/rails "demo:create_invite[acme-2026,Resume sent to Acme]"
 #   bin/rails "demo:create_invite[acme-2026,Resume sent to Acme,3,2027-03-01]"  (daily cap, expiry date UTC)
 #   bin/rails demo:list_invites
+#   bin/rails "demo:list_visits[acme-2026-k7f3x2]"  (one line per demo the link started, newest 500 first)
 #   bin/rails "demo:deactivate_invite[acme-2026-k7f3x2]"
 # create_invite adds a random suffix to the slug (acme-2026 becomes e.g. acme-2026-k7f3x2), so a
 # code can't be guessed from the company name on a resume; it prints the final code and path.
@@ -38,6 +39,20 @@ namespace :demo do
       puts [ invite.code, status, invite.label, "visits=#{invite.visits_count}",
         "last_visit=#{invite.last_visited_at&.iso8601 || '-'}", "daily_limit=#{invite.daily_account_limit}",
         "expires=#{invite.expires_at&.iso8601 || '-'}" ].join("\t")
+    end
+  end
+
+  desc "List the demos a link started, newest first (up to 500): demo:list_visits[code]"
+  task :list_visits, [ :code ] => :environment do |_task, args|
+    invite = DemoInvite.find_by(code: args[:code].to_s.strip.downcase)
+    abort "No demo link with code #{args[:code].inspect}" unless invite
+    visits = invite.demo_visits.order(started_at: :desc).limit(500)
+    puts "No visits yet for #{invite.code}" if visits.none?
+    visits.each do |visit|
+      minutes = (visit.guide_seconds / 60.0).round(1)
+      puts [ visit.started_at.iso8601, "guide=#{visit.guide_started_at ? 'yes' : 'no'}", "rooms=#{visit.guide_rooms_count}",
+        "last_stop=#{visit.last_stop || '-'}", "furthest_stop=#{visit.furthest_stop || '-'}",
+        "end=#{visit.guide_end_reason || '-'}", "guide_minutes=#{minutes}" ].join("\t")
     end
   end
 

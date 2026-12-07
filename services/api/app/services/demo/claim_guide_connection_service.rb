@@ -7,7 +7,8 @@
 # The answer names the last applied heartbeat sequence, so a takeover agent continues after it.
 # A first claim once the guide allowance or the all-demo daily budget is spent (possible for a
 # rejoined room, which needs no allowance to rejoin) ends the room as `allowance` instead, and the
-# agent is told to leave before it says a word.
+# agent is told to leave before it says a word. A first claim also marks, on the demo's visit record,
+# when the visitor got the guide.
 module Demo
   class ClaimGuideConnectionService < ApplicationService
     def initialize(connection:, room_name:)
@@ -31,6 +32,7 @@ module Demo
           usage_gap: @connection.usage_gap || takeover,
           unreported_seconds: @connection.unreported_seconds + (takeover ? GuideAllowance.unreported_seconds(@connection, now) : 0))
         GuideBill.open(@connection)
+        VisitLog.guide_arrived(user: user, at: now) unless takeover
         success({ seconds_left: GuideAllowance.seconds_left(@connection), heartbeat_sequence: @connection.heartbeat_sequence })
       end
     end
@@ -40,6 +42,7 @@ module Demo
     # Nothing was claimed, so there is no bill to close.
     def refuse_spent(now)
       @connection.update!(status: "ended", ended_at: now, end_reason: "allowance")
+      VisitLog.guide_room_ended(connection: @connection)
       Interviews::LiveConnectionAccess.ended("The guide allowance is spent")
     end
   end

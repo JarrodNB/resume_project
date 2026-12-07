@@ -10,7 +10,10 @@
  * Next button) calls the guide's one RPC method, `guide.next`, which moves the tour to its next
  * stop; it is how a visitor without a microphone moves along. While connected it also sends the
  * guide `guide.work_update` when a page reports AI work changing (`guideWork.ts`); a failed send
- * is dropped and the tour goes on. `end()` closes
+ * is dropped and the tour goes on. `pause()` and `resume()` (the bar's Pause and Resume) call
+ * `guide.pause` and `guide.resume`; a click of the visitor's own on the app while the tour runs
+ * pauses it too, as a take-over (guideTakeOver.ts). The guide then stays quiet and leaves the screen
+ * alone until they resume, press Next, or the pause runs past its limit and the guide leaves. `end()` closes
  * the room and calls `endDemoGuide`. The tour also ends when the guide leaves the room, when no
  * guide joins within 45 seconds, or when the connection drops for good. Leaving the app
  * (unmounting) ends it too.
@@ -32,6 +35,7 @@ import { requestErrorMessage } from '@/graphql/requestErrorMessage'
 import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
 import { createGuideTools, GUIDE_RPC_METHODS } from './guideTools'
 import { browserCanPlaySound } from './guideAutoStart'
+import { GUIDE_PAUSE_METHOD, GUIDE_RESUME_METHOD, isTakeOverClick, type GuidePauseReason } from './guideTakeOver'
 import { GUIDE_WORK_UPDATE_METHOD, GuideWorkContext } from './guideWork'
 import { clearTourHighlight } from './tourHighlight'
 
@@ -59,6 +63,8 @@ interface DemoGuideState {
   ending: boolean
   /** A Next press is waiting for the guide's answer. */
   movingOn: boolean
+  /** The visitor paused the tour (Pause, or a click of their own on the app) to look around. */
+  paused: boolean
 }
 
 export interface DemoGuideRoom extends DemoGuideState {
@@ -66,6 +72,10 @@ export interface DemoGuideRoom extends DemoGuideState {
   end: () => Promise<void>
   /** Asks the guide to move on to the next stop. */
   next: () => Promise<void>
+  /** Pauses the tour so the visitor can look around; the guide stays quiet and leaves the screen alone. */
+  pause: (reason?: GuidePauseReason) => Promise<void>
+  /** Carries the tour on from where it paused. */
+  resume: () => Promise<void>
   /** Mutes or unmutes the microphone; unmuting also retries a microphone that was unavailable. */
   mute: (on: boolean) => Promise<void>
   enableAudio: () => Promise<void>
@@ -75,6 +85,9 @@ export const DEMO_GUIDE_LIMIT_MESSAGE = "The guided tour isn't available right n
 export const DEMO_GUIDE_ENDED_MESSAGE = 'The guided tour has ended.'
 export const DEMO_GUIDE_MOVED_MESSAGE = 'The tour moved to another tab.'
 export const DEMO_GUIDE_NO_AGENT_MESSAGE = "The guide couldn't start. Try again in a minute."
+export const DEMO_GUIDE_PAUSE_ENDED_MESSAGE = 'The guided tour ended after a long pause. You can start it again any time.'
+/** A click this soon after the click that turned the sound on is part of that same click. */
+const SOUND_CLICK_MS = 1000
 /** The RPC method the guide agent answers when the visitor presses Next. */
 export const GUIDE_NEXT_METHOD = 'guide.next'
 /** The RPC method that tells the guide the browser may play its voice now. */
@@ -84,11 +97,20 @@ const SOUND_ON_RETRY_MS = 1000
 /** How long to wait, after connecting, for the guide agent to join the room. */
 export const DEMO_GUIDE_AGENT_WAIT_MS = 45_000
 const JOIN_FAILED_MESSAGE = "The guided tour couldn't start. Try again in a moment."
-const IDLE: DemoGuideState = { status: 'idle', error: null, notice: null, guideJoined: false, guideLine: '', guideActivity: null, microphone: 'pending', audioBlocked: false, soundOff: false, ending: false, movingOn: false }
+const IDLE: DemoGuideState = { status: 'idle', error: null, notice: null, guideJoined: false, guideLine: '', guideActivity: null, microphone: 'pending', audioBlocked: false, soundOff: false, ending: false, movingOn: false, paused: false }
 
 function readActivity(participant: Participant): DemoGuideActivity {
   const state = participant.attributes?.['lk.agent.state']
   return state === 'speaking' || state === 'thinking' || state === 'listening' ? state : null
+}
+
+function guideIn(livekit: Room | null) {
+  return livekit ? [...livekit.remoteParticipants.values()].find((participant) => participant.isAgent) : undefined
+}
+
+/** Whether the guide accepted a pause or resume (it answers `{ ok }`). */
+function accepted(answer: string) {
+  try { return (JSON.parse(answer) as { ok?: unknown }).ok === true } catch { return false }
 }
 
 function joinRefusal(errorCode: string | null | undefined, errors: string[] | undefined) {
@@ -118,6 +140,13 @@ export function useDemoGuideRoom(): DemoGuideRoom {
   const agentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   /** Stops waiting for the visitor's first click (removes the page listeners). */
   const stopWaitingForSoundRef = useRef<(() => void) | null>(null)
+  /** Stops watching for the visitor taking over (removes the page listener). */
+  const stopWatchingTakeOverRef = useRef<(() => void) | null>(null)
+  /** Paused, kept in step with `paused` for listeners and the guide leaving; and the page it paused on. */
+  const pausedRef = useRef(false)
+  const pausedPathRef = useRef<string | null>(null)
+  /** A Next press is waiting for the guide; a take-over then would race it (Next resumes the tour). */
+  const movingOnRef = useRef(false)
   const pathRef = useRef(pathname)
   const navigateRef = useRef(navigate)
   const update = useCallback((change: Partial<DemoGuideState>) => setState((previous) => ({ ...previous, ...change })), [])
@@ -140,6 +169,9 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     agentTimerRef.current = null
     stopWaitingForSoundRef.current?.()
     stopWaitingForSoundRef.current = null
+    stopWatchingTakeOverRef.current?.()
+    stopWatchingTakeOverRef.current = null
+    pausedRef.current = false
     clearTourHighlight()
     if (livekit) void livekit.disconnect()
     return connectionId
@@ -167,6 +199,41 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     attemptRef.current += 1
     void closeRoom()
   }, [closeRoom])
+
+  const pause = useCallback(async (reason: GuidePauseReason = 'button') => {
+    const livekit = roomRef.current
+    const guide = guideIn(livekit)
+    if (!livekit || !guide || pausedRef.current) return
+    pausedRef.current = true
+    pausedPathRef.current = pathRef.current
+    clearTourHighlight()
+    update({ paused: true })
+    let ok = false
+    try {
+      ok = accepted(await livekit.localParticipant.performRpc({ destinationIdentity: guide.identity, method: GUIDE_PAUSE_METHOD, payload: JSON.stringify({ reason }) }))
+    } catch { /* Not paused: the bar shows Pause again. */ }
+    if (!ok && roomRef.current === livekit) {
+      pausedRef.current = false
+      update({ paused: false })
+    }
+  }, [update])
+
+  const resume = useCallback(async () => {
+    const livekit = roomRef.current
+    const guide = guideIn(livekit)
+    if (!livekit || !guide || !pausedRef.current) return
+    const wandered = pathRef.current !== pausedPathRef.current
+    pausedRef.current = false
+    update({ paused: false })
+    let ok = false
+    try {
+      ok = accepted(await livekit.localParticipant.performRpc({ destinationIdentity: guide.identity, method: GUIDE_RESUME_METHOD, payload: JSON.stringify({ wandered }) }))
+    } catch { /* Still paused: the visitor can press Resume again. */ }
+    if (!ok && roomRef.current === livekit) {
+      pausedRef.current = true
+      update({ paused: true })
+    }
+  }, [update])
 
   const start = useCallback(async () => {
     if (roomRef.current || connectionRef.current || joiningRef.current === attemptRef.current) return
@@ -208,7 +275,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     roomRef.current = livekit
     const current = () => roomRef.current === livekit
     const audio: HTMLMediaElement[] = []
-    const tools = createGuideTools({ client, currentPath: () => pathRef.current, navigate: (path) => navigateRef.current(path), workOnScreen: work.onScreen })
+    const tools = createGuideTools({ client, currentPath: () => pathRef.current, navigate: (path) => navigateRef.current(path), workOnScreen: work.onScreen, paused: () => pausedRef.current })
     for (const method of GUIDE_RPC_METHODS) {
       livekit.registerRpcMethod(method, async ({ callerIdentity, payload: body }: RpcInvocationData) => {
         if (!livekit.remoteParticipants.get(callerIdentity)?.isAgent) return JSON.stringify({ ok: false, error: 'Only the guide can use this.' })
@@ -257,8 +324,9 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     livekit.on(RoomEvent.ParticipantAttributesChanged, (_changed: Record<string, string>, participant: Participant) => {
       if (participant.isAgent && current()) update({ guideActivity: readActivity(participant) })
     })
+    const endedMessage = () => pausedRef.current ? DEMO_GUIDE_PAUSE_ENDED_MESSAGE : DEMO_GUIDE_ENDED_MESSAGE
     livekit.on(RoomEvent.ParticipantDisconnected, (participant: Participant) => {
-      if (participant.isAgent && current()) void finish(DEMO_GUIDE_ENDED_MESSAGE)
+      if (participant.isAgent && current()) void finish(endedMessage())
     })
     livekit.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
       if (track.kind !== Track.Kind.Audio) return
@@ -276,7 +344,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
         setState({ ...IDLE, notice: DEMO_GUIDE_MOVED_MESSAGE })
         return
       }
-      void finish(DEMO_GUIDE_ENDED_MESSAGE)
+      void finish(endedMessage())
     })
     try {
       update({ status: 'connecting' })
@@ -289,6 +357,16 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     }
     if (!current()) return
     update({ status: 'connected', audioBlocked: !livekit.canPlaybackAudio, soundOff: !soundOn })
+    let soundClickAt = -Infinity
+    // A click of the visitor's own on the app pauses the tour, so the guide never moves the screen
+    // out from under them. Not before the sound is on (the tour hasn't really started), nor the click
+    // that turned it on.
+    const takeOver = (event: MouseEvent) => {
+      if (!current() || !soundOn || pausedRef.current || movingOnRef.current || event.timeStamp - soundClickAt < SOUND_CLICK_MS) return
+      if (isTakeOverClick(event)) void pause('took_over')
+    }
+    window.addEventListener('click', takeOver, { capture: true })
+    stopWatchingTakeOverRef.current = () => window.removeEventListener('click', takeOver, { capture: true })
     if (!soundOn) {
       // The first click or key press anywhere lets the browser play sound; it must start the audio itself.
       const turnSoundOn = (event: Event) => {
@@ -298,6 +376,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
         stopWaitingForSoundRef.current = null
         if (!current()) return
         soundOn = true
+        soundClickAt = event.timeStamp
         livekit.startAudio().catch(() => { /* The Play audio button stays for another try. */ })
         update({ soundOff: false })
         void tellGuideSoundIsOn()
@@ -327,7 +406,7 @@ export function useDemoGuideRoom(): DemoGuideRoom {
       // Denied or missing: the visitor can still listen.
       if (current()) update({ microphone: 'unavailable' })
     }
-  }, [client, closeRoom, dropRoom, endGuide, finish, join, update, work])
+  }, [client, closeRoom, dropRoom, endGuide, finish, join, pause, update, work])
 
   const end = useCallback(async () => {
     const attempt = ++attemptRef.current
@@ -338,13 +417,20 @@ export function useDemoGuideRoom(): DemoGuideRoom {
 
   const next = useCallback(async () => {
     const livekit = roomRef.current
-    const guide = livekit ? [...livekit.remoteParticipants.values()].find((participant) => participant.isAgent) : undefined
+    const guide = guideIn(livekit)
     if (!livekit || !guide) return
+    movingOnRef.current = true
     update({ movingOn: true })
     try {
       // What the guide says next is the visitor's feedback, so its answer is not shown.
       await livekit.localParticipant.performRpc({ destinationIdentity: guide.identity, method: GUIDE_NEXT_METHOD, payload: '' })
+      // Next also resumes a paused tour, at the next stop.
+      if (roomRef.current === livekit) {
+        pausedRef.current = false
+        update({ paused: false })
+      }
     } catch { /* The visitor can press Next again. */ } finally {
+      movingOnRef.current = false
       if (roomRef.current === livekit) update({ movingOn: false })
     }
   }, [update])
@@ -369,5 +455,5 @@ export function useDemoGuideRoom(): DemoGuideRoom {
     } catch { /* The button stays so the visitor can try again. */ }
   }, [update])
 
-  return { ...state, start, end, next, mute, enableAudio }
+  return { ...state, start, end, next, pause, resume, mute, enableAudio }
 }

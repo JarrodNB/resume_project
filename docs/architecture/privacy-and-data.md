@@ -17,6 +17,7 @@ period here changes, change the code, this page and `legalDetails.ts` together.
 | Interview media tombstones (random storage keys only) | Until late-write reaping finishes | `Interviews::CleanupService` |
 | Never-verified accounts | 7 days | `Accounts::DeleteUnverifiedAccountsService`, hourly |
 | Demo accounts (made from a demo link, holding made-up sample data plus whatever the visitor adds) | 24 hours after creation (`users.demo_expires_at`) | `Demo::DeleteExpiredDemoAccountsService`, every 15 minutes, through the same `user.destroy!` as account deletion so AI spend totals are kept |
+| Demo visit records (`demo_visits`: when a demo link's demo started, whether the voice guide arrived, its room count, tour stops reached, end reason and counted seconds; no personal data) | Until the demo link is deleted | The database deletes them with their link; deleting the demo account only clears its `user_id`, so the record outlives the account. See [Demo guide](demo-guide.md#visits) |
 | Browser sessions | Authentication lasts one day; stale rows are pruned | See [Authentication](authentication.md#cleanup-and-operations) |
 | Per-task AI usage and cost records | With the account (they belong to its AI tasks) | Account deletion |
 | Daily AI spend totals of deleted accounts (date, whether it counted toward the trial budget, cost, request count and row timestamps; no user, task or content) | Kept, so the site-wide trial budget can't be reset by deleting an account. Spend reported after the account is gone (work still running at deletion) is not added | `AiUsage::RecordDeletedAccountSpendService`, run when the account is deleted |
@@ -47,6 +48,8 @@ What the destroy does:
   dismissals), resumes, chats, interview practice, embeddings, AI tasks
   and their usage records. Foreign keys without a cascade make a missed association fail
   loudly instead of leaving orphans.
+- A demo account's visit record (`demo_visits`) stays, with its `user_id` cleared by the
+  database; it holds no personal data.
 - Interview sessions run `Interviews::DetachMediaService` first, which turns their audio rows
   into `delete_pending` tombstones. `Interviews::CleanupJob` deletes the stored objects
   within minutes and retries storage failures.

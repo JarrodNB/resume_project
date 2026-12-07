@@ -191,4 +191,4 @@ async def finish_failed_start(rails, connection_id: str) -> None:
 
 
 # The reasons the guide finishes with (the `finish` body's `reason`).
-FINISH_REASONS = ("completed", "ended_by_visitor", "visitor_left", "time_limit", "allowance", "failed")
+FINISH_REASONS = ("completed", "ended_by_visitor", "visitor_left", "idle", "time_limit", "allowance", "failed")

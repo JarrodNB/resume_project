@@ -3,6 +3,7 @@
 # Index:
 #   - CODE_FORMAT: lowercase letters and digits in hyphen-separated words, e.g. `acme-2026`
 #   - demo_users: demo accounts this link created (the database nulls their link if it is deleted)
+#   - demo_visits: how each demo the link started went (outlives the demo accounts)
 #   - usable_at?: active and not past its expiry
 #   - code_with_random_suffix: a slug plus a random base36 suffix, so codes can't be guessed
 class DemoInvite < ApplicationRecord
@@ -11,6 +12,7 @@ class DemoInvite < ApplicationRecord
   SUFFIX_LENGTH = 6
 
   has_many :demo_users, class_name: "User", inverse_of: :demo_invite, dependent: nil
+  has_many :demo_visits, dependent: nil # the database deletes them with the link
 
   validates :code, presence: true, uniqueness: true, length: { maximum: CODE_MAX_LENGTH },
     format: { with: CODE_FORMAT, message: "must be lowercase letters, digits and single hyphens" }

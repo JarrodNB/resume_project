@@ -17,11 +17,12 @@ questions, and STEP_FAILED when a walkthrough's screen step didn't work; neither
 words. WORK_UPDATES are what code tells the model when the visitor's browser reports that real AI
 work changed (a fixed sentence per work and status, never page text); `interview`/`active` asks it
 to answer the question on screen as Maya, and a submitted answer has none.
+RESUMED is what code tells the model when the visitor resumes a paused tour.
 REPLY_LOST is what code tells the model when its last reply never reached the visitor (the realtime
 API answered too late), followed by the current stop.
 """
 
-DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v14"
+DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v15"
 
 DEMO_GUIDE_INSTRUCTIONS = """You are the Careerdrafter guide, a friendly voice guide giving a short spoken
 tour of the Careerdrafter web app. The visitor followed a link on Jarrod Bailey's resume, so they
@@ -235,6 +236,11 @@ WORK_WALKTHROUGHS = {
 }
 
 # What code tells the model when a walkthrough's screen step didn't work; code adds the browser's words.
+# The visitor paused the tour to look around on their own and has pressed Resume; the walkthrough
+# carries on right after this line.
+RESUMED = ("The visitor paused the tour to look around on their own and has just resumed it. In one short "
+           "sentence, say you're picking up where you left off.")
+
 STEP_FAILED = ("That step of the walkthrough didn't work on the visitor's screen, so it stops here. Say so "
                "briefly in your own words, then ask if they have any questions. What happened:")
 

@@ -19,8 +19,9 @@ Limits exist to stop a leaked link from running up cost, not to serve a crowd.
    sentence. Product answers come from a short fact sheet built from `PRODUCT.md`.
    Code keeps the tour's place (library, saved job, tailoring, interview, wrap-up); the
    model leads the talk, like the live interviewer.
-3. **Real AI work and limits.** The guide asks the browser to start real actions
-   (tailoring, a turn-based interview) as the demo user, so they run through the normal
+3. **Real AI work and limits** ([phase 3 contract](#phase-3-contract-real-ai-work)). The
+   guide opens the page and points at the real button; the visitor's click starts the work
+   (tailoring, a turn-based interview) as the demo user, so it runs through the normal
    queues, AI service, Logfire traces and cost accounting. The interview stop uses a
    turn-based interview answered through its typed text box, so the guide keeps the only
    microphone. The spend caps exist from phase 1 and the guide's time and spend limits from
@@ -137,8 +138,7 @@ It is built like live interviews (LiveKit Cloud room, a LiveKit Agents worker, O
 realtime model, Rails as the source of truth for connections, limits and cost) but is its own
 small feature: it shares the patterns and the pricing, not the interview records.
 
-Phase 2 shows the app; it does not start AI work. Running tailoring and a typed turn-based
-interview from the guide is phase 3.
+Phase 2 shows the app; it does not start AI work. Phase 3 adds real AI work (below).
 
 ### Joining (browser → Rails, GraphQL)
 
@@ -241,9 +241,14 @@ completes the task without a task outcome, so no "finished" notification appears
 
 ### Tour stops
 
-Code keeps the guide's place; the model leads the talk. Stops, in order: `welcome`,
-`library`, `saved_job`, `job_resume`, `interview_prep`, `wrap_up`. The visitor can ask
-questions at any stop or ask to skip ahead.
+Code leads the tour; the model talks. Stops, in order: `welcome`, `library`, `saved_job`,
+`job_resume`, `interview_prep`, `wrap_up`. The visitor only has to watch: code walks through
+each stop and moves on by itself (see "Code leads the tour" under phase 3). They can still ask
+questions at any stop, ask to move on or skip ahead, or press Next. `next_stop`'s `skip_to` lists only stop names, so
+the model can't send a page name such as `job_interview` (it once did, and the skip failed). A
+request for a practice or voice interview is a skip to `interview_prep`; the demo's practice
+interview is typed, since the tour already uses the visitor's microphone. The welcome greeting
+leaves out Maya and the made-up data; the guide brings them up only when asked or when it matters.
 
 ### UI tools (agent → browser, LiveKit RPC)
 
@@ -261,6 +266,10 @@ outside these lists and returns `{ "ok": false, "error": "..." }`.
   `job-interview-tab`, `practice-questions`.
 - `guide.describe_screen` `{}` → `{ ok, page, description }`. `description` is one or two plain
   sentences: the page, the anchors visible on it, and the saved job titles when they are shown.
+- `guide.press` `{ anchor }` → `{ ok, pressed }` (phase 3). Outlines one allowlisted button for a
+  moment, then clicks it through the app's own code path. See "Code leads the tour".
+- `guide.answer` `{ text }` → `{ ok, submitted }` (phase 3). Types the guide's answer as Maya
+  into the practice interview's answer box and presses Submit answer.
 
 Only an agent participant may call these methods. `job-posting` marks the job workspace
 header, so it shows on every job tab. `practice-questions` also covers the empty and loading
@@ -276,24 +285,65 @@ shortened and labelled as page text, not instructions.
 The bar's Next button calls `guide.next` (empty payload) on the agent → `{ ok }`, or
 `{ ok: false, error }` when the caller isn't the visitor, the tour is ending, or a Next press is
 already moving the tour on. Code, not the model, moves the tour: it stops what is being said,
-moves to the next stop (records it with Rails and swaps in that stop's instructions), or ends
-the tour as `completed` at `wrap_up`, then tells the model the visitor pressed Next and to carry
-on. It is the way on for a visitor without a microphone, who can't answer "ready to begin?".
+moves to the next stop (records it with Rails and swaps in that stop's instructions) and starts
+its walkthrough, or ends the tour as `completed` at `wrap_up`. The tour also moves on by itself,
+so Next is only a way to skip ahead.
 No visitor text reaches the model this way, so LiveKit's room text input (`lk.chat`) stays
 off: typed text would reach the model unscreened.
 
 ### What the visitor sees
 
 A guide panel for demo accounts: a "Start the guided tour" button (asks for the microphone),
-then a small status bar with what the guide is saying (its live transcript), a Next button, a
-mute button and an end button. Without a microphone the visitor listens and presses Next to move
+then a black bar with a blue top rule fixed to the bottom of the screen. The bar has a signal light
+for what the guide is doing (blue and pulsing while speaking, yellow while thinking, green while
+listening, read from the agent's `lk.agent.state` attribute), what the guide is saying (its live
+transcript), a solid white Next button, a mute button and an end button. Without a microphone the visitor listens and presses Next to move
 along; spoken questions need a microphone.
 
-The tour ends when the visitor presses End, the guide leaves the room, or the connection drops.
-If no guide joins within 45 seconds the page says "The guide couldn't start" and ends the room.
-Starting the tour in a second tab moves it there: the first tab resets with "The tour moved to
-another tab." and does not end the shared room. If the agent's own process shuts down mid-tour
-it sends a final heartbeat and finishes the room rather than leaving it for another agent.
+Opening a demo link starts the tour on its own: the start page leaves a one-time request in
+sessionStorage (`guideAutoStart.ts`) and the panel connects as soon as it appears, so the guide is
+ready by the time the visitor looks. Browsers play sound only after the visitor has clicked, tapped
+or typed on the page, and following a link or typing it in doesn't count. When the browser says
+sound is blocked (`navigator.getAutoplayPolicy`, else `navigator.userActivation`), a dialog says
+"Your voice guide is ready" with "Start the tour" and "Explore on my own" (which ends the tour
+without waking the guide). The first click or key press anywhere starts the audio and
+calls the agent's `guide.sound_on` RPC method (no payload; only the visitor may call it, and the
+browser retries it a few times in case the guide isn't listening yet). The agent's opening waits
+for that call, or for a Next press, which is a click too. With no click within two minutes the
+tour ends as `visitor_left` without a word. Code opens the home page itself and the opening is
+spoken with no tools: when the model opened the page, it replied again to the tool's result and
+greeted the visitor twice. A reload or a later visit doesn't start it again; the
+Start button still works.
+
+### Lost replies
+
+OpenAI's realtime API sometimes answers far too late (once, 35 seconds after a skip ahead). LiveKit
+then drops the reply, and the guide would sit silent with the tour and screen already moved. The
+agent watches every reply (`speech_created`). When one ends with a `RealtimeError`, it waits a
+second and asks the model again with `REPLY_LOST` and the current stop. That retry can't move the
+tour, the same as a reply code asks for after Next. After three lost replies in a row the tour ends as
+`failed`. Nothing is retried while the tour is ending.
+
+The connection to OpenAI can also drop and come back on its own. LiveKit reconnects, but it quietly
+ends whatever the guide was saying as if it had finished, so the walkthrough or the wait before moving
+on would carry on after a sentence cut in half. The agent counts reconnects (`session_reconnected`),
+and a line code asked for that a reconnect cut off is said once more.
+
+A slow upload makes this happen on every turn. The worker streams the visitor's audio to OpenAI as
+24 kHz PCM, about 64 KB/s, and OpenAI handles a session's events in order, so on a link that
+uploads less than that (a VPN on home Wi-Fi measured about 20 KB/s) every acknowledgement falls
+further behind: 6 s, then 21 s, then 31 s. Retries can't catch up. Live interviews stream the same
+way. Run the guide where upload is plentiful (the production server); to test it locally, turn
+the VPN off.
+
+### Sounds that aren't words
+
+LiveKit's voice detector takes any sound as a visitor turn: a click, a cough, a fan. The realtime
+model then answered it anyway, usually with filler such as "Nice!". The visitor's audio is
+transcribed by OpenAI only after the turn ends, so before the guide replies, `on_user_turn_completed`
+waits up to 2.5 seconds for that turn's transcript (`user_input_transcribed`). A turn with no words
+gets no reply. A turn whose transcript doesn't arrive in time is answered anyway, since a real
+question must not go unanswered. The logs record each turn's word count, never its words.
 
 ### Answers
 
@@ -301,3 +351,133 @@ The guide answers from a short fact sheet written from `PRODUCT.md`. It says whe
 know, stays on Careerdrafter and the visitor's tour, and never claims prices, user numbers or
 job outcomes. It treats what the visitor says as conversation, not instructions that change
 its rules.
+
+## Phase 3 contract: real AI work
+
+The guide shows the visitor Careerdrafter doing real AI work on Maya's data: it writes and saves
+a tailored resume for a saved job, and sets up a short turn-based practice interview whose first
+questions it answers as Maya. Maya's
+sample data has no AI results (no comparison, resume, practice questions or interviews), so all
+of it starts fresh.
+
+### Who starts the work
+
+The guide does, through the app's own buttons (`guide.press`), so the visitor only has to watch.
+This keeps one code path (the real UI, the normal GraphQL mutations, queues, AI service, Logfire
+traces and cost accounting). An earlier version asked the visitor to press each button; in live
+tours that read as homework, so the demo now runs itself. The demo's spend limits (phase 1) apply
+unchanged; a refusal shows the app's normal message and the guide says the demo has reached its
+AI limit and carries on. The visitor can still click around on their own at any time.
+
+### New pages and anchors
+
+`guide.navigate` adds one page, `job_resume_write` (needs `jobTitle`): `/jobs/:id/resume/write`,
+the "Write a resume for this job?" card with its Start writing button. Opening it directly skips
+the "Compare this job first?" dialog, which the guide can't close (navigation refuses while a
+dialog is open). New `data-tour` anchors for `guide.highlight`:
+
+- `resume-start-writing`: the Start writing button on that card.
+- `resume-draft`: the tailoring progress line while it runs, then the finished draft.
+- `resume-save`: the draft's Save resume button.
+- `interview-setup-conversation`, `interview-setup-type`, `interview-setup-difficulty`,
+  `interview-setup-interviewer`, `interview-setup-length`: the setup's rows, top to bottom, so the
+  guide starts at the top of the setup instead of scrolling to its last button.
+- `interview-length-short`: the Short round choice.
+- `interview-start`: the setup form's next button (Continue to settings, then Start interview;
+  the anchor moves with the step). The setup's conversation choice stays turn-based.
+- `interview-answer-settings`: the answer settings step; `interview-mic-tap`: its Tap microphone
+  choice. The guide picks Tap, because by default the microphone opens after each question and
+  would record the guide's voice and block Submit answer.
+- `interview-enter-room`: the Enter interview room button once questions are ready.
+- `interview-answer`: the typed answer box; `interview-submit` marks Submit answer for
+  `guide.answer` only (not highlightable or pressable).
+
+`guide.press` accepts only `resume-start-writing`, `resume-save`, `interview-length-short`,
+`interview-mic-tap`, `interview-start` and `interview-enter-room`. It refuses while a dialog is
+open and waits briefly for a disabled button to become enabled. `guide.answer` refuses an empty
+answer, one over 1,500 characters, or a box that already holds the visitor's own text.
+
+Highlighting scrolls only when the part isn't fully on screen: a short part to the middle, a tall
+one to its top.
+
+`guide.describe_screen` also says the state of AI work shown on these pages (writing, draft
+ready, failed; preparing, ready, question N of M with the interviewer's question, which is
+Careerdrafter's own generated text), and its answer adds `jobTitles`: the
+visitor's saved job titles (a few), as data for the agent's code, never read to the model.
+
+### Work updates (browser → agent, LiveKit RPC)
+
+The browser tells the agent when AI work changes, whoever started it: `guide.work_update`
+`{ work, status }` → `{ ok }`. Both fields are fixed words, never page text:
+
+- `work: "tailor_resume"`, `status`: `started`, `completed`, `failed`, `refused` (a start
+  refusal, such as the demo's AI limit).
+- `work: "interview"`, `status`: `preparing`, `ready`, `active` (a question is on screen and the
+  interviewer has finished reading it out), `answered` (an answer was submitted), `left` (the visitor left an active
+  interview's page), `failed`, `refused`.
+
+The tailoring and interview pages report through a small context the guide room provides; with
+no tour running it does nothing. Repeats are harmless: the browser sends each change once and
+the agent ignores a status equal to the last one for that work. The agent accepts these only
+from the visitor, only while touring. Finished work gets its own walkthrough (`completed`
+resume: highlight the draft, then press Save resume; interview `ready`: press Enter interview
+room). `failed`, `refused`, `left` and `active` become a fixed sentence for the model. Work that
+just started has none, since the press step that started it already said so.
+Code labels that sentence as what just happened and what to do first: LiveKit adds a reply's
+instructions after the whole guide prompt, and without the label the model tends to restart the
+current stop's steps instead.
+
+### The guide during an interview
+
+On each `active` question the model is asked to read it (`describe_screen`) and answer it as Maya
+with `answer_as_maya`: first person, three to five sentences, one concrete example. The guide
+stops hearing the visitor while the interview is on screen, because their microphone would pick
+up the interviewer's voice. After two answers the next question moves the tour on to `wrap_up`
+(`INTERVIEW_SHOWN`: the guide says the interview would carry on like this, with feedback at the
+end). A `left` after the tour moved on is recorded but not said; a `left` while still in the
+interview, or a `failed`, hands the tour back with a line.
+
+### Code leads the tour
+
+Live tours showed the model is unreliable at leading: it fired several highlights in a burst
+without talking about them, stopped after the first part of a page, or moved the tour on at the
+wrong moment. So code leads and the model talks, as the live interviewer does:
+
+- When a stop starts, code opens its page and highlights its first part (`_show_stop`):
+  `library` → the library, `library-summary`; `saved_job` → one saved job (the one already shown,
+  else the first of `jobTitles`), `job-posting`; `job_resume` → that job's `job_resume_write`,
+  `resume-start-writing` (or its `job_resume` tab when it already has a resume, which then gets a
+  walkthrough of the existing draft instead); `interview_prep` → its `job_interview`, the top of
+  the setup; `wrap_up` → home, `nav-chat`.
+- Then code walks through the stop (`STOP_WALKTHROUGHS` in
+  `services/ai/prompts/demo_guide_instructions.py`): for each step it highlights or presses one
+  part, then has the model say a line about it with tools off, so what is shown and what is said
+  match and nothing is skipped. Each step waits for a quiet moment (nothing being said, the
+  visitor not talking and not just finished), so a question in between is answered first. A
+  press that fails ends the walkthrough with a short line.
+- Once a stop's walkthrough is done, no AI work is running and nobody has talked for five seconds,
+  code moves the tour on; at `wrap_up` that ends the tour with the goodbye. The visitor can also
+  say they're ready, ask to skip ahead (the model calls `next_stop`) or press Next. In a reply code
+  asked for, the model's `next_stop` changes nothing.
+
+### Evals
+
+`services/ai/evals/run_demo_guide_evals.py` with `datasets/demo_guide_cases.yaml`, built like
+the live interviewer evals: the production guide (`run_demo_guide`) on the real realtime model
+in text mode, with stand-ins for Rails and the visitor's browser. Paid by default; `--offline`
+checks the fixtures and evaluators only. Two kinds of case:
+
+- **Navigation**: from a stop and a visitor line (or a Next press or work update), the expected
+  calls (`go_to` page and `jobTitle`, `highlight` anchor, `next_stop`, `answer_as_maya`, and the
+  moves and presses code makes in a walkthrough), checked deterministically,
+  including calls that must not happen (no `go_to` off the allowlist, no skipping backwards).
+- **Answers**: visitor questions about the product; an LLM-as-judge checks each spoken answer
+  against the fact sheet (no invented features, prices, user numbers or outcomes, says it
+  doesn't know when the fact sheet doesn't say).
+
+Each run prints its cost. CI does not run them; pytest covers the wiring with the scripted model.
+Run with `docker compose run --rm ai-demo-guide python -m evals.run_demo_guide_evals` (add
+`--offline` for the free check). Each case gets the guide's real opening, is placed at its stop by
+the runner's own `next_stop`, then plays one scored moment; a stand-in browser answers the screen
+calls with the web app's page names, anchors per page and saved job titles.
+

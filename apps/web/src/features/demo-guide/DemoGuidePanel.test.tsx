@@ -1,4 +1,6 @@
-/** Checks the demo voice guide's panel and room wiring in the app shell against a stand-in for the LiveKit SDK (no network). */
+/** Checks the demo voice guide's panel and room wiring in the app shell against a stand-in for the LiveKit SDK (no network),
+ * including the AI work updates pages send the guide. */
+import { StrictMode, useState } from 'react'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MockedProvider } from '@apollo/client/testing/react'
@@ -8,8 +10,10 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AppLayout } from '@/components/AppLayout'
 import { AuthContext, type AuthContextValue } from '@/features/auth/authContext'
 import { END_DEMO_GUIDE, JOIN_DEMO_GUIDE } from './demoGuideOperations'
+import { requestGuideAutoStart } from './guideAutoStart'
 import { UNSAVED_CHANGES_ERROR } from './guideTools'
 import { DEMO_GUIDE_AGENT_WAIT_MS } from './useDemoGuideRoom'
+import { useGuideWorkStatus } from './useGuideWork'
 
 vi.mock('@/features/ai-tasks/TaskNotifications', () => ({ TaskNotifications: () => null }))
 
@@ -39,7 +43,7 @@ vi.mock('livekit-client', () => {
     registerTextStreamHandler(topic: string, handler: TextHandler) { this.textHandlers.set(topic, handler) }
     registerRpcMethod(method: string, handler: RpcHandler) { this.rpc.set(method, handler) }
   }
-  return { Room, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', TrackSubscribed: 'trackSubscribed',
+  return { Room, RoomEvent: { ParticipantConnected: 'participantConnected', ParticipantDisconnected: 'participantDisconnected', ParticipantAttributesChanged: 'participantAttributesChanged', TrackSubscribed: 'trackSubscribed',
     AudioPlaybackStatusChanged: 'audioPlaybackChanged', Disconnected: 'disconnected', Reconnecting: 'reconnecting', Reconnected: 'reconnected' }, Track: { Kind: { Audio: 'audio' } },
     DisconnectReason: { UNKNOWN_REASON: 0, CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2, SERVER_SHUTDOWN: 3 } }
 })
@@ -65,14 +69,16 @@ function endMock(log?: string[]) {
   return { mock: { request: { query: END_DEMO_GUIDE, variables: { connectionId: '42' } }, result, maxUsageCount: 5 } as MockLink.MockedResponse, result }
 }
 
-function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | null = DEMO_EXPIRY) {
+function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | null = DEMO_EXPIRY, strict = false) {
   const router = createMemoryRouter([{ element: <AppLayout />, children: [
     { path: '/', element: <p>Home page</p> },
     { path: '/library', element: <p>Library page</p> },
     { path: '/jobs', element: <p>Jobs page</p> },
     { path: '/editing', element: <EditingPage /> },
+    { path: '/writing', element: <WritingPage /> },
   ] }], { initialEntries: ['/'] })
-  const view = render(<AuthContext value={session(demoExpiresAt)}><MockedProvider mocks={mocks}><RouterProvider router={router} /></MockedProvider></AuthContext>)
+  const app = <AuthContext value={session(demoExpiresAt)}><MockedProvider mocks={mocks}><RouterProvider router={router} /></MockedProvider></AuthContext>
+  const view = render(strict ? <StrictMode>{app}</StrictMode> : app)
   return { router, ...view }
 }
 
@@ -80,6 +86,13 @@ function renderShell(mocks: MockLink.MockedResponse[], demoExpiresAt: string | n
 function EditingPage() {
   useBlocker(true)
   return <p>Editing page</p>
+}
+
+/** A page writing a resume draft, which it reports like the real resume page. */
+function WritingPage() {
+  const [done, setDone] = useState(false)
+  useGuideWorkStatus('tailor_resume', done ? 'completed' : 'started')
+  return <button type="button" onClick={() => setDone(true)}>Finish the draft</button>
 }
 
 async function startTour(...more: MockLink.MockedResponse[]) {
@@ -95,8 +108,94 @@ function callRpc(room: FakeRoom, method: string, payload: unknown, callerIdentit
   return room.rpc.get(method)!({ requestId: 'r1', callerIdentity, payload: JSON.stringify(payload), responseTimeout: 10_000 }).then((text) => JSON.parse(text))
 }
 
-beforeEach(() => { rooms.length = 0; prepareRoom.next = null })
-afterEach(() => { vi.useRealTimers() })
+beforeEach(() => { rooms.length = 0; prepareRoom.next = null; sessionStorage.clear() })
+afterEach(() => { vi.useRealTimers(); Reflect.deleteProperty(navigator, 'getAutoplayPolicy') })
+
+function stubSoundAllowed(allowed: boolean) {
+  Object.defineProperty(navigator, 'getAutoplayPolicy', { configurable: true, value: () => (allowed ? 'allowed' : 'allowed-muted') })
+}
+
+it('starts the tour on its own right after a demo link opens and tells the guide sound is on', async () => {
+  stubSoundAllowed(true)
+  requestGuideAutoStart()
+  renderShell([JOINED, endMock().mock])
+  await waitFor(() => expect(rooms).toHaveLength(1))
+  const room = rooms[0]
+  expect(await screen.findByText('Waiting for your guide…')).toBeVisible()
+  expect(sessionStorage.length).toBe(0)
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await waitFor(() => expect(room.performRpc).toHaveBeenCalledWith({ destinationIdentity: GUIDE.identity, method: 'guide.sound_on', payload: '' }))
+})
+
+it('starts under React StrictMode, whose double mount must not cancel the start', async () => {
+  stubSoundAllowed(true)
+  requestGuideAutoStart()
+  renderShell([JOINED, endMock().mock], DEMO_EXPIRY, true)
+  expect(await screen.findByText('Waiting for your guide…')).toBeVisible()
+  expect(rooms).toHaveLength(1)
+})
+
+it('connects at once and asks for a click in a dialog before the guide speaks when the browser blocks sound', async () => {
+  stubSoundAllowed(false)
+  requestGuideAutoStart()
+  renderShell([JOINED, endMock().mock])
+  await waitFor(() => expect(rooms).toHaveLength(1))
+  const room = rooms[0]
+  const dialog = await screen.findByRole('dialog', { name: 'Your voice guide is ready' })
+  expect(dialog).toBeVisible()
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  expect(room.performRpc).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: 'Start the tour' }))
+  expect(room.startAudio).toHaveBeenCalled()
+  await waitFor(() => expect(room.performRpc).toHaveBeenCalledWith({ destinationIdentity: GUIDE.identity, method: 'guide.sound_on', payload: '' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+  expect(await screen.findByText('Your guide is here.')).toBeVisible()
+})
+
+it('ends the tour without waking the guide when the visitor would rather explore alone', async () => {
+  stubSoundAllowed(false)
+  requestGuideAutoStart()
+  const end = endMock()
+  renderShell([JOINED, end.mock])
+  await waitFor(() => expect(rooms).toHaveLength(1))
+  const room = rooms[0]
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await userEvent.click(await screen.findByRole('button', { name: 'Explore on my own' }))
+  await waitFor(() => expect(end.result).toHaveBeenCalledTimes(1))
+  expect(room.performRpc).not.toHaveBeenCalled()
+  expect(await screen.findByRole('button', { name: 'Start the guided tour' })).toBeVisible()
+})
+
+it("shows whether the guide is speaking, thinking or listening", async () => {
+  const { room } = await startTour()
+  const guide = { ...GUIDE, attributes: { 'lk.agent.state': 'listening' } }
+  room.remoteParticipants.set(guide.identity, guide)
+  act(() => room.handlers.get('participantConnected')!(guide))
+  expect(await screen.findByText(/Listening/)).toBeVisible()
+  guide.attributes = { 'lk.agent.state': 'speaking' }
+  act(() => room.handlers.get('participantAttributesChanged')!({ 'lk.agent.state': 'speaking' }, guide))
+  expect(await screen.findByText(/Speaking/)).toBeVisible()
+  expect(screen.getByRole('region', { name: 'Guided tour' })).toHaveAttribute('data-activity', 'speaking')
+})
+
+it('tries guide.sound_on again when the guide is not listening yet', async () => {
+  stubSoundAllowed(true)
+  const { room } = await startTour()
+  room.performRpc.mockRejectedValueOnce(new Error('unsupported method'))
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await waitFor(() => expect(room.performRpc).toHaveBeenCalledTimes(2), { timeout: 3000 })
+})
+
+it('does not start on its own without a fresh demo link', async () => {
+  stubSoundAllowed(true)
+  renderShell([])
+  expect(await screen.findByRole('button', { name: 'Start the guided tour' })).toBeVisible()
+  expect(rooms).toHaveLength(0)
+})
 
 it('shows the guide panel only to demo accounts', async () => {
   const real = renderShell([], null)
@@ -111,7 +210,7 @@ it('joins through Rails, connects, turns on the microphone and shows what the gu
   const { room } = await startTour()
   expect(room.connect).toHaveBeenCalledWith('wss://guide.test', 'guide-token')
   expect(room.setMicrophoneEnabled).toHaveBeenCalledWith(true)
-  expect([...room.rpc.keys()]).toEqual(['guide.navigate', 'guide.highlight', 'guide.describe_screen'])
+  expect([...room.rpc.keys()]).toEqual(['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer'])
   room.remoteParticipants.set(GUIDE.identity, GUIDE)
   act(() => room.handlers.get('participantConnected')!(GUIDE))
   expect(await screen.findByText('Your guide is here.')).toBeVisible()
@@ -153,12 +252,12 @@ it('tells Rails the tour ended when LiveKit refuses the connection', async () =>
 it('keeps the tour going without a microphone and points to Next', async () => {
   prepareRoom.next = (room) => room.setMicrophoneEnabled.mockRejectedValueOnce(Object.assign(new Error('Permission denied'), { name: 'NotAllowedError' }))
   const { room } = await startTour()
-  expect(await screen.findByText(/Press Next to move the tour along\./)).toBeVisible()
+  expect(await screen.findByText(/The tour carries on by itself; press Next to skip ahead\./)).toBeVisible()
   expect(room.disconnect).not.toHaveBeenCalled()
   await userEvent.click(screen.getByRole('button', { name: 'Try microphone' }))
   expect(room.setMicrophoneEnabled).toHaveBeenLastCalledWith(true)
   expect(await screen.findByRole('button', { name: 'Mute' })).toBeEnabled()
-  expect(screen.queryByText(/Press Next to move the tour along/)).not.toBeInTheDocument()
+  expect(screen.queryByText(/The tour carries on by itself/)).not.toBeInTheDocument()
 })
 
 it('asks the guide to move on when Next is pressed, once the guide has joined', async () => {
@@ -246,7 +345,7 @@ it('lets the guide navigate and highlight, and refuses callers that are not the 
   expect(await act(() => callRpc(room, 'guide.highlight', { anchor: 'nav-jobs' }))).toEqual({ ok: true, visible: true })
   const jobsLink = screen.getByRole('link', { name: 'Jobs' })
   expect(jobsLink).toHaveClass('tour-highlight')
-  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toEqual({ ok: true, page: 'library',
+  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toMatchObject({ ok: true, page: 'library',
     description: 'The visitor is on the career library. Highlightable parts on screen: nav-library, nav-jobs, nav-practice, nav-chat.' })
   // The visitor moving to another page removes the outline.
   await userEvent.click(jobsLink)
@@ -326,4 +425,33 @@ it('tells the guide when an unsaved changes warning stopped its move', async () 
   expect(await screen.findByText('Editing page')).toBeVisible()
   expect(await act(() => callRpc(room, 'guide.navigate', { page: 'library' }))).toEqual({ ok: false, error: UNSAVED_CHANGES_ERROR })
   expect(router.state.location.pathname).toBe('/editing')
+})
+
+it('tells the guide about AI work a page shows, once per change, and stops when the tour ends', async () => {
+  const { room, router } = await startTour()
+  room.remoteParticipants.set(GUIDE.identity, GUIDE)
+  act(() => room.handlers.get('participantConnected')!(GUIDE))
+  await act(() => router.navigate('/writing'))
+  const workUpdates = () => room.performRpc.mock.calls.map(([call]) => call).filter((call) => call.method === 'guide.work_update')
+  await waitFor(() => expect(workUpdates()).toEqual([
+    { destinationIdentity: GUIDE.identity, method: 'guide.work_update', payload: '{"work":"tailor_resume","status":"started"}' },
+  ]))
+  room.performRpc.mockRejectedValueOnce(new Error('Response timeout'))
+  await userEvent.click(screen.getByRole('button', { name: 'Finish the draft' }))
+  expect(workUpdates().map((call) => JSON.parse(call.payload))).toEqual([{ work: 'tailor_resume', status: 'started' }, { work: 'tailor_resume', status: 'completed' }])
+  expect(await act(() => callRpc(room, 'guide.describe_screen', {}))).toMatchObject({ ok: true,
+    description: expect.stringMatching(/The resume draft is ready to review\.$/) })
+  // A failed send changes nothing for the visitor.
+  expect(screen.getByRole('button', { name: 'End tour' })).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'End tour' }))
+  await act(() => router.navigate('/'))
+  await act(() => router.navigate('/writing'))
+  expect(workUpdates()).toHaveLength(2)
+})
+
+it('sends no work updates before the guide has joined', async () => {
+  const { room, router } = await startTour()
+  await act(() => router.navigate('/writing'))
+  expect(await screen.findByRole('button', { name: 'Finish the draft' })).toBeVisible()
+  expect(room.performRpc).not.toHaveBeenCalled()
 })

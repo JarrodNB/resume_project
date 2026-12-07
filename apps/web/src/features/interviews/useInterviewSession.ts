@@ -1,4 +1,5 @@
 /** Own the interview session's GraphQL state and explicit writes. Reconnect snapshots restore durable work.
+ * A start that fails or is refused (such as a demo's AI limit) also tells a running guided tour.
  * Rejected submissions release their identity and keep the recording. Ambiguous submissions keep
  * their exact input; a fresh owned read always precedes a manual resend.
  */
@@ -8,6 +9,7 @@ import SparkMD5 from 'spark-md5'
 import { PLAN_ENDED_ERROR_CODE, PlanEndedError } from '@/lib/planEnded'
 import type { ConversationModeEnum, InterviewSetupInput, InterviewSnapshotFragment } from '@/graphql/generated/graphql'
 import { requestErrorMessage } from '@/graphql/requestErrorMessage'
+import { useGuideWorkReport } from '@/features/demo-guide/useGuideWork'
 import { ABANDON_INTERVIEW, AUTHORIZE_RECORDING, BEGIN_INTERVIEW, INTERVIEW_QUERY, INTERVIEW_UPDATED, REGISTER_RECORDING, RETRY_OPERATION, START_INTERVIEW, START_INTERVIEW_FROM, SUBMIT_TURN, START_RECORDED_TRANSCRIPTION, CANCEL_RECORDED_TRANSCRIPTION, SKIP_QUESTION } from './interviewOperations'
 import type { TranscriptionMode } from './transcriptionCapture'
 import { clearPendingSubmission, loadPendingSubmission, savePendingSubmission, type PendingSubmission } from './pendingSubmission'
@@ -26,6 +28,7 @@ export function useStartInterview() {
   const [mutateFrom, { loading: loadingFrom }] = useMutation(START_INTERVIEW_FROM)
   const [error, setError] = useState<string | null>(null)
   const [errorCode, setErrorCode] = useState<string | null>(null)
+  const reportGuideWork = useGuideWorkReport()
   /** Starts preparation; `conversationMode` is `TURN_BASED` (default) or `LIVE`. */
   async function start(careerFocus = "", setup: InterviewSetupInput = { questionCount: 8, questionFormat: 'mixed' }, jobId?: string, conversationMode: ConversationModeEnum = 'TURN_BASED') {
     setError(null)
@@ -35,7 +38,7 @@ export function useStartInterview() {
       if (payload?.errors.length) setErrorCode(payload.errorCode ?? null)
       return requirePayload(payload).interview?.id ?? null
     }
-    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); return null }
+    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); reportGuideWork('interview', 'refused'); return null }
   }
   /** Starts a turn-based interview with the same setup, saved job and career focus as the owned
    * interview `fromInterviewId`; Rails copies them (and ends that interview's live room if it was
@@ -48,7 +51,7 @@ export function useStartInterview() {
       if (payload?.errors.length) setErrorCode(payload.errorCode ?? null)
       return requirePayload(payload).interview?.id ?? null
     }
-    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); return null }
+    catch (cause) { setError(requestErrorMessage(cause, cause instanceof Error ? cause.message : 'Could not start the interview.')); reportGuideWork('interview', 'refused'); return null }
   }
   return { start, startFrom, loading: loading || loadingFrom, error, errorCode }
 }

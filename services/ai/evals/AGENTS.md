@@ -229,6 +229,18 @@ payloads may omit `certifications`. Tailored resumes use a separate Certificatio
   and, where a case says, `answered` on the move-on or end call. Paid by default, about
   US$0.01 a run (it prints the cost); it measures tool choice only, not speech or coaching quality. `--offline` checks
   the fixtures only. `docker compose run --rm ai-worker python -m evals.run_live_interviewer_evals`.
+- `run_demo_guide_evals.py` / `demo_guide_evaluators.py` / `datasets/demo_guide_cases.yaml` — eighteen synthetic
+  voice demo guide moments run through the production guide (`run_demo_guide`, its runner, tools, RPC handlers, prompts,
+  `gpt-realtime-2.1-mini`) in text mode, with a Rails stand-in and a stand-in browser that keeps a current page and
+  answers the screen calls like the web app. Each case gets the real opening, is placed at a tour stop, then plays one
+  scored moment (a visitor line, Next, or a work update). Deterministic `GuideToolChoice` scores expected and forbidden
+  calls (page, job title, anchor, skip) and three rules every case keeps (allowlisted pages that open, highlights only
+  of parts on the current page, no refused stop move). Cases with a `judge` note (product questions, an off-topic line,
+  a prompt injection, "yes, write it") also get `GuideAnswerJudge`, an LLM-as-judge against the fact sheet
+  (`prompts/demo_guide_judge_instructions.py`). Paid by default; prints the realtime and judge cost. `--offline` checks
+  fixtures and evaluators (judge on a canned model) with no key; `tests/test_demo_guide_evaluators.py` also drives
+  the case runner with the scripted model. Measures text tool choice and grounding, not speech or turn-taking.
+  `docker compose run --rm ai-demo-guide python -m evals.run_demo_guide_evals`.
 - `run_interview_preparation_evals.py` / `datasets/interview_preparation_cases.yaml` — four synthetic candidates run through the
   production spoken-interview preparation agent, each with questions practised in earlier interviews (mostly for other jobs).
   An independent judge scores `recent_theme_avoided` (no recent theme asked again in other words) and `role_fit`.

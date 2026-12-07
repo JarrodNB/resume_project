@@ -1,7 +1,8 @@
 /** Shows saved preparation progress and the selected job or fictional role before entry.
  * While questions are prepared, a waiting line shows the work is moving; its captions
  * describe the steps but do not track them. Private career sources and executor history
- * stay on the server.
+ * stay on the server. The Enter interview room button carries the voice guide's
+ * `interview-enter-room` anchor.
  */
 import { PlanEndedErrorLink, PlanEndedFailureLink } from '@/features/billing/PlanBillingLink'
 import { ErrorAlert } from '@/components/ErrorAlert'
@@ -65,7 +66,7 @@ export function InterviewPreparation({ interview, busy, error, errorCode, discon
       <p className="text-sm text-muted-foreground">Focus areas: {interview.setup.focusAreas.length ? interview.setup.focusAreas.map((area) => focusOptions[area] ?? area).join(', ') : 'Balanced round'}</p>
       <p role="status" className="text-sm">Your interview is ready.</p>
       <p className="text-sm text-muted-foreground">Enter the room to hear your first question. Each core question may be followed by up to {followUpLimit} related {followUpLimit === 1 ? 'question' : 'questions'}; the interviewer may move on sooner.</p>
-      <Button className="min-h-11 justify-self-start" disabled={busy} onClick={() => void begin()}>{busy ? 'Entering…' : 'Enter interview room'}</Button>
+      <Button className="min-h-11 justify-self-start" data-tour="interview-enter-room" disabled={busy} onClick={() => void begin()}>{busy ? 'Entering…' : 'Enter interview room'}</Button>
     </> : <>
       <h2 className="text-xl font-medium">Getting your interview ready</h2>
       <p className="max-w-prose text-sm">{job ? `We are setting up your interview for ${job.title} using your saved career details.` : `We are setting up a fictional role for your interview from your saved career details.`} Progress is saved; you can reload safely.</p>

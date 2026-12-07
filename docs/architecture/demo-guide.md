@@ -19,14 +19,16 @@ Limits exist to stop a leaked link from running up cost, not to serve a crowd.
    sentence. Product answers come from a short fact sheet built from `PRODUCT.md`.
    Code keeps the tour's place (library, saved job, tailoring, interview, wrap-up); the
    model leads the talk, like the live interviewer.
-3. **Real AI work and limits** ([phase 3 contract](#phase-3-contract-real-ai-work)). The
-   guide opens the page and points at the real button; the visitor's click starts the work
-   (tailoring, a turn-based interview) as the demo user, so it runs through the normal
-   queues, AI service, Logfire traces and cost accounting. The interview stop uses a
-   turn-based interview answered through its typed text box, so the guide keeps the only
-   microphone. The spend caps exist from phase 1 and the guide's time and spend limits from
-   phase 2. Evals check navigation and that answers match the fact sheet.
-4. **Polish.** Captions, pause and take-over, and a visit list per link.
+3. **Real AI work and limits** ([phase 3 contract](#phase-3-contract-real-ai-work)). Code
+   leads each stop and presses the app's own buttons, so the work (tailoring and saving a
+   resume, a turn-based practice interview) runs as the demo user through the normal queues,
+   AI service, Logfire traces and cost accounting while the visitor only watches. The guide
+   answers the interview's first questions as Maya through its typed text box, so it keeps the
+   only microphone. The spend caps exist from phase 1 and the guide's time and spend limits
+   from phase 2. Evals check navigation and that answers match the fact sheet.
+4. **Polish** ([phase 4 contract](#phase-4-contract-polish)). Captions that keep the guide's
+   newest words in view, pause and take-over (the visitor clicks around on their own and the
+   guide waits), and a visit list per link.
 
 ## Phase 1 contract
 
@@ -44,10 +46,12 @@ links off with rake tasks; there is no admin UI. Links are data, not environment
 bin/rails "demo:create_invite[acme-2026,Resume sent to Acme]"         # adds a 6-character base36 suffix; prints the code and path
                                                                       # optional 3rd/4th args: daily cap, expiry date (UTC)
 bin/rails demo:list_invites                                           # code, status, label, visits, last visit
+bin/rails "demo:list_visits[acme-2026-k7f3x2]"                        # one line per demo the link started (phase 4, "Visits")
 bin/rails "demo:deactivate_invite[acme-2026-k7f3x2]"
 ```
 
-`visits_count` and `last_visited_at` count demo accounts the link started.
+`visits_count` and `last_visited_at` count demo accounts the link started. Each of those demos also gets a
+visit record of how it went (see [Visits](#visits)).
 
 ### Starting a demo
 
@@ -287,7 +291,7 @@ The bar's Next button calls `guide.next` (empty payload) on the agent → `{ ok 
 already moving the tour on. Code, not the model, moves the tour: it stops what is being said,
 moves to the next stop (records it with Rails and swaps in that stop's instructions) and starts
 its walkthrough, or ends the tour as `completed` at `wrap_up`. The tour also moves on by itself,
-so Next is only a way to skip ahead.
+so Next is only a way to skip ahead. Next while paused also resumes the tour (phase 4).
 No visitor text reaches the model this way, so LiveKit's room text input (`lk.chat`) stays
 off: typed text would reach the model unscreened.
 
@@ -297,8 +301,9 @@ A guide panel for demo accounts: a "Start the guided tour" button (asks for the 
 then a black bar with a blue top rule fixed to the bottom of the screen. The bar has a signal light
 for what the guide is doing (blue and pulsing while speaking, yellow while thinking, green while
 listening, read from the agent's `lk.agent.state` attribute), what the guide is saying (its live
-transcript), a solid white Next button, a mute button and an end button. Without a microphone the visitor listens and presses Next to move
-along; spoken questions need a microphone.
+transcript, two lines that keep the newest words in view), a Pause/Resume button (phase 4), a solid
+white Next button, a mute button and an end button. Without a microphone the visitor listens and
+presses Next to move along; spoken questions need a microphone.
 
 Opening a demo link starts the tour on its own: the start page leaves a one-time request in
 sessionStorage (`guideAutoStart.ts`) and the panel connects as soon as it appears, so the guide is
@@ -480,4 +485,88 @@ Run with `docker compose run --rm ai-demo-guide python -m evals.run_demo_guide_e
 `--offline` for the free check). Each case gets the guide's real opening, is placed at its stop by
 the runner's own `next_stop`, then plays one scored moment; a stand-in browser answers the screen
 calls with the web app's page names, anchors per page and saved job titles.
+
+## Phase 4 contract: polish
+
+### Captions
+
+The bar shows what the guide is saying as it says it (`lk.transcription`). The caption is two
+lines tall; a longer line scrolls up as it grows so the newest words stay in view, with the older
+ones fading out at the top. While the tour is paused the bar shows the paused status instead.
+
+### Pause and take-over (browser → agent, LiveKit RPC)
+
+The visitor can stop the guide and look around on their own, then hand the tour back.
+
+| Method | Payload | Sent when |
+| --- | --- | --- |
+| `guide.pause` | `{ reason: "button" \| "took_over" }` (empty means `button`) | The bar's Pause button, or a click of the visitor's own on the app while the tour runs (take-over) |
+| `guide.resume` | `{ wandered: boolean }` (empty means `false`) | The bar's Resume button; `wandered` is whether the visitor left the page the tour paused on |
+
+Both answer `{ ok }`, or `{ ok: false, error }` when the caller isn't the visitor, the tour is
+ending or the payload isn't one of these (demo_guide/visitor_controls.py). A repeat is accepted and
+changes nothing. When the guide refuses or doesn't answer, the bar goes back to how it was. Pause
+and Resume are off while the connection is coming back.
+
+A take-over is a click the browser marks as trusted (`event.isTrusted`) on something the visitor
+can use (a link, button, form field, label, tab, menu item, option or editable text), outside the
+guide's bar (`data-demo-guide-controls`) and outside dialogs (`guideTakeOver.ts`). The guide's own
+presses are programmatic, so they never count; neither does a click on empty space or plain text,
+the end of a drag that selected text, scrolling, moving focus with the keyboard, the click that
+turned the sound on, any click before the sound is on, or a click while a Next press is waiting
+for the guide (Next resumes the tour anyway).
+
+`guide.press` and `guide.answer` check the browser's own paused state before acting, again after
+each wait and right before the click; a paused tour gets `{ ok: false, error, paused: true }`
+(and an answer already typed is taken back out), and the agent does that step again once the
+visitor resumes instead of counting it as failed.
+
+While paused, the agent:
+
+- interrupts what is being said, stops hearing the visitor and doesn't move the tour on by itself;
+- leaves the screen alone: `guide.navigate`, `guide.highlight`, `guide.press` and `guide.answer`
+  are not sent, and a model tool asking for one is told the visitor paused the tour. A page or
+  highlight code owed in that time (a pause during a move to the next stop) is shown on resume;
+- holds the stop's walkthrough. Once resumed, the step the pause cut off is done again (its
+  highlight and its line), but a press that went through is never pressed twice;
+- records work updates as usual but holds their reply, and holds the line code would say after
+  moving the tour on. Once resumed, the latest held reply is said after the resume line (moving
+  on after the guide's interview answers wins over a reply);
+- still counts the time toward the 15-minute cap. A pause longer than 5 minutes
+  (`PAUSE_LIMIT_SECONDS`) ends the tour as `idle`, with no goodbye over the visitor's exploring;
+  the bar then says the tour ended after a long pause.
+
+On `guide.resume` the agent hears the visitor again and has the model say one short line
+(`RESUMED`, tools off) about picking up where it left off. When the visitor wandered off (or a
+screen move is owed), and it isn't a practice interview:
+
+- if this stop's walkthrough hasn't pressed anything yet, code reopens the stop's page and walks
+  it again from its first step (a walkthrough that had already finished isn't walked again);
+- once it has pressed a button (Start writing, the interview setup's buttons), the screen has moved
+  on from the stop's first page to somewhere only that press reaches, such as the interview room,
+  so code doesn't go back: it carries on where it was, and a step that no longer fits ends the
+  walkthrough with a short line like any failed step.
+
+Without wandering, the held walkthrough carries on, redoing the step the pause cut off. A pause
+that lands again while the page is being put back keeps the held reply for the next resume. Next
+while paused resumes and moves on to the next stop, with no resume line. A pause before or during
+the opening holds it, and it is said (again) once the visitor resumes. A visitor turn the guide was
+still checking for words when the pause came gets no reply.
+
+### Visits
+
+Each demo a link starts gets a `DemoVisit` row (`Demo::VisitLog`), so an operator can see how each
+visit went, not just how many there were. It holds the link, the demo account (cleared when cleanup
+deletes the account, so the visit outlives it), `started_at`, `guide_started_at` (when the guide
+agent first claimed a room, so a room the guide never joined doesn't count as the visitor getting
+the guide), `guide_rooms_count` (rooms the visitor opened; a rejoin of the open room isn't one), `last_stop` and
+`furthest_stop` (by tour order), `guide_end_reason` (the latest room's) and `guide_seconds` (each
+room's counted plus unreported seconds, added once when the room ends, whoever ends it; a claim
+refused because the allowance is spent ends the room with nothing to add). No IP
+address, browser or other personal data. Deleting a link deletes its visits. Demo accounts made
+before visits were recorded have none, and nothing is recorded for them.
+
+```bash
+bin/rails "demo:list_visits[acme-2026-k7f3x2]"   # newest 500 first: started, guide yes/no, rooms, last and furthest stop, end reason, guide minutes
+```
 

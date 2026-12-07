@@ -170,3 +170,4 @@ def describe_result(answer: dict | None) -> str:
 NO_ANSWER = "The screen did not answer clearly. Carry on by voice."
 NO_SCREEN = "The visitor's screen is not connected right now. Carry on by voice."
 TIMED_OUT = "The screen did not answer in time. Carry on by voice."
+PAUSED = "The visitor paused the tour to look around, so their screen stays as it is."

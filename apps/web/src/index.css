@@ -361,6 +361,10 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 /* Next is the bar's main control: solid white, so it reads as the way on. */
 .demo-guide-actions [data-guide-next] { background: var(--band-foreground); border-color: var(--band-foreground); color: var(--band); font-weight: 700; }
 .demo-guide-actions [data-guide-next]:hover { background: var(--band-muted); border-color: var(--band-muted); color: var(--band); }
+/* While paused, Resume is the way on, so it takes the solid style and Next steps back. */
+.demo-guide-bar[data-activity=paused] .demo-guide-actions [data-guide-resume] { background: var(--signal-ai); border-color: var(--signal-ai); color: var(--band-foreground); font-weight: 700; }
+.demo-guide-bar[data-activity=paused] .demo-guide-actions [data-guide-next] { background: transparent; color: var(--band-foreground); }
+.demo-guide-bar[data-activity=paused] .demo-guide-signal { border-style: dashed; }
 .demo-guide-actions [data-slot=button]:focus-visible { outline: 2px solid var(--band-foreground); outline-offset: 2px; box-shadow: none; }
 .demo-guide-note { max-width: 1344px; margin: 6px auto 0; padding-left: 36px; color: var(--band-muted); font-size: 13px; }
 /* The sound prompt: the first click browsers need before the guide can be heard. */
@@ -393,7 +397,9 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .demo-guide-start, .demo-guide-bar { padding-inline: 16px; }
   .demo-guide-bar-inner { flex-wrap: wrap; gap: 8px 10px; }
   .demo-guide-line { flex-basis: calc(100% - 36px); font-size: 16px; }
-  .demo-guide-actions { width: 100%; justify-content: flex-end; }
+  .demo-guide-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+  .demo-guide-action-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .demo-guide-actions-rule { display: none; }
   .demo-guide-note { padding-left: 0; }
   .workspace:has(.demo-guide-bar) { padding-bottom: 168px; }
 }

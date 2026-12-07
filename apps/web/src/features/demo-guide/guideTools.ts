@@ -19,7 +19,9 @@
  * setup's next button, Enter interview room) and clicks it a moment later, through the app's own
  * button and code path. `guide.answer` types the guide's answer as Maya into the interview answer
  * box and presses Submit answer. Both refuse rather than act over the visitor: while a dialog is
- * open, or when the answer box already holds text. See docs/architecture/demo-guide.md.
+ * open, when the answer box already holds text, or once the visitor has paused the tour (checked
+ * again after every wait and right before the click; that refusal carries `paused: true`, so the
+ * guide does the step again when they resume). See docs/architecture/demo-guide.md.
  */
 import type { ApolloClient } from '@apollo/client'
 import { JOB_QUERY, JOBS_QUERY } from '@/features/jobs/jobsOperations'
@@ -38,6 +40,8 @@ export interface GuideToolContext {
   currentPath: () => string
   /** The AI work the current page shows (see `guideWork.ts`). */
   workOnScreen?: () => readonly GuideWorkScreen[]
+  /** Whether the visitor has paused the tour (see `guideTakeOver.ts`); a paused tour gets no presses or answers. */
+  paused?: () => boolean
 }
 
 /** At most this many saved job titles are read back, to keep the guide's answer short. */
@@ -59,11 +63,17 @@ const MAX_QUESTION_READ = 600
 export const UNSAVED_CHANGES_ERROR = 'The visitor has unsaved changes on this page.'
 export const DIALOG_OPEN_ERROR = 'The visitor has a dialog open. Wait until they close it.'
 export const TYPING_ERROR = 'The visitor is typing in a text field. Wait until they finish.'
+export const PAUSED_ERROR = 'The visitor paused the tour, so nothing was pressed.'
 
 class ToolRefusal extends Error {}
+/** The visitor paused the tour; answered with `paused: true` so the guide redoes the step on resume. */
+class PausedRefusal extends ToolRefusal {
+  constructor() { super(PAUSED_ERROR) }
+}
 
 /** Builds the five handlers. Each takes the raw RPC payload and resolves to the JSON answer. */
 export function createGuideTools(context: GuideToolContext): Record<GuideRpcMethod, (payload: string) => Promise<string>> {
+  const stopIfPaused = () => { if (context.paused?.()) throw new PausedRefusal() }
   return {
     'guide.navigate': (payload) => answer(() => navigateTo(context, readPayload(payload, ['page', 'jobTitle']))),
     'guide.highlight': (payload) => answer(async () => {
@@ -83,11 +93,14 @@ export function createGuideTools(context: GuideToolContext): Record<GuideRpcMeth
     'guide.press': (payload) => answer(async () => {
       const { anchor } = readPayload(payload, ['anchor'])
       if (!isTourPressAnchor(anchor)) throw new ToolRefusal(`The guide can't press ${describeValue(anchor)}.`)
+      stopIfPaused()
       if (dialogOpen()) throw new ToolRefusal(DIALOG_OPEN_ERROR)
       const button = await enabledControl(() => findTourAnchor(anchor))
+      stopIfPaused()
       if (!button) throw new ToolRefusal(`The ${anchor} button isn't on screen or can't be pressed right now.`)
       highlightTourAnchor(anchor)
       await new Promise((resolve) => setTimeout(resolve, PRESS_SHOW_MS))
+      stopIfPaused()
       if (!button.isConnected) throw new ToolRefusal(`The ${anchor} button went away before it was pressed.`)
       button.click()
       return { pressed: true }
@@ -96,15 +109,23 @@ export function createGuideTools(context: GuideToolContext): Record<GuideRpcMeth
       const { text } = readPayload(payload, ['text'])
       if (typeof text !== 'string' || !text.trim()) throw new ToolRefusal('The answer needs some text.')
       if (text.length > MAX_GUIDE_ANSWER_LENGTH) throw new ToolRefusal(`Keep the answer under ${MAX_GUIDE_ANSWER_LENGTH} characters.`)
+      stopIfPaused()
       if (dialogOpen()) throw new ToolRefusal(DIALOG_OPEN_ERROR)
       const box = findTourAnchor('interview-answer')
       if (!(box instanceof HTMLTextAreaElement) || box.disabled) throw new ToolRefusal("There's no interview answer box to type in right now.")
       if (box.value.trim()) throw new ToolRefusal(TYPING_ERROR)
       typeInto(box, text.trim())
       highlightTourAnchor('interview-answer')
+      // Paused after typing: take the guide's text back out, so the box is empty when it tries again.
+      const stopIfPausedAfterTyping = () => {
+        if (context.paused?.()) typeInto(box, '')
+        stopIfPaused()
+      }
       const submit = await enabledControl(() => document.querySelector<HTMLElement>('[data-tour="interview-submit"]'))
+      stopIfPausedAfterTyping()
       if (!submit) throw new ToolRefusal("The answer was typed, but Submit answer can't be pressed right now.")
       await new Promise((resolve) => setTimeout(resolve, PRESS_SHOW_MS))
+      stopIfPausedAfterTyping()
       submit.click()
       return { submitted: true }
     }),
@@ -138,7 +159,7 @@ async function answer(run: () => Promise<Record<string, unknown>>) {
     return JSON.stringify({ ok: true, ...await run() })
   } catch (cause) {
     const error = cause instanceof ToolRefusal ? cause.message : 'The browser could not do that.'
-    return JSON.stringify({ ok: false, error })
+    return JSON.stringify(cause instanceof PausedRefusal ? { ok: false, error, paused: true } : { ok: false, error })
   }
 }
 

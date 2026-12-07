@@ -65,4 +65,27 @@ RSpec.describe "demo rake tasks" do
     run("demo:deactivate_invite", "acme-2026")
     expect(invite.reload.active).to be(false)
   end
+  it "lists a link's visits newest first, and says when there are none" do
+    invite = create(:demo_invite, code: "acme-2026-k7f3x2")
+    expect { Rake::Task["demo:list_visits"].tap(&:reenable).invoke("acme-2026-k7f3x2") }
+      .to output("No visits yet for acme-2026-k7f3x2\n").to_stdout
+    create(:demo_visit, demo_invite: invite, started_at: Time.utc(2026, 12, 1, 9))
+    create(:demo_visit, demo_invite: invite, started_at: Time.utc(2026, 12, 2, 9), guide_started_at: Time.utc(2026, 12, 2, 9, 1),
+      guide_rooms_count: 2, last_stop: "library", furthest_stop: "job_resume", guide_end_reason: "completed", guide_seconds: 330)
+    create(:demo_visit, started_at: Time.utc(2026, 12, 3, 9)) # another link's
+
+    task = Rake::Task["demo:list_visits"]
+    task.reenable
+    lines = capture_stdout { task.invoke("ACME-2026-K7F3X2") }.lines(chomp: true)
+    expect(lines).to eq([
+      "2026-12-02T09:00:00Z\tguide=yes\trooms=2\tlast_stop=library\tfurthest_stop=job_resume\tend=completed\tguide_minutes=5.5",
+      "2026-12-01T09:00:00Z\tguide=no\trooms=0\tlast_stop=-\tfurthest_stop=-\tend=-\tguide_minutes=0.0"
+    ])
+  end
+
+  it "refuses to list visits for an unknown link" do
+    task = Rake::Task["demo:list_visits"]
+    task.reenable
+    expect { task.invoke("nope") }.to raise_error(SystemExit).and output(/No demo link/).to_stderr
+  end
 end

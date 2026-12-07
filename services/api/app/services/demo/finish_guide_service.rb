@@ -3,6 +3,7 @@
 # the visitor's End button calls it through `for_visitor` (`ended_by_visitor`), and
 # Demo::RecoverGuideConnectionsService when the agent's heartbeat stopped (`disconnected`) or a
 # joined room was never claimed (`failed`). Safe to repeat: an ended connection stays as it ended.
+# The demo's visit record gets the end reason and the room's seconds once.
 #
 # The bill is known only when the agent itself finishes and names its final heartbeat
 # (`final_sequence`) as the last one applied. Otherwise the agent's usage since its last applied
@@ -41,6 +42,7 @@ module Demo
         unreported = reported ? 0 : GuideAllowance.unreported_seconds(@connection, now)
         @connection.update!(status: "ended", ended_at: now, end_reason: @reason, unreported_seconds: @connection.unreported_seconds + unreported)
         GuideBill.close(@connection, known: reported)
+        VisitLog.guide_room_ended(connection: @connection)
         success({})
       end
     end

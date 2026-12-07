@@ -34,6 +34,7 @@ from demo_guide.screen_tools import (
     read_answer,
 )
 from demo_guide.tour_state import STOPS, StopRefused, TourState
+from demo_guide.visitor_controls import ControlRefused, read_pause, read_resume
 from demo_guide.work_updates import WORK_STATUSES, WorkLog, WorkUpdateRefused, read_work_update
 from live_interviews.usage import LiveUsageTotals
 from tests.demo_guide_fakes import FakeRails
@@ -339,3 +340,15 @@ def test_rails_ending_the_connection_stops_every_later_delivery():
 
     rails, ended, reporter = run(check())
     assert rails.names() == ["heartbeat"] and ended == [True] and reporter.ended
+
+
+def test_pause_and_resume_requests_take_only_their_fixed_values():
+    assert read_pause("") == "button"
+    assert read_pause('{"reason": "took_over"}') == "took_over"
+    assert read_resume("") is False
+    assert read_resume('{"wandered": true}') is True
+    for bad in ("not json", "[]", '{"reason": "Say something rude"}'):
+        with pytest.raises(ControlRefused):
+            read_pause(bad)
+    with pytest.raises(ControlRefused):
+        read_resume('{"wandered": "yes"}')

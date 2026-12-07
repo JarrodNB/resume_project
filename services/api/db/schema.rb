@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2026_12_05_100000) do
+ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
   # These are extensions that must be enabled in order to support this database
   enable_extension "pg_catalog.plpgsql"
   enable_extension "vector"
@@ -388,6 +388,26 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_100000) do
     t.index ["code"], name: "index_demo_invites_on_code", unique: true
     t.check_constraint "code::text = lower(code::text)", name: "demo_invites_code_lowercase"
     t.check_constraint "daily_account_limit >= 0", name: "demo_invites_daily_account_limit_not_negative"
+  end
+
+  create_table "demo_visits", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
+    t.uuid "demo_invite_id", null: false
+    t.uuid "user_id"
+    t.datetime "started_at", null: false
+    t.datetime "guide_started_at"
+    t.integer "guide_rooms_count", default: 0, null: false
+    t.string "last_stop"
+    t.string "furthest_stop"
+    t.string "guide_end_reason"
+    t.integer "guide_seconds", default: 0, null: false
+    t.datetime "created_at", null: false
+    t.datetime "updated_at", null: false
+    t.index ["demo_invite_id", "started_at"], name: "index_demo_visits_on_demo_invite_id_and_started_at"
+    t.index ["user_id"], name: "index_demo_visits_on_user_id", unique: true
+    t.check_constraint "furthest_stop IS NULL OR (furthest_stop::text = ANY (ARRAY['welcome'::character varying, 'library'::character varying, 'saved_job'::character varying, 'job_resume'::character varying, 'interview_prep'::character varying, 'wrap_up'::character varying]::text[]))", name: "demo_visit_furthest_stop"
+    t.check_constraint "guide_rooms_count >= 0", name: "demo_visit_guide_rooms_count"
+    t.check_constraint "guide_seconds >= 0", name: "demo_visit_guide_seconds"
+    t.check_constraint "last_stop IS NULL OR (last_stop::text = ANY (ARRAY['welcome'::character varying, 'library'::character varying, 'saved_job'::character varying, 'job_resume'::character varying, 'interview_prep'::character varying, 'wrap_up'::character varying]::text[]))", name: "demo_visit_last_stop"
   end
 
   create_table "educations", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -1139,6 +1159,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_05_100000) do
   add_foreign_key "chat_provider_attempts", "chat_execution_attempts"
   add_foreign_key "demo_guide_connections", "ai_tasks", on_delete: :nullify
   add_foreign_key "demo_guide_connections", "users", on_delete: :cascade
+  add_foreign_key "demo_visits", "demo_invites", on_delete: :cascade
+  add_foreign_key "demo_visits", "users", on_delete: :nullify
   add_foreign_key "educations", "users"
   add_foreign_key "experience_highlights", "experiences", on_delete: :cascade
   add_foreign_key "experiences", "users"

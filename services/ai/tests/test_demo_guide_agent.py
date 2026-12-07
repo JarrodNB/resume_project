@@ -26,12 +26,13 @@ from demo_guide.agent import (
     run_demo_guide,
 )
 from demo_guide.client import GuideHeartbeatReply
-from demo_guide.screen_tools import NO_ANSWER, NO_SCREEN, TIMED_OUT
+from demo_guide.screen_tools import NO_ANSWER, NO_SCREEN, PAUSED, TIMED_OUT
 from prompts.demo_guide_instructions import (
     GOODBYES,
     INTERVIEW_SHOWN,
     OPENING,
     REPLY_LOST,
+    RESUMED,
     STEP_FAILED,
     STOP_SECTIONS,
     STOP_WALKTHROUGHS,
@@ -136,6 +137,24 @@ class Tour:
         answer = json.loads(await handler(SimpleNamespace(caller_identity=caller, payload=payload)))
         await self.idle()
         return answer
+
+    async def pause(self, payload="", *, caller=VISITOR, wait=0.3):
+        """The visitor presses Pause, or clicks the app themselves: the browser calls `guide.pause`."""
+        handler = self.ctx.room.local_participant.rpc_methods["guide.pause"]
+        answer = json.loads(await handler(SimpleNamespace(caller_identity=caller, payload=payload)))
+        await self.idle(wait)  # held walkthroughs keep running tasks, so the wait is short
+        return answer
+
+    async def resume(self, payload="", *, caller=VISITOR):
+        """The visitor presses Resume: the browser calls `guide.resume`."""
+        handler = self.ctx.room.local_participant.rpc_methods["guide.resume"]
+        answer = json.loads(await handler(SimpleNamespace(caller_identity=caller, payload=payload)))
+        await self.idle()
+        return answer
+
+    def screen_moves(self):
+        return [(method, payload) for _, method, payload in self.rpc_calls
+                if method in ("guide.navigate", "guide.highlight", "guide.press", "guide.answer")]
 
     def told(self, sentence):
         """The model requests whose conversation holds `sentence` as code's instruction: as it is (a goodbye)
@@ -1057,3 +1076,279 @@ async def test_the_last_stop_ends_the_tour_when_the_visitor_stays_quiet():
         assert tour.told(GOODBYES["completed"])
     finally:
         await tour.close()
+
+
+# ----- Pause and take-over -----
+
+@with_tour
+async def test_a_pause_silences_the_guide_and_holds_its_walkthrough_until_resume(tour):
+    await tour.start()
+    assert await tour.pause() == {"ok": True}
+    assert tour.runner.paused and not tour.runner._hearing
+    before = len(tour.llm.requests)
+    await tour.work_update("tailor_resume", "completed")  # its walkthrough waits for the visitor
+    await tour.idle(0.3)
+    assert tour.screen_moves() == [] and len(tour.llm.requests) == before
+    assert await tour.resume() == {"ok": True}
+    assert not tour.runner.paused and tour.runner._hearing
+    [resumed] = tour.told(RESUMED)
+    assert resumed["tool_choice"] == "none"
+    assert tour.screen_moves() == [("guide.highlight", {"anchor": "resume-draft"}), ("guide.press", {"anchor": "resume-save"})]
+    for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
+        assert len(tour.told(line)) == 1
+
+
+@with_tour
+async def test_a_step_a_pause_cut_off_is_done_again_but_a_press_never_twice(tour):
+    await tour.start()
+    original, steps = tour.runner._screen_step, []
+
+    async def pause_during_each_first_try(action, anchor):
+        answer = await original(action, anchor)
+        steps.append(anchor)
+        if steps.count(anchor) == 1:
+            await tour.runner.visitor_paused(VISITOR, "")  # the visitor clicks while this step runs
+            asyncio.get_running_loop().call_later(0.1, lambda: asyncio.ensure_future(tour.runner.visitor_resumed(VISITOR, "")))
+        return answer
+
+    tour.runner._screen_step = pause_during_each_first_try
+    await tour.work_update("tailor_resume", "completed")
+    await asyncio.sleep(0.6)
+    await tour.idle()
+    assert steps == ["resume-draft", "resume-draft", "resume-save"]  # the highlight again, the press once
+    assert [method for method, _ in tour.screen_moves()] == ["guide.highlight", "guide.highlight", "guide.press"]
+    for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
+        assert tour.told(line)
+
+
+@with_tour
+async def test_the_guide_leaves_the_screen_alone_while_paused(tour):
+    await tour.start()
+    await tour.pause()
+    assert await tour.runner.highlight("library-summary") == PAUSED
+    assert await tour.runner.navigate("library", None) == PAUSED
+    assert tour.screen_moves() == []
+    assert tour.runner._auto_advance_seconds and tour.runner._advance_timer is None
+    tour.runner.on_agent_state_changed(agent_state("listening"))
+    assert tour.runner._advance_timer is None  # no moving on by itself while paused
+
+
+@with_tour
+async def test_a_work_update_while_paused_is_said_after_resume(tour):
+    await tour.start()
+    await tour.pause('{"reason": "took_over"}')
+    await tour.work_update("tailor_resume", "failed")
+    assert not tour.told(WORK_UPDATES["tailor_resume", "failed"])
+    await tour.resume()
+    [said] = [request for request in tour.llm.requests
+              if any(text and RESUMED in text and WORK_UPDATES["tailor_resume", "failed"] in text for text in request["texts"])]
+    assert said["tool_choice"] == "auto"
+
+
+@with_tour
+async def test_resume_reopens_the_stops_page_when_the_visitor_wandered_off(tour):
+    await tour.start()
+    await tour.press_next()  # the library
+    await tour.pause()
+    tour.rpc_calls.clear()
+    await tour.resume('{"wandered": true}')
+    assert tour.screen_moves()[:2] == [("guide.navigate", {"page": "library"}),
+                                       ("guide.highlight", {"anchor": "library-summary"})]
+    await tour.pause()
+    tour.rpc_calls.clear()
+    await tour.resume('{"wandered": false}')
+    assert ("guide.navigate", {"page": "library"}) not in tour.screen_moves()
+
+
+@with_tour
+async def test_next_while_paused_resumes_at_the_next_stop(tour):
+    await tour.start()
+    await tour.pause()
+    assert await tour.press_next() == {"ok": True}
+    assert not tour.runner.paused and tour.runner._hearing
+    assert tour.runner.tour.stop == "library"
+    assert tour.told(STOP_WALKTHROUGHS["library"][0][2])
+    assert not tour.told(RESUMED)
+
+
+@with_tour
+async def test_a_long_pause_ends_the_tour_as_idle_and_its_time_counts(tour):
+    await tour.start()
+    tour.runner.tick()
+    await tour.pause()
+    tour.clock.now = guide_agent.PAUSE_LIMIT_SECONDS - 1
+    tour.runner.tick()
+    assert tour.runner.phase == "touring" and tour.runner._counted == guide_agent.PAUSE_LIMIT_SECONDS - 1
+    tour.clock.now = guide_agent.PAUSE_LIMIT_SECONDS
+    tour.runner.tick()
+    await tour.idle()
+    assert tour.rails.bodies("finish")[-1]["reason"] == "idle"
+    assert not any(tour.told(goodbye) for goodbye in GOODBYES.values())  # no goodbye over their exploring
+
+
+@with_tour
+async def test_pause_and_resume_refuse_other_callers_bad_requests_and_an_ending_tour(tour):
+    await tour.start()
+    assert (await tour.pause(caller="someone-else"))["ok"] is False
+    for raw in ("not json", "[]", '{"reason": "bored"}'):
+        assert (await tour.pause(raw))["ok"] is False
+    assert not tour.runner.paused
+    assert (await tour.resume('{"wandered": "yes"}'))["ok"] is False
+    assert await tour.resume() == {"ok": True}  # not paused: nothing to do
+    assert not tour.told(RESUMED)
+    await tour.say("Bye.", Call("end_tour"))
+    assert (await tour.pause())["ok"] is False
+
+
+
+def said_lines(tour, line):
+    return len(tour.told(line))
+
+
+@with_tour
+async def test_a_pause_mid_line_interrupts_it_and_the_line_is_said_again_on_resume(tour):
+    await tour.start()
+    interrupts, generate_reply, first = [], tour.session.generate_reply, WORK_WALKTHROUGHS["tailor_resume", "completed"][0][2]
+    tour.runner._interrupt = lambda: interrupts.append(True)
+
+    def pause_during_the_first_line(**options):
+        handle = generate_reply(**options)
+        if options["instructions"] == moment_instructions(first) and not interrupts:
+            asyncio.ensure_future(tour.runner.visitor_paused(VISITOR, ""))  # the visitor clicks while it plays
+        return handle
+
+    tour.session.generate_reply = pause_during_the_first_line
+    await tour.work_update("tailor_resume", "completed")
+    await tour.idle(0.3)
+    assert interrupts and tour.runner.paused
+    assert said_lines(tour, first) == 1 and ("guide.press", {"anchor": "resume-save"}) not in tour.screen_moves()
+    await tour.resume()
+    assert said_lines(tour, first) == 2  # the cut-off line again
+    assert tour.screen_moves().count(("guide.press", {"anchor": "resume-save"})) == 1
+
+
+@with_tour
+async def test_a_press_refused_while_paused_is_pressed_once_after_resume(tour):
+    await tour.start()
+    wait, steps = tour.runner._wait_for_a_quiet_moment, []
+
+    async def pause_right_before_the_press(stop):
+        quiet = await wait(stop)
+        steps.append(stop)
+        if len(steps) == 2:  # the press step: the visitor clicks just before it
+            await tour.runner.visitor_paused(VISITOR, "")
+        return quiet
+
+    tour.runner._wait_for_a_quiet_moment = pause_right_before_the_press
+    await tour.work_update("tailor_resume", "completed")
+    await tour.idle(0.3)
+    assert tour.runner.paused and ("guide.press", {"anchor": "resume-save"}) not in tour.screen_moves()
+    assert not any(STEP_FAILED in text for request in tour.llm.requests for text in request["texts"] if text)
+    await tour.resume()
+    assert tour.screen_moves().count(("guide.press", {"anchor": "resume-save"})) == 1
+
+
+@with_tour
+async def test_a_press_the_browser_refused_as_paused_is_done_again(tour):
+    await tour.start()
+    tour.ctx.room.local_participant.answers.extend([
+        json.dumps({"ok": True, "visible": True}),  # the draft's highlight
+        json.dumps({"ok": False, "error": "The visitor paused the tour, so nothing was pressed.", "paused": True}),
+    ])
+    await tour.work_update("tailor_resume", "completed")
+    await tour.idle()
+    assert tour.screen_moves().count(("guide.press", {"anchor": "resume-save"})) == 2  # refused, then pressed
+    assert not any(STEP_FAILED in text for request in tour.llm.requests for text in request["texts"] if text)
+
+
+@with_tour
+async def test_a_pause_during_a_move_on_shows_the_new_stop_and_says_its_line_on_resume(tour):
+    await tour.start()
+    await tour.pause()
+    await tour.runner._move_on_by_code(INTERVIEW_SHOWN)  # the pause landed while code was moving the tour on
+    await tour.idle(0.3)
+    assert tour.runner.tour.stop == "library" and tour.screen_moves() == []
+    assert not any(INTERVIEW_SHOWN in text for request in tour.llm.requests for text in request["texts"] if text)
+    await tour.resume('{"wandered": false}')  # the browser never moved, but the stop is owed
+    assert tour.screen_moves()[:2] == [("guide.navigate", {"page": "library"}),
+                                       ("guide.highlight", {"anchor": "library-summary"})]
+    assert any(INTERVIEW_SHOWN in text and RESUMED in text for request in tour.llm.requests for text in request["texts"] if text)
+    for _, _, line in STOP_WALKTHROUGHS["library"]:
+        assert said_lines(tour, line) == 1  # walked once, from its first step
+
+
+@with_tour
+async def test_resume_after_a_press_keeps_the_screen_where_the_press_left_it(tour):
+    await tour.start()
+    await tour.say("Show me the resume part.", Call("next_stop", {"skip_to": "job_resume"}), Say("Sure."))
+    assert tour.runner._pressed_at == "job_resume"  # Start writing was pressed
+    await tour.pause()
+    tour.rpc_calls.clear()
+    await tour.resume('{"wandered": true}')
+    assert ("guide.navigate", {"page": "job_resume_write", "jobTitle": "Data Analyst"}) not in tour.screen_moves()
+    assert tour.told(RESUMED)
+
+
+@in_loop
+async def test_a_pause_before_the_opening_holds_it_and_one_during_it_says_it_again():
+    tour = Tour()
+    try:
+        await tour.start(sound=False)
+        await tour.pause()  # a click, so sound is on, but the opening waits for Resume
+        assert not tour.told(OPENING) and not tour.runner._hearing
+        await tour.resume()
+        assert len(tour.told(OPENING)) == 1 and not tour.told(RESUMED) and tour.runner._hearing
+    finally:
+        await tour.close()
+    tour = Tour()
+    try:
+        await tour.start(sound=False)
+        generate_reply = tour.session.generate_reply
+
+        def pause_during_the_opening(**options):
+            handle = generate_reply(**options)
+            if options["instructions"] == OPENING and len(tour.told(OPENING)) == 0:
+                asyncio.ensure_future(tour.runner.visitor_paused(VISITOR, ""))
+            return handle
+
+        tour.session.generate_reply = pause_during_the_opening
+        await tour.sound_on()
+        await tour.idle(0.3)
+        assert tour.runner.paused and not tour.runner._hearing
+        await tour.resume()
+        assert len(tour.told(OPENING)) == 2 and tour.runner._hearing
+    finally:
+        await tour.close()
+
+
+@with_tour
+async def test_a_pause_while_waiting_for_the_transcript_gets_no_reply(tour):
+    await tour.start()
+    agent, empty = tour.session.current_agent, llm.ChatMessage(role="user", content=[""])
+    visitor_turn(tour)
+    asked = asyncio.ensure_future(agent.on_user_turn_completed(llm.ChatContext(), empty))
+    await asyncio.sleep(0.05)
+    await tour.runner.visitor_paused(VISITOR, "")
+    tour.runner.on_visitor_transcribed(transcribed("Can you show me the resume?"))
+    with pytest.raises(StopResponse):
+        await asyncio.wait_for(asked, 1)
+
+
+@with_tour
+async def test_the_pause_limit_starts_again_with_each_pause(tour):
+    await tour.start()
+    await tour.pause()
+    tour.clock.now = 100.0
+    tour.runner.tick()
+    await tour.resume()
+    tour.clock.now = 100.0 + guide_agent.PAUSE_LIMIT_SECONDS + 1
+    tour.runner.tick()
+    assert tour.runner.phase == "touring" and not tour.rails.bodies("finish")
+
+
+@with_tour
+async def test_stopping_hearing_the_visitor_forgets_that_they_were_talking(tour):
+    await tour.start()
+    tour.runner.on_user_state_changed(SimpleNamespace(new_state="speaking"))
+    await tour.pause()
+    assert not tour.runner._visitor_talking

@@ -1,5 +1,5 @@
 # Starts a demo from a demo link: checks the link, creates a fresh demo account holding Maya
-# Okafor's made-up data, and counts the visit. The controller then signs the browser in.
+# Okafor's made-up data, and counts the visit (with a DemoVisit record of how it goes, Demo::VisitLog). The controller then signs the browser in.
 #
 # A demo account is a normal confirmed User, so every scope and cost record applies (its AI caps
 # are demo-specific: see AiUsage::DemoDailySpend). It gets a placeholder email on the reserved
@@ -44,6 +44,7 @@ module Demo
         user = create_demo_user(invite, now)
         CopySampleDataService.call(user: user)
         invite.update!(visits_count: invite.visits_count + 1, last_visited_at: now)
+        VisitLog.started(user: user, invite: invite, at: now)
         success(user)
       end
     end

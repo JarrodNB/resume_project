@@ -195,7 +195,8 @@ skip it. Export indexes are not required.
   tracing as live interviews, but its own small code: `agent.py` (runner, tools, `run_demo_guide`),
   `screen_tools.py` (the contract's page/anchor allowlists, exact RPC payloads, answers turned into
   short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `work_updates.py` (the
-  browser's `guide.work_update` words and repeat check; phase 3), `reporter.py` (one ordered
+  browser's `guide.work_update` words and repeat check; phase 3), `visitor_controls.py` (the
+  `guide.pause`/`guide.resume` requests; phase 4), `reporter.py` (one ordered
   queue for heartbeats, tour stops and the finish), `client.py` (the four `/internal/demo_guide/`
   calls) and `worker.py`. Tools `go_to`/`highlight`/`describe_screen` call the visitor's
   `guide.*` RPC methods; failures and timeouts become a sentence and the tour goes on. `next_stop`

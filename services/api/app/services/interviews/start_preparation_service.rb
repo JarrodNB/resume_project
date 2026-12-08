@@ -2,7 +2,7 @@
 # Provider calls happen later through the private execution interface, never in this transaction.
 module Interviews
   class StartPreparationService < ApplicationService
-    # Live interviews always have exactly this many main questions; turn-based keeps 5, 8 or 12.
+    # Live interviews always have exactly this many main questions; turn-based keeps 3, 5, 8 or 12.
     LIVE_QUESTION_COUNT = 5
 
     def initialize(user:, career_focus: nil, setup: nil, job: nil, conversation_mode: "turn_based")
@@ -16,7 +16,7 @@ module Interviews
     #   start with no setup gets 5), and needs enough of the hidden live budget left (LiveAllowance)
     # @return [ServiceResult<InterviewSession>] preparing session with source IDs and bounded choices
     def call
-      return failure("Choose supported interview settings and 5, 8 or 12 questions") unless SetupConfiguration.valid?(@setup)
+      return failure("Choose supported interview settings and 3, 5, 8 or 12 questions") unless SetupConfiguration.valid?(@setup)
       return failure("Choose a turn-based or live interview") unless InterviewSession::CONVERSATION_MODES.include?(@conversation_mode)
       return failure("Live interviews use 5 questions") if @conversation_mode == "live" && @setup["question_count"] != LIVE_QUESTION_COUNT
       return failure("Career focus must be at most 200 characters") if @career_focus.length > 200

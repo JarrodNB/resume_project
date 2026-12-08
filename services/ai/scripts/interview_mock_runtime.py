@@ -70,7 +70,10 @@ def reasoning_response(request):
     tool = next(tool for tool in payload["tools"]
                 if {"decision", "role"} & tool.get("parameters", {}).get("properties", {}).keys())
     result = preparation(_preparation_setup.get()) if "role" in tool["parameters"]["properties"] else {
-        "decision": "continue", "reply": "How did you measure the shorter wait?"}
+        "decision": "continue", "reply": "How did you measure the shorter wait?",
+        "coaching": {"strengths": ["You described your action and a measurable result."],
+            "improvements": ["Explain how you measured the change in waiting time."],
+            "example_answer": "I improved the scheduling tool and reduced the wait by fifteen minutes, measured using [your actual method]."}}
     if tool["parameters"]["properties"].get("role", {}).get("type") == "null":
         result["role"] = None
     return httpx.Response(200, json={"id": "resp_synthetic", "object": "response", "created_at": 1,

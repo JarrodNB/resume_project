@@ -10,11 +10,11 @@ import userEvent from '@testing-library/user-event'
 import { renderPage } from '@/test/renderPage'
 import { InterviewPage } from './InterviewPage'
 import { AUTHORIZE_INTERVIEW_OUTPUT, AVOID_INTERVIEW_PROMPT, REQUEST_INTERVIEW_CLARIFICATION, INTERVIEW_PLAYBACK, REQUEST_INTERVIEW_REFERENCES, LIVE_INTERVIEW_ALLOWANCE } from './interviewOperations'
-import { cancelInterviewTiming, startInterviewTiming } from './interviewLatency'
+import { cancelInterviewTiming } from './interviewLatency'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 import { createGuideWorkHub, GuideWorkContext, type GuideWorkHub } from '@/features/demo-guide/guideWork'
 const { state, recorder, start } = vi.hoisted(() => ({
-  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null as string | null, errorCode: null as string | null, unresolved: null as unknown, transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
+  state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null as string | null, errorCode: null as string | null, unresolved: null as unknown, retryOperationId: null as string | null, startAnswerRetry: vi.fn(), cancelAnswerRetry: vi.fn(), continueInterview: vi.fn(), transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
   recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, liveFailed: false, limitReached: false, options: {} as { pauseAtLimit?: boolean }, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), microphoneStream: (() => null) as () => unknown, refresh: (() => {}) as () => void },
   start: vi.fn(),
 }))
@@ -58,7 +58,7 @@ function useManualMicrophone() {
   localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: false }))
   localStorage.setItem('Careerdrafter:interview-transcription:owner', 'browser')
 }
-beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); useManualMicrophone(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; recorder.liveFailed = false; recorder.limitReached = false; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.errorCode = null; state.unresolved = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
+beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); useManualMicrophone(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; recorder.liveFailed = false; recorder.limitReached = false; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.errorCode = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
 afterEach(async () => {
   cleanup()
   // Unmounting stops the mocked Apollo client and rejects requests still in flight (for example the
@@ -125,6 +125,81 @@ describe('InterviewPage', () => {
     state.interview = { ...snapshot, status: 'preparing', questions: [], messages: [], preparedRole: null, jobContext: null, operations: [{ ...preparation, status: 'failed' }] }
     renderInterview(undefined, [], undefined, undefined, failed.guide)
     expect(failed.heard).toEqual(['interview failed'])
+  })
+
+  it('retries the exact follow-up while retaining saved feedback and allows cancelling the draft', async () => {
+    const coaching = { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'We saved [verified impact].' }
+    state.interview = { ...snapshot, revision: 2, review: { operationId: 'turn-2', answerMessageId: 'answer-2', promptMessageId: 'follow-up', coaching }, messages: [
+      ...snapshot.messages,
+      { id: 'follow-up', questionId: 'question', kind: 'follow_up', position: 2, content: 'How did you measure its impact?' },
+      { id: 'answer-2', questionId: 'question', kind: 'answer', position: 3, content: 'Our old saved answer.', coaching },
+    ] }
+    state.startAnswerRetry.mockImplementation(() => { state.retryOperationId = 'turn-2'; recorder.refresh(); return true })
+    state.cancelAnswerRetry.mockImplementation(() => { state.retryOperationId = null; recorder.refresh(); return true })
+    renderInterview()
+    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    await userEvent.click(within(feedback).getByRole('button', { name: 'Retry question' }))
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('')
+    expect(screen.getAllByText('How did you measure its impact?')).not.toHaveLength(0)
+    expect(within(feedback).getByText('Our old saved answer.')).toBeVisible()
+    expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
+    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
+    await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'My new draft')
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel retry' }))
+    expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument()
+    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeEnabled()
+    expect(state.answerText).not.toHaveBeenCalled()
+  })
+
+  it('does not show a failed retry from a previous review after continuing', () => {
+    state.interview = { ...snapshot, revision: 3, operations: [...snapshot.operations, {
+      id: 'failed-retry', questionId: 'question', messageId: 'answer', kind: 'turn', status: 'failed', expectedRevision: 1,
+      failureCode: 'execution_failed', checkpoint: null, submissionKey: 'retry', canRetry: false,
+    }] }
+    renderInterview()
+    expect(screen.queryByText(/Answer failed:/)).not.toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Your answer' })).toBeEnabled()
+  })
+
+  it('restores saved answer coaching and waits for Continue before another answer', async () => {
+    const coaching = { strengths: ['Clear personal contribution.'], improvements: ['Give the outcome.'], example_answer: 'I built the scheduler and reduced delays by [verified result].' }
+    state.interview = { ...snapshot, revision: 1, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching }, messages: [
+      ...snapshot.messages,
+      { id: 'answer-1', questionId: 'question', kind: 'answer', position: 2, content: 'I built the scheduler.', coaching },
+    ] }
+    renderInterview()
+    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    expect(within(feedback).getByText('Clear personal contribution.')).toBeVisible()
+    expect(within(feedback).getByText('Give the outcome.')).toBeVisible()
+    expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
+    expect(screen.queryByRole('textbox', { name: /answer/i })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
+    await userEvent.click(within(feedback).getByRole('button', { name: 'Continue' }))
+    expect(state.continueInterview).toHaveBeenCalledOnce()
+  })
+
+  it('hides retained answer coaching when its interview deadline passes', () => {
+    vi.useFakeTimers()
+    try {
+      state.interview = { ...snapshot, expiresAt: new Date(Date.now() + 1000).toISOString(), review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
+      renderInterview()
+      expect(screen.getByRole('region', { name: 'Answer feedback' })).toBeVisible()
+      act(() => { vi.advanceTimersByTime(1001) })
+      expect(screen.queryByRole('region', { name: 'Answer feedback' })).not.toBeInTheDocument()
+      expect(screen.getByRole('heading', { name: 'Interview expired' })).toBeVisible()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps automatic microphone capture paused while saved coaching awaits Continue', async () => {
+    vi.useFakeTimers()
+    try {
+      localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: true, seconds: 0 }))
+      state.interview = { ...snapshot, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
+      renderInterview()
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+      expect(recorder.start).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
   })
 
   it('pauses automatic microphone capture while reviewing a Career context copy', async () => {
@@ -1962,7 +2037,7 @@ describe('hands-free setting', () => {
   })
 })
 
-describe('streamed interviewer speech', () => {
+describe('coaching speech handoff', () => {
   class Socket {
     static instances: Socket[] = []
     onopen: (() => void) | null = null
@@ -1986,18 +2061,6 @@ describe('streamed interviewer speech', () => {
     return { ...streamedSnapshot, speechPlaybackMode: 'browser', revision, operations: [turn(status, failureCode)], messages: [snapshot.messages[0], answer, ...extra] }
   }
   const followUp = (content: string, acknowledgement: string | null) => ({ id: 'follow-up', questionId: 'question', kind: 'follow_up', position: 3, content, acknowledgement, spokenContent: [acknowledgement, content].filter(Boolean).join('\n\n') })
-  async function streamTurn(text: string, beforeSubmit = () => {}) {
-    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
-    renderInterview('/practice/interviews/session', [authorize])
-    beforeSubmit()
-    saveTurn(interviewWith('running', 1))
-    await waitFor(() => expect(Socket.instances).toHaveLength(1))
-    const socket = Socket.instances[0]
-    act(() => socket.onopen?.())
-    socket.receive({ type: 'attached' })
-    socket.receive({ type: 'delta', text, cursor: '1-0' })
-    return socket
-  }
   function saveTurn(next: object) {
     state.interview = next
     act(() => recorder.refresh())
@@ -2014,88 +2077,46 @@ describe('streamed interviewer speech', () => {
     for (const stage of ['submit-to-reply', 'reply-to-audio', 'submit-to-audio'] as const) cancelInterviewTiming(stage)
   })
 
-  it('speaks a streamed acknowledgement straight away, then the next question from the saved reply', async () => {
-    await streamTurn('You cut the wait.\n\n')
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    act(() => speak.mock.calls[0][0].onstart())
-    const next = { id: 'question-2', content: 'Tell me about a conflict.', position: 2, acceptedAnswerCount: 0 }
-    const opening = { id: 'opening-2', questionId: 'question-2', kind: 'opening', position: 3, content: 'Tell me about a conflict.', acknowledgement: 'You cut the wait.', spokenContent: 'You cut the wait.\n\nTell me about a conflict.' }
-    saveTurn({ ...interviewWith('accepted', 2, [opening]), currentQuestionPosition: 2, questions: [...snapshot.questions, next] })
-    act(() => speak.mock.calls[0][0].onend())
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.', 'Tell me about a conflict.']))
-    act(() => speak.mock.calls[1][0].onend())
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
-    expect(spoken()).toEqual(['You cut the wait.', 'Tell me about a conflict.'])
+  it('does not observe or speak a provisional reply while a coaching turn is processing', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(Socket.instances).toHaveLength(0)
+    expect(speak).not.toHaveBeenCalled()
+    expect(screen.getByText('Answer received')).toBeVisible()
   })
 
-  it('stops the voice and leaves the saved reply to read when it differs from speech already heard', async () => {
-    await streamTurn('You cut the wait.\n\nHow')
+  it('keeps saved coaching quiet and plays the canonical reply only after Continue', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
+    const review = { operationId: 'turn', answerMessageId: 'answer', promptMessageId: 'opening',
+      coaching: { strengths: ['A specific action.'], improvements: ['Explain the outcome.'], example_answer: 'I shortened the wait by [your result].' } }
+    saveTurn({ ...interviewWith('accepted', 2), review })
+    await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
+    expect(Socket.instances).toHaveLength(0)
+    expect(speak).not.toHaveBeenCalled()
+    expect(screen.getByRole('region', { name: 'Answer feedback' })).toHaveTextContent('A specific action.')
+    state.continueInterview.mockImplementation(async () => {
+      saveTurn({ ...interviewWith('accepted', 3, [followUp('How did you measure it?', 'You cut the wait.')]), review: null })
+      return true
+    })
+    await userEvent.click(screen.getByRole('button', { name: /^Continue$/ }))
     await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
     act(() => speak.mock.calls[0][0].onstart())
-    saveTurn(interviewWith('accepted', 2, [followUp('What changed for the team?', 'You reduced the wait.')]))
-    const room = within(screen.getByRole('region', { name: 'Current interview turn' }))
-    expect(room.getByText('What changed for the team?')).toBeVisible()
-    expect(cancel).toHaveBeenCalled()
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
-    // Nothing already said is spoken again; the candidate can still replay the saved reply.
-    expect(spoken()).toEqual(['You cut the wait.'])
-    expect(room.getByRole('button', { name: 'Play interviewer audio' })).toBeEnabled()
-  })
-
-  it('speaks the saved reply as usual when it differs before any streamed speech was heard', async () => {
-    await streamTurn('You cut the wait.\n\nHow')
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    saveTurn(interviewWith('accepted', 2, [followUp('What changed for the team?', 'You reduced the wait.')]))
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.', 'You reduced the wait.']))
-  })
-
-  it('carries on with the rest of the saved reply when the stream ends early, without repeating what was said', async () => {
-    const socket = await streamTurn('You cut the wait.\n\nHow')
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    act(() => speak.mock.calls[0][0].onstart())
-    // The relay can end the stream just as the turn is accepted.
-    socket.receive({ type: 'reset', code: 'saved_state_required' })
-    expect(cancel).not.toHaveBeenCalled()
-    saveTurn(interviewWith('accepted', 2, [followUp('How did you measure it?', 'You cut the wait.')]))
-    expect(within(screen.getByRole('region', { name: 'Current interview turn' })).getByText('How did you measure it?')).toBeVisible()
     act(() => speak.mock.calls[0][0].onend())
     await waitFor(() => expect(spoken()).toEqual(['You cut the wait.', 'How did you measure it?']))
+    expect(Socket.instances).toHaveLength(0)
   })
 
-  it('stops the voice and shows the answer failure when the turn fails after speech began', async () => {
-    await streamTurn('You cut the wait.\n\nHow')
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    act(() => speak.mock.calls[0][0].onstart())
+  it('keeps a failed coaching turn silent and preserves the existing recovery message', async () => {
+    state.interview = { ...streamedSnapshot, speechPlaybackMode: 'browser', operations: [] }
+    renderInterview('/practice/interviews/session', [authorize])
+    saveTurn(interviewWith('running', 1))
     saveTurn(interviewWith('failed', 2, [], 'provider_error'))
-    expect(cancel).toHaveBeenCalled()
     expect(screen.getByRole('alert')).toHaveTextContent('Careerdrafter could not process your answer.')
-    await act(() => new Promise((resolve) => setTimeout(resolve, 20)))
-    expect(spoken()).toEqual(['You cut the wait.'])
-  })
-
-  it('measures streamed speech as its own mode when the first sentence starts before the saved reply', async () => {
-    await streamTurn('You cut the wait.\n\nHow', () => {
-      startInterviewTiming('submit-to-reply')
-      startInterviewTiming('submit-to-audio', { mode: 'browser' })
-    })
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    act(() => speak.mock.calls[0][0].onstart())
-    const entries = performance.getEntriesByName('interview:submit-to-audio') as PerformanceMeasure[]
-    expect(entries.map((entry) => entry.detail)).toEqual([{ mode: 'browser-streamed' }])
-  })
-
-  it('measures streamed speech as its own mode, even when the saved reply arrives before the first sentence', async () => {
-    await streamTurn('You cut the wait', () => {
-      startInterviewTiming('submit-to-reply')
-      startInterviewTiming('submit-to-audio', { mode: 'browser' })
-    })
     expect(speak).not.toHaveBeenCalled()
-    saveTurn(interviewWith('accepted', 2, [followUp('How did you measure it?', 'You cut the wait.')]))
-    await waitFor(() => expect(spoken()).toEqual(['You cut the wait.']))
-    act(() => speak.mock.calls[0][0].onstart())
-    for (const stage of ['submit-to-audio', 'reply-to-audio']) {
-      const entries = performance.getEntriesByName(`interview:${stage}`) as PerformanceMeasure[]
-      expect(entries.map((entry) => entry.detail)).toEqual([{ mode: 'browser-streamed' }])
-    }
+    expect(Socket.instances).toHaveLength(0)
   })
 })

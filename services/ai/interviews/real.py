@@ -1,6 +1,7 @@
 """Run real interviews with bounded context and accounted providers.
 
-Python reads accepted public dialogue and current preparation sources. The runtime uses
+Python reads accepted public dialogue and current preparation sources. Answer turns return
+text coaching separately from the spoken response and Rails-owned progression. The runtime uses
 fixed accounted providers with configurable Luna reasoning, preserving Rails ownership
 of acceptance and progression. INTERVIEW_PREPARATION_MODEL picks the question-writing model
 and INTERVIEW_DIALOGUE_MODEL picks the model that replies to each answer.
@@ -118,7 +119,7 @@ class RealInterviewExecutor(InterviewExecutor):
     def _interviewer(self, claim, guard, *, system_prompt=""):
         return make_interviewer(guard, system_prompt=system_prompt), {
             "model": self.models.accounted(self.client, claim, "interviewer", self.dialogue_model),
-            "model_settings": {"thinking": self.thinking.interview_dialogue_thinking, "max_tokens": 1024},
+            "model_settings": {"thinking": self.thinking.interview_dialogue_thinking, "max_tokens": 3072},
         }
 
     def _preparer(self, claim, guard, *, system_prompt=""):
@@ -196,8 +197,9 @@ class RealInterviewExecutor(InterviewExecutor):
 
         agent, options = self._interviewer(claim, guard, system_prompt=formatted)
         if output:
-            # The same structured run, streamed so observers can hear the reply early.
-            await output.start(final_answer=claim.payload.final_answer)
+            # Consume the same SDK stream for execution/accounting, but keep speech
+            # private while Rails holds this answer's coaching review for Continue.
+            await output.start(final_answer=claim.payload.final_answer, defer_speech=True)
             options = {**options, "event_stream_handler": output.handle_events}
         result = await agent.run(prompt, message_history=history,
             usage_limits=UsageLimits(request_limit=3, tool_calls_limit=2), **options)
@@ -205,7 +207,8 @@ class RealInterviewExecutor(InterviewExecutor):
             await output.finish(result.output)
         async def accept():
             return await self.client.accept(claim, transcript=transcript, decision=result.output.decision,
-                reply=result.output.reply, acknowledgement=result.output.acknowledgement)
+                reply=result.output.reply, acknowledgement=result.output.acknowledgement,
+                coaching=result.output.coaching.model_dump(mode="json"))
         await self._reconcile(claim, accept)
         if output:
             await output.complete()

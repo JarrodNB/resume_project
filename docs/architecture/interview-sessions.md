@@ -2,7 +2,7 @@
 
 Interview sessions own spoken interview dialogue and progress, separate from written
 InterviewPrep. Basic Interview is the first supported type in the app.
-New sessions prepare 5, 8 or 12 typed main questions from the owner's career library,
+New turn-based sessions prepare 3, 5, 8 or 12 typed main questions from the owner's career library,
 using either an owned saved job or a fictional role, then begin explicitly after review. Each question allows at most three accepted
 answers (two for Warm-up difficulty). Older fixture sessions keep their one/two questions and two-answer cap. Real providers
 run in the normal local Compose stack when its credentials are configured.
@@ -188,8 +188,8 @@ serialized duplicate metadata. Retries reread current source records; no source 
 A `preparing` session has one `preparation` operation with no question, recording or message.
 The existing private command, lease, heartbeat, failure, retry and accounting contracts
 apply. The preparation claim contains versioned owner/session IDs and bounded candidate `setup`;
-it requires no storage capability. New starts default to eight main questions and accept only
-5, 8 or 12. Rails saves this separately from provider execution configuration in `setup_config`;
+it requires no storage capability. New turn-based starts default to eight main questions and accept only
+3, 5, 8 or 12; Live mode retains its fixed five-question setup. Rails saves this separately from provider execution configuration in `setup_config`;
 public snapshots expose the safe setup, so reload and retry preserve the selected length.
 The setup also freezes `question_format`: Mixed cycles behavioral/technical/knowledge;
 Behavioral uses behavioral questions only; Technical / Role alternates technical and knowledge;
@@ -923,8 +923,9 @@ the response cap forces advancement. It never changes Rails' choice of question.
 Message `content` remains only the question/follow-up/closing. Optional
 `acknowledgement` metadata is exposed separately; `spokenContent` joins it to content
 with a blank line. That saved text is canonical: provider speech, restored public-dialogue
-claims and replay all use it. The one exception is browser playback of a running answer turn,
-which may speak provisional streamed text before it is saved. That speech can rarely differ
+claims and replay all use it. New coaching turns withhold the proposed response until Continue,
+including provisional spoken text. Legacy browser playback of a running answer turn
+may speak provisional streamed text before it is saved. That speech can rarely differ
 from the saved text (for example after a model retry); the saved text then wins and what was
 already said is never repeated (see [Browser speech default](#browser-speech-default)).
 Clarification can read content alone without copying candidate details from the acknowledgement. No new dialogue kind is introduced.
@@ -1376,11 +1377,13 @@ no paid summarization, provider calls, or quality judges are required for this c
 ## Deterministic full-session process evidence
 
 `script/interview_full_session_check.sh` runs the current preparation/review/begin and all
-nine questions through real Rails/Postgres/private storage and the real Python executor,
+prepared questions through real Rails/Postgres/private storage and the real Python executor,
 with synthetic HTTP responses at each provider SDK boundary. Its isolated internal-network
 project has no provider credentials or public fake path. It checks killed processes,
 acceptance replay/lost receipts, speech-only recovery, abandonment fencing and persistent
-playback. See [offline checks](../interview-recovery.md) for the exact command and scope.
+playback. Synthetic answer output includes the same required text coaching as real turns;
+drivers apply the saved Continue action before dependent speech or another answer, including
+before the speech-recovery history baseline. See [offline checks](../interview-recovery.md) for the exact command and scope.
 Legacy `script/interview_recovery_check.sh` remains coverage for retained fixture sessions.
 Neither deterministic harness establishes live quality or browser microphone behavior.
 
@@ -1428,7 +1431,12 @@ navigation, errors or stalled chunks cancel the sequence; stale callbacks cannot
 restart it. Actual voice quality depends on the available browser/OS voices and needs
 human listening checks.
 
-Streamed interviewer speech lets the browser voice start before a turn is saved. While an
+New turn-based coaching turns publish execution lifecycle status without provisional spoken
+text. Their UI waits for saved coaching, and Continue releases the canonical interviewer response
+for normal playback. Candidate transcription, the shared stream protocol and LiveKit room audio
+keep their separate paths.
+
+The retained legacy spoken-stream path lets the browser voice start before a turn is saved. While an
 answer turn runs in browser playback, the page observes the turn's provisional spoken text
 through [AI output streaming](ai-streaming.md) and speaks each finished sentence, holding an
 unfinished last one. A finished acknowledgement arrives followed by a blank line, so it is
@@ -1709,9 +1717,74 @@ saves the report only when requested. Errors and mismatched labels fail visibly.
 assessment was performed during the initial implementation.
 
 
-## Completed interview coaching
+## Interview coaching
 
-Completed interviews keep their read-only questions and accepted dialogue. Coaching starts
+### Coaching between turns
+
+New real turn-based outputs include bounded `coaching` alongside the interviewer decision:
+one to three strengths, one to three improvements, and an illustrative example answer.
+Each point is at most 1,000 characters; the example is at most 4,000 characters.
+Examples use the submitted answer and accepted dialogue as evidence, use placeholders
+for missing personal facts, and never turn fictional role requirements into candidate experience.
+This is the same accounted model run and durable turn operation; there is no second task
+or scheduling path. Interviewer acknowledgement and speech remain free of coaching.
+Live conversation mode retains its question-level feedback and direct room audio described above.
+
+Rails saves coaching on the accepted answer message and the proposed interviewer response
+on its operation. The operation records the exact answered prompt and answer identities.
+The session stays active at its current question until the owner calls `continueInterview`
+with the review operation identity and current revision. That service atomically publishes
+the saved follow-up, advances to the next prepared question, or completes the interview,
+then clears the pending response. Repeated Continue calls do not publish twice. The final
+answer has the same review phase before completion. Failed Continue leaves the saved review intact.
+
+The public `review` snapshot contains operation, answer and prompt identities plus coaching;
+private proposed output stays hidden until Continue. Typed/spoken answer capture, skip,
+clarification and career references cannot bypass the review phase. The browser pauses
+next-prompt playback and automatic microphone capture while review is open. Reload restores
+the same saved review. Retained per-answer coaching remains readable in completed review;
+the separate explicitly requested whole-interview coaching below remains available.
+
+The owner may choose **Retry question** during review to answer the exact prompt again,
+including a follow-up. Capture and submission mutations accept an optional `retryOperationId`
+that must identify the current saved review under its current revision. Normal capture is
+still blocked during review. Recording reservations bind that identity in private metadata;
+recorded transcription and submission verify the binding. Typed, browser, streaming and
+complete-recording answers reuse the existing capture/validation paths.
+
+A replacement turn uses its existing owned `message_id` foreign key to refer to the answer
+being replaced. The operation input constraint allows this for turns while preserving the
+other kind-specific checks and composite ownership constraints. Python validates that the
+target is the owned latest answer and loads only dialogue before that answer, retaining the
+exact prompt and earlier accepted dialogue. Neither the old answer nor coaching is fed back
+as candidate evidence. No source data is copied into execution claims.
+
+Until a replacement succeeds, the original answer and coaching remain canonical and visible.
+Successful acceptance updates that same answer message and its coaching, transfers the pending
+interviewer response to the new accepted operation, and increments the session revision. It
+does not increment accepted-answer count or consume another follow-up slot. Original callback
+fingerprints, saved receipts and provider usage records remain intact. Failures and rolled-back
+acceptance preserve the previous review. Continue and replacement serialize under the same
+owner/session locks; processing replacement work blocks Continue, and stale tabs cannot replace
+an answer after continuation. Final answers can be retried before completion too.
+
+Retries retain existing spend, concurrency, execution, expiry and six-submissions-per-core-question
+limits. There is no separate retry-count allowance. Once a submission limit is reached, the last
+successful review can still Continue. Browser pending-submission recovery stores the optional
+retry identity together with the original submission key, so a lost response cannot become an
+ordinary extra answer. An unsaved local retry draft can be cancelled to return to saved coaching.
+Completed-session transcript and optional whole-session coaching use only the final canonical
+answers. A career-library copy made independently from an earlier answer keeps its own lifetime.
+
+Executors already in flight may omit coaching and retain their original immediate progression
+and fingerprint contract. Earlier accepted answers do not trigger retroactive provider calls.
+Coaching never enters the canonical interviewer/candidate dialogue loaded for model context.
+Expiry purges both message coaching and operation pending response; deleting the interview
+removes them with their parent records. User data export includes retained answer coaching.
+
+### Completed-session coaching
+
+Completed interviews keep their read-only questions and accepted dialogue. Whole-interview coaching starts
 only when the owner chooses **Generate feedback** in the completed review; completion itself
 never starts feedback. Older retained completed interviews are eligible too. A session with no
 accepted answers explains why feedback is unavailable. No audio is required.

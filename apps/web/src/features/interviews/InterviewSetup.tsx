@@ -115,7 +115,7 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
       </>}
     </fieldset>
     <div className="interview-setup-footer">
-      <p className="text-sm leading-relaxed"><span className="block text-[15px] font-bold">{roundSummary}</span><span className="text-muted-foreground">With {interviewerName} · {minutes}. {step === 'round' ? (live ? 'Next, choose how long a pause ends your turn.' : 'Next, check your microphone and transcription.') : 'Follow-ups may extend it.'}</span></p>
+      <p className="text-sm leading-relaxed"><span className="block text-[15px] font-bold">{roundSummary}</span><span className="text-muted-foreground">With {interviewerName}{minutes ? ` · ${minutes}` : ''}. {step === 'round' ? (live ? 'Next, choose how long a pause ends your turn.' : 'Next, check your microphone and transcription.') : 'Follow-ups may extend it.'}</span></p>
       {/* Distinct keys matter: React would otherwise reuse one DOM button and flip its type to
           "submit" mid-click, so the Continue click would also submit the form and start preparation. */}
       {step === 'round'

@@ -137,7 +137,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["user_id", "created_at"], name: "index_ai_tasks_on_user_id_and_created_at"
     t.index ["user_id", "status"], name: "index_ai_tasks_on_user_id_and_status"
     t.index ["user_id"], name: "index_ai_tasks_on_user_id"
-    t.check_constraint "hourly_admission_task_id IS NULL OR hourly_admission_task_id <> id AND (task_type::text = ANY (ARRAY['interview_turn'::character varying, 'interview_speech'::character varying, 'interview_transcription'::character varying, 'interview_clarification'::character varying, 'interview_references'::character varying, 'interview_session_feedback'::character varying, 'interview_live_conversation'::character varying]::text[])) AND subject_type::text = 'InterviewSession'::text AND subject_id IS NOT NULL", name: "ai_task_hourly_interview_child"
+    t.check_constraint "hourly_admission_task_id IS NULL OR hourly_admission_task_id <> id AND (task_type::text = ANY (ARRAY['interview_turn'::character varying::text, 'interview_speech'::character varying::text, 'interview_transcription'::character varying::text, 'interview_clarification'::character varying::text, 'interview_references'::character varying::text, 'interview_session_feedback'::character varying::text, 'interview_live_conversation'::character varying::text])) AND subject_type::text = 'InterviewSession'::text AND subject_id IS NOT NULL", name: "ai_task_hourly_interview_child"
   end
 
   create_table "ai_usage_attempts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -519,9 +519,9 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["observation_id"], name: "index_interview_live_connections_on_observation_id", unique: true
     t.index ["room_name"], name: "index_interview_live_connections_on_room_name", unique: true
     t.check_constraint "billed_seconds >= 0", name: "interview_live_connection_billed_seconds"
-    t.check_constraint "end_reason IS NULL OR (end_reason::text = ANY (ARRAY['completed'::character varying, 'time_limit'::character varying, 'allowance'::character varying, 'ended_by_candidate'::character varying, 'disconnected'::character varying, 'failed'::character varying, 'idle'::character varying]::text[]))", name: "interview_live_connection_end_reason"
+    t.check_constraint "end_reason IS NULL OR (end_reason::text = ANY (ARRAY['completed'::character varying::text, 'time_limit'::character varying::text, 'allowance'::character varying::text, 'ended_by_candidate'::character varying::text, 'disconnected'::character varying::text, 'failed'::character varying::text, 'idle'::character varying::text]))", name: "interview_live_connection_end_reason"
     t.check_constraint "heartbeat_sequence >= 0", name: "interview_live_connection_heartbeat_sequence"
-    t.check_constraint "status::text = ANY (ARRAY['authorized'::character varying, 'connected'::character varying, 'ended'::character varying]::text[])", name: "interview_live_connection_status"
+    t.check_constraint "status::text = ANY (ARRAY['authorized'::character varying::text, 'connected'::character varying::text, 'ended'::character varying::text])", name: "interview_live_connection_status"
   end
 
   create_table "interview_provider_attempts", id: :uuid, default: -> { "gen_random_uuid()" }, force: :cascade do |t|
@@ -657,6 +657,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.datetime "created_at", null: false
     t.datetime "updated_at", null: false
     t.text "acknowledgement"
+    t.jsonb "coaching", default: {}, null: false
     t.index ["interview_session_id", "id"], name: "interview_message_session_identity", unique: true
     t.index ["interview_session_id", "position"], name: "idx_on_interview_session_id_position_fb18f0ea41", unique: true
     t.index ["interview_session_id", "question_id", "id"], name: "interview_session_message_owner_identity", unique: true
@@ -698,6 +699,8 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.string "transcription_mode", default: "recorded", null: false
     t.uuid "recovery_job_id"
     t.uuid "delivery_job_id"
+    t.jsonb "pending_response", default: {}, null: false
+    t.datetime "continued_at"
     t.index ["ai_task_id"], name: "interview_operation_unique_task", unique: true
     t.index ["interview_session_id", "question_id", "id"], name: "interview_operation_media_identity", unique: true
     t.index ["interview_session_id", "submission_key"], name: "interview_session_submission_identity", unique: true, where: "((kind)::text = 'turn'::text)"
@@ -711,7 +714,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.check_constraint "(kind::text = ANY (ARRAY['preparation'::character varying::text, 'turn'::character varying::text, 'speech'::character varying::text, 'transcription'::character varying::text])) AND (status::text = ANY (ARRAY['pending'::character varying::text, 'running'::character varying::text, 'accepted'::character varying::text, 'failed'::character varying::text, 'expired'::character varying::text])) AND claim_generation >= 0", name: "interview_session_operation_states"
     t.check_constraint "candidate_transcript IS NULL OR char_length(candidate_transcript) >= 1 AND char_length(candidate_transcript) <= 4000 AND transcription_mode::text <> 'recorded'::text", name: "interview_operation_candidate_transcript"
     t.check_constraint "execution_count >= 0 AND execution_count <= 6 AND cycle_execution_count >= 0 AND cycle_execution_count <= 3", name: "interview_operation_execution_caps"
-    t.check_constraint "kind::text = 'preparation'::text AND question_id IS NULL AND message_id IS NULL AND recording_id IS NULL AND submission_key IS NULL OR kind::text = 'turn'::text AND question_id IS NOT NULL AND submission_key IS NOT NULL AND request_fingerprint IS NOT NULL AND (recording_id IS NOT NULL OR transcription_mode::text = 'typed'::text) AND expected_revision IS NOT NULL AND expected_revision >= 0 AND message_id IS NULL OR kind::text = 'speech'::text AND question_id IS NOT NULL AND message_id IS NOT NULL AND submission_key IS NULL OR kind::text = 'transcription'::text AND question_id IS NOT NULL AND recording_id IS NOT NULL AND expected_revision IS NOT NULL AND expected_revision >= 0 AND message_id IS NULL AND submission_key IS NULL", name: "interview_session_operation_inputs"
+    t.check_constraint "kind::text = 'preparation'::text AND question_id IS NULL AND message_id IS NULL AND recording_id IS NULL AND submission_key IS NULL OR kind::text = 'turn'::text AND question_id IS NOT NULL AND submission_key IS NOT NULL AND request_fingerprint IS NOT NULL AND (recording_id IS NOT NULL OR transcription_mode::text = 'typed'::text) AND expected_revision IS NOT NULL AND expected_revision >= 0 OR kind::text = 'speech'::text AND question_id IS NOT NULL AND message_id IS NOT NULL AND submission_key IS NULL OR kind::text = 'transcription'::text AND question_id IS NOT NULL AND recording_id IS NOT NULL AND expected_revision IS NOT NULL AND expected_revision >= 0 AND message_id IS NULL AND submission_key IS NULL", name: "interview_session_operation_inputs"
     t.check_constraint "status::text <> 'accepted'::text OR accepted_at IS NOT NULL AND result_fingerprint IS NOT NULL", name: "interview_session_operation_accepted_result"
     t.check_constraint "status::text <> 'running'::text OR claim_generation > 0 AND attempt_id IS NOT NULL AND lease_expires_at IS NOT NULL AND execution_deadline IS NOT NULL", name: "interview_session_operation_claim"
     t.check_constraint "transcription_mode::text = ANY (ARRAY['recorded'::character varying::text, 'browser'::character varying::text, 'streaming'::character varying::text, 'typed'::character varying::text])", name: "interview_operation_transcription_mode"
@@ -764,7 +767,7 @@ ActiveRecord::Schema[8.1].define(version: 2026_12_07_100000) do
     t.index ["job_id"], name: "index_interview_sessions_on_job_id"
     t.index ["user_id"], name: "index_interview_sessions_on_user_id"
     t.check_constraint "char_length(career_focus::text) <= 200", name: "interview_career_focus_length"
-    t.check_constraint "conversation_mode::text = ANY (ARRAY['turn_based'::character varying, 'live'::character varying]::text[])", name: "interview_conversation_mode"
+    t.check_constraint "conversation_mode::text = ANY (ARRAY['turn_based'::character varying::text, 'live'::character varying::text])", name: "interview_conversation_mode"
     t.check_constraint "execution_mode::text = 'fake'::text AND execution_config = '{\"voice\": \"espeak\", \"speech_model\": \"fake-speech-v1\", \"interviewer_model\": \"fake-interviewer-v1\", \"transcription_model\": \"fake-transcription-v1\"}'::jsonb OR execution_mode::text = 'real'::text AND execution_config = '{\"voice\": \"marin\", \"speech_model\": \"gpt-4o-mini-tts\", \"interviewer_model\": \"gpt-6-luna\", \"transcription_model\": \"gpt-transcribe\"}'::jsonb", name: "interview_execution_configuration"
     t.check_constraint "interview_type::text = 'basic'::text", name: "interview_session_type"
     t.check_constraint "preparation_kind::text = ANY (ARRAY['saved_job'::character varying::text, 'fictional_role'::character varying::text])", name: "interview_preparation_kind"

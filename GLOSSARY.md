@@ -109,8 +109,12 @@ The kinds of questions chosen for a practice interview: Mixed, Behavioral, Techn
 or HR Screening. It is separate from the session's interview type.
 
 **Basic Interview**:
-The initial turn-based interview type, using prepared questions and limited
-follow-ups without coaching.
+The initial interview type. Its turn-based sessions use prepared questions and limited
+follow-ups, with answer coaching to review before continuing.
+
+**Answer coaching**:
+In a turn-based interview, strengths, improvements and an illustrative example for a submitted
+answer. It helps the candidate practice and is separate from what the interviewer says.
 
 **Interview preparation**:
 The preparation of questions and role context from the user's saved career details,
@@ -124,6 +128,10 @@ describe that job, not experience or qualifications the user claims to have.
 An answer included in an interview session's saved dialogue and answer allowance. Failed or
 rejected attempts do not count as accepted answers. Acceptance means the response was saved,
 not that it was correct or good; responses to follow-ups and brief detours count too.
+
+**Answer retry**:
+In a turn-based interview, another attempt at the exact prompt just answered. A successful retry
+replaces the previous answer and its coaching instead of adding another accepted answer.
 
 **Interview turn**:
 One submitted answer and its resulting interviewer response within an interview session.

@@ -38,12 +38,12 @@ class PreparedInterviewQuestion(BaseModel):
 class InterviewPreparation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     role: FictionalInterviewRole
-    questions: list[PreparedInterviewQuestion] = Field(min_length=5, max_length=12)
+    questions: list[PreparedInterviewQuestion] = Field(min_length=3, max_length=12)
 
     @model_validator(mode="after")
     def distinct_questions(self):
         count = len(self.questions)
-        if count not in (5, 8, 9, 12):
+        if count not in (3, 5, 8, 9, 12):
             raise ValueError("Unsupported question count")
         text = [" ".join(question.content.casefold().split()) for question in self.questions]
         if any(not value for value in text) or len(set(text)) != count:

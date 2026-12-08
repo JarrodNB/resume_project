@@ -2,8 +2,9 @@
 # The sealed recording is read only by a bounded worker claim; repeats share one operation.
 module Interviews
   class StartRecordedTranscriptionService < ApplicationService
-    def initialize(interview:, question_id:, expected_revision:, recording_id:)
+    def initialize(interview:, question_id:, expected_revision:, recording_id:, retry_operation_id: nil)
       @interview, @question_id, @revision, @recording_id = interview, question_id, expected_revision, recording_id
+      @retry_operation_id = retry_operation_id
     end
 
     def call
@@ -16,11 +17,13 @@ module Interviews
       @interview.user.with_lock do
         @interview.lock!
         next failure("Interview is not active") unless @interview.active? && @interview.expires_at > Time.current
+        next failure("Finish reviewing the previous answer first") unless TurnReview.capture_allowed?(@interview, @retry_operation_id)
         next failure("Interview revision is stale") unless @revision == @interview.revision
         question = @interview.questions.find_by(id: @question_id, position: @interview.current_question_position)
         next failure("Question is not current") unless question
         recording = InterviewSessionMedia.lock.find_by(id: @recording_id, interview_session: @interview, question: question, kind: "recording", status: "ready")
         next failure("Recording unavailable or expired") unless recording && recording.expires_at > Time.current
+        next failure("Recording belongs to another answer attempt") unless recording.metadata["retry_operation_id"] == @retry_operation_id
         existing = @interview.operations.transcription.find_by(recording_id: recording.id)
         next success(existing) if existing
         next failure("An answer is already processing") if @interview.operations.turn.where(status: %w[pending running]).exists?

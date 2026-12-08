@@ -1,4 +1,5 @@
 # Durable reviewed-text/audio turns, pre-submit transcription and saved-text speech work.
+# A turn's optional message is its replacement target; a speech message is its exact saved text.
 # Recording UUIDs identify private media;
 # services authorize sealed bytes and current claims before granting execution access.
 class InterviewSessionOperation < ApplicationRecord

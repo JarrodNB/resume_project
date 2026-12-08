@@ -12,6 +12,23 @@ const job = { id: 'job-1', title: 'Laboratory technician', company: 'Sample Labs
 
 beforeEach(() => { localStorage.clear(); vi.clearAllMocks(); start.mockResolvedValue('session') })
 
+it('offers a three-question round without changing the default length', async () => {
+  renderPage({ path: '/jobs/:jobId/interview', url: '/jobs/job-1/interview',
+    element: <InterviewSetup notice={null} job={job} />, mocks: [],
+    extraRoutes: [{ path: '/practice/interviews/:id', element: <p>Saved interview preparation</p> }],
+  })
+  expect(screen.getByRole('radio', { name: /Standard/ })).toBeChecked()
+  fireEvent.click(screen.getByRole('radio', { name: /Quick/ }))
+  expect(screen.getByText('3 core questions. Follow-up questions may extend it.')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Continue to settings' }))
+  expect(screen.getByText('Mixed Interview · Realistic · 3 core questions')).toBeVisible()
+  expect(screen.queryByText(/undefined/)).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
+  await waitFor(() => expect(start).toHaveBeenCalledWith('', {
+    questionCount: 3, questionFormat: 'mixed', difficulty: 'realistic', interviewer: 'daniel', focusAreas: [],
+  }, 'job-1', 'TURN_BASED'))
+})
+
 it('starts the selected saved job with the chosen round settings', async () => {
   const { router } = renderPage({ path: '/jobs/:jobId/interview', url: '/jobs/job-1/interview',
     element: <InterviewSetup notice={null} job={job} />,

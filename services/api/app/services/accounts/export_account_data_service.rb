@@ -92,7 +92,7 @@ module Accounts
         next details.merge(content_expired: true) if interview.content_purged_at
 
         details.merge(questions: interview.questions.map(&:content),
-          messages: pick(interview.messages, :kind, :content, :created_at),
+          messages: pick(interview.messages, :kind, :content, :coaching, :created_at),
           live_feedback: interview.questions.select(&:live_feedback).map { |question| { question: question.content, feedback: question.live_feedback } },
           feedback: interview.feedback&.content)
       end

@@ -7,7 +7,8 @@
  * streamed sentence was heard, the saved reply is then shown but not spoken again automatically; if none
  * was heard, the saved reply plays as usual. Only the reply the turn saved is handled; any later reply,
  * such as the next question after Skip, plays normally. The last question never streams, because finishing
- * the interview replaces the room at once. Observing never starts or retries model work.
+ * the interview replaces the room at once. Coaching turns disable observation until their saved
+ * review is continued, so provisional prompts cannot interrupt feedback. Observing never starts work.
  */
 import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import { useMutation } from '@apollo/client/react'
@@ -23,7 +24,7 @@ type Stream = { observation: object; operationId: string; baseReplyId: string | 
   /** The reply this turn saved. Later replies (for example the next question after Skip) are left alone. */
   replyId?: string }
 
-export function useStreamedInterviewSpeech(interview: InterviewSnapshotFragment | null, consumeNewSpeech: (messageId: string) => void): {
+export function useStreamedInterviewSpeech(interview: InterviewSnapshotFragment | null, consumeNewSpeech: (messageId: string) => void, enabled = true): {
   speech: StreamedInterviewSpeech | null
   /** Pass to the browser player: records that the streamed voice has actually started speaking. */
   speechStarted: (key: string) => void
@@ -36,7 +37,7 @@ export function useStreamedInterviewSpeech(interview: InterviewSnapshotFragment 
   // An answer to the last question can complete the interview, and the completed review replaces the room
   // (and its voice) at once, so streamed speech there would be cut off mid-sentence.
   const lastQuestion = interview ? interview.currentQuestionPosition >= Math.max(...interview.questions.map((question) => question.position)) : true
-  const runningTurnId = interview?.speechPlaybackMode === 'browser' && interview.status === 'active' && !lastQuestion && turn?.status === 'running' ? turn.id : null
+  const runningTurnId = enabled && interview?.speechPlaybackMode === 'browser' && interview.status === 'active' && !lastQuestion && turn?.status === 'running' ? turn.id : null
 
   useEffect(() => {
     if (!runningTurnId) return
@@ -71,7 +72,7 @@ export function useStreamedInterviewSpeech(interview: InterviewSnapshotFragment 
 
   let speech: StreamedInterviewSpeech | null = null
   let quietReplyId: string | null = null
-  if (stream && turn && stream.operationId === turn.id && interview?.speechPlaybackMode === 'browser') {
+  if (enabled && stream && turn && stream.operationId === turn.id && interview?.speechPlaybackMode === 'browser') {
     const key = `stream:${turn.id}`
     if (turn.status === 'running' && stream.text) speech = { key, text: stream.text, streaming: true }
     else if (turn.status === 'accepted' && reply && reply.id !== stream.baseReplyId && (stream.replyId ?? reply.id) === reply.id) {

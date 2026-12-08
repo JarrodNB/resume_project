@@ -5,7 +5,7 @@ Run with `python -m livekit.agents start demo_guide/worker.py`. The worker conne
 agent name Rails puts in each demo guide join token; it serves no HTTP. Each job calls Rails over
 the internal boundary (INTERVIEW_RAILS_ORIGIN, INTERVIEW_SERVICE_SECRET) and talks to OpenAI with
 OPENAI_API_KEY. It reads no database: what is on screen comes from the visitor's browser.
-Tracing uses the live interviews' content-free Logfire setup (exported only when LOGFIRE_TOKEN is
+Tracing uses the live interviews' Logfire setup, which keeps everything said (exported only when LOGFIRE_TOKEN is
 set): each job is one trace with its cost, flushed when the job shuts down.
 
 Demo traffic is small (links on resumes), so the worker keeps no warm job process: a tour starts a

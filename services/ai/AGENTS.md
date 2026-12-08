@@ -182,7 +182,7 @@ skip it. Export indexes are not required.
   receipts, answers captured by order); it checks structure and limits only and never judges what
   the candidate meant. Also: prose instruction builder, Rails client, report types (`reports.py`),
   an ordered LiveKit-free reporter (`reporter.py`: order, resends, heartbeat usage), usage pricing
-  and content-free tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
+  and full-content tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
   OpenAI realtime plugin rather than Pydantic AI, with LiveKit function tools; this is the
   approved live speech exception. LiveKit takes the candidate's turns on the worker (Silero VAD,
   the candidate's silence length, adaptive interruption) with OpenAI's turn detection off. Tests
@@ -191,7 +191,7 @@ skip it. Export indexes are not required.
   docs/architecture/interview-sessions.md, "Live conversation mode").
 - `demo_guide/` — the `ai-demo-guide` LiveKit Agents worker: a model-led voice guide that tours demo
   accounts through the app (docs/architecture/demo-guide.md, "Phase 2 contract"). Same realtime and
-  transcription models, VAD turn-taking, usage pricing (`live_interviews/usage.py`) and content-free
+  transcription models, VAD turn-taking, usage pricing (`live_interviews/usage.py`) and full-content
   tracing as live interviews, but its own small code: `agent.py` (runner, tools, `run_demo_guide`),
   `screen_tools.py` (the contract's page/anchor allowlists, exact RPC payloads, answers turned into
   short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `work_updates.py` (the

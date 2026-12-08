@@ -347,8 +347,11 @@ LiveKit's voice detector takes any sound as a visitor turn: a click, a cough, a 
 model then answered it anyway, usually with filler such as "Nice!". The visitor's audio is
 transcribed by OpenAI only after the turn ends, so before the guide replies, `on_user_turn_completed`
 waits up to 2.5 seconds for that turn's transcript (`user_input_transcribed`). A turn with no words
-gets no reply. A turn whose transcript doesn't arrive in time is answered anyway, since a real
-question must not go unanswered. The logs record each turn's word count, never its words.
+gets no reply, and neither does a turn of only filler words such as "okay", "yeah" or "thank you"
+(`FILLER_WORDS` in `demo_guide/agent.py`): that is backchannel, and also what transcription makes of
+a cough or a fan. A turn whose transcript doesn't arrive in time is answered anyway, since a real
+question must not go unanswered. The logs record each turn's word count; its words are in the Logfire trace with the rest of the
+conversation.
 
 ### Answers
 
@@ -457,7 +460,9 @@ wrong moment. So code leads and the model talks, as the live interviewer does:
 - Then code walks through the stop (`STOP_WALKTHROUGHS` in
   `services/ai/prompts/demo_guide_instructions.py`): for each step it highlights or presses one
   part, then has the model say a line about it with tools off, so what is shown and what is said
-  match and nothing is skipped. Each step waits for a quiet moment (nothing being said, the
+  match and nothing is skipped. Lines are one or two short sentences and stay high level; a press
+  that only moves the setup along (the interview's length and microphone settings, saving the
+  resume) has no line and says nothing. Each step waits for a quiet moment (nothing being said, the
   visitor not talking and not just finished), so a question in between is answered first. A
   press that fails ends the walkthrough with a short line.
 - Once a stop's walkthrough is done, no AI work is running and nobody has talked for five seconds,

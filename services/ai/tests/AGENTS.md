@@ -173,5 +173,5 @@ unknown expiration within partially stated periods.
 - Saved-job tests cover summary reference rejection, owned detail reads, accounted field checks, list-to-summary receipt bounds and per-run caching.
 
 - `demo_guide_fakes.py` — fake Rails, room, visitor browser (scripted RPC answers) and a one-plan scripted model for the voice demo guide.
-- `test_demo_guide_agent.py` — a real text-mode `AgentSession`: contract RPC payloads, allowlist refusals with no RPC, tool schemas' enums, failures and timeouts as plain sentences, stop order and skip-ahead reaching Rails, `end_tour`/heartbeat `wrap_up`/clock/visitor-away endings, Rails ending the connection, conversation trimming, no JSON in model-facing text, and a content-free span with cost.
+- `test_demo_guide_agent.py` — a real text-mode `AgentSession`: contract RPC payloads, allowlist refusals with no RPC, tool schemas' enums, failures and timeouts as plain sentences, stop order and skip-ahead reaching Rails, `end_tour`/heartbeat `wrap_up`/clock/visitor-away endings, Rails ending the connection, conversation trimming, no JSON in model-facing text, and a session span with cost.
 - `test_demo_guide_parts.py` — tour order, screen payloads and sentences, the Rails client on fake HTTP, and the reporter's heartbeat sequencing, resends, refusals, retries and pricing.

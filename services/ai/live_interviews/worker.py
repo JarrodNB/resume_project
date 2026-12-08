@@ -6,7 +6,7 @@ under the agent name Rails puts in each join token; it serves no HTTP of its own
 calls Rails over the internal boundary (INTERVIEW_RAILS_ORIGIN, INTERVIEW_SERVICE_SECRET),
 reads inputs with the read-only database role and talks to OpenAI with OPENAI_API_KEY.
 Tracing uses the shared Logfire setup (exported only when LOGFIRE_TOKEN is set): each job is one
-content-free trace with its cost, flushed when the job shuts down.
+full trace (everything said) with its cost, flushed when the job shuts down.
 
 LiveKit takes the candidate's turns on this worker: a Silero voice activity detector (bundled
 with LiveKit, run on this machine's CPU, built once per process at prewarm) hears them speak.

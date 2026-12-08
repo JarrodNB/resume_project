@@ -215,8 +215,17 @@ def guide_realtime_options() -> dict:
     }
 
 
+# Words that alone are no question or request: backchannel ("okay", "mm-hm") and what transcription
+# makes of a cough or a fan ("you", "thank you"). A turn of only these gets no reply.
+FILLER_WORDS = {"ah", "alright", "bye", "cool", "great", "hm", "hmm", "mhm", "mm", "mm-hm", "nice", "no", "oh", "ok",
+                "okay", "right", "so", "sure", "thank", "thanks", "uh", "uh-huh", "um", "wow", "yeah", "yep",
+                "yes", "you"}
+
+
 def _word_count(text: str) -> int:
-    return sum(1 for word in text.split() if any(character.isalnum() for character in word))
+    """Words in a visitor turn that could carry meaning: filler and noise words don't count."""
+    words = (word.strip(".,!?;:'\"").lower() for word in text.split())
+    return sum(1 for word in words if any(c.isalnum() for c in word) and word not in FILLER_WORDS)
 
 
 def is_visitor(participant) -> bool:
@@ -791,7 +800,8 @@ class DemoGuideRunner:
                     if failure is not None:
                         await self._speak(moment_instructions(f"{STEP_FAILED} {failure}"), tool_choice="none")
                         return
-                await self._speak(moment_instructions(line), tool_choice="none")
+                if line:  # a press with no line just moves the screen on
+                    await self._speak(moment_instructions(line), tool_choice="none")
                 if self._pauses != pauses:
                     continue
                 index, pressed = index + 1, False
@@ -1082,12 +1092,15 @@ class DemoGuideRunner:
     async def visitor_said_words(self, heard: str) -> bool:
         """Whether the visitor turn that just ended had words in it. The voice detector takes any sound
         (a click, a cough, a fan) as a turn, and the model would answer it with filler like "Nice!",
-        so code waits (bounded) for OpenAI's transcript and lets only a turn with words through. A
+        so code waits (bounded) for OpenAI's transcript and lets only a turn with words through; filler
+        alone ("okay", "thank you", which is also what transcription makes of noise) doesn't count. A
         transcript that doesn't come in time counts as words: a real question must not go unanswered.
         `heard` is the turn's text when LiveKit already has it (typed text in tests); a realtime model
         transcribes after the turn ends."""
-        if _word_count(heard):
-            return True
+        if heard.strip():
+            words = _word_count(heard)
+            logger.info("Demo guide visitor turn had %d words", words)
+            return words > 0
         loop = asyncio.get_running_loop()
         deadline = loop.time() + TRANSCRIPT_WAIT_SECONDS
         while self._transcripts == self._transcripts_at_turn_start:

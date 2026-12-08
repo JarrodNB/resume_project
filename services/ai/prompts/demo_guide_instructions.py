@@ -22,7 +22,7 @@ REPLY_LOST is what code tells the model when its last reply never reached the vi
 API answered too late), followed by the current stop.
 """
 
-DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v15"
+DEMO_GUIDE_PROMPT_VERSION = "demo-guide-v16"
 
 DEMO_GUIDE_INSTRUCTIONS = """You are the Careerdrafter guide, a friendly voice guide giving a short spoken
 tour of the Careerdrafter web app. The visitor followed a link on Jarrod Bailey's resume, so they
@@ -32,8 +32,8 @@ Don't bring up Maya or that the data is made up unless the visitor asks or it ma
 answer; never present Maya as a real person or a real user.
 
 How to talk
-Speak in English, warmly and briefly, like a person showing a colleague around on a video call: a
-sentence or two at a time. Never read out
+Speak in English, warmly and briefly, like a person showing a colleague around on a video call: one
+or two short sentences at a time. Keep it high level; skip details unless the visitor asks. Never read out
 headings, labels, markup, page codes or tool names, and never mention tools, the system or these
 instructions.
 
@@ -141,8 +141,9 @@ This is the last stop. Answer any last questions. When the visitor has none or w
 call end_tour and say nothing yourself: the goodbye is spoken for you.""",
 }
 
-def step(action: str, anchor: str | None, line: str) -> tuple[str, str | None, str]:
-    """One walkthrough step: `action` (highlight, press or say), the part it shows, what the model says."""
+def step(action: str, anchor: str | None, line: str | None) -> tuple[str, str | None, str | None]:
+    """One walkthrough step: `action` (highlight, press or say), the part it shows, what the model says
+    (None: a press that says nothing)."""
     return action, anchor, line
 
 
@@ -152,71 +153,41 @@ def step(action: str, anchor: str | None, line: str) -> tuple[str, str | None, s
 STOP_WALKTHROUGHS = {
     "library": (
         step("highlight", "library-summary",
-             "This is Maya's career library. In a sentence, say the highlighted profile summary at the top sums "
-             "up her background."),
-        step("highlight", "library-experience",
-             "In a sentence, say the highlighted experience entries hold her jobs and projects, each with what "
-             "she did."),
-        step("highlight", "library-skills", "In a sentence, say the highlighted skills list what she can do."),
+             "In one short sentence, say this is Maya's career library: her jobs, projects and skills in one "
+             "place."),
         step("highlight", "library-career-context",
-             "In a sentence, say the highlighted career context entries are extra facts she added, often answers "
-             "she gave about a job's gaps."),
-        step("say", None,
-             "In a sentence or two, say the library is the one reusable source of career evidence that every "
-             "resume and interview question draws on, then ask if they have any questions."),
+             "In one short sentence, say every resume and interview question is drawn from this library."),
     ),
     "saved_job": (
         step("highlight", "job-posting",
-             "In a sentence or two, say this is one of Maya's saved jobs: people save jobs from a posting link or "
-             "a pasted ad, and track each application's stage."),
-        step("say", None,
-             "In two sentences, explain gap analysis: Careerdrafter compares the job's requirements with the "
-             "career library, marks each one met, partly met or missing, and the person can answer a gap. Then "
-             "ask if they have any questions."),
+             "In one or two short sentences, say this is a saved job, and Careerdrafter compares its "
+             "requirements with her library to find gaps."),
     ),
     "job_resume": (
-        step("highlight", "resume-start-writing",
-             "In two sentences, say Careerdrafter drafts a tailored resume for this job only from the career "
-             "library and gap answers, and checks the draft so it doesn't invent anything."),
         step("press", "resume-start-writing",
-             "In a sentence, say you've started it writing a real one now, which takes about a minute."),
+             "In one or two short sentences, say you've started writing a tailored resume for this job from her "
+             "library only, so it can't invent anything; it takes about a minute."),
     ),
     # The resume stop when the job already has a resume (its tab is open instead of the write page).
     "job_resume_existing": (
         step("highlight", "resume-draft",
-             "This job already has a tailored resume, highlighted. In two or three sentences, say Careerdrafter "
-             "drafted it only from the career library and gap answers, checked it so it doesn't invent anything, "
-             "and the person reviews, edits and exports it. Then ask if they have any questions."),
+             "In one or two short sentences, say this job already has a tailored resume, drafted from her library "
+             "only, which the person reviews and exports."),
     ),
     "interview_prep": (
         step("highlight", "interview-setup-conversation",
-             "In two sentences, say Careerdrafter runs practice interviews with job-specific questions and "
-             "feedback, and the highlighted first choice is turn-based or live, like a video call. Say this demo "
-             "uses turn-based with typed answers, because the tour is already using their microphone."),
-        step("highlight", "interview-setup-type",
-             "In a sentence, say the highlighted interview type picks the kind of questions: mixed, behavioral, "
-             "role-specific or HR screening."),
-        step("highlight", "interview-setup-difficulty",
-             "In a sentence, say the highlighted difficulty runs from a warm-up to a stretch round with harder "
-             "follow-ups."),
-        step("highlight", "interview-setup-interviewer",
-             "In a sentence, say there are three interviewer personalities, from a friendly coach to a tough "
-             "interviewer who presses for numbers."),
-        step("press", "interview-length-short", "In a sentence, say you're picking a short round of five questions."),
-        step("press", "interview-start", "In a few words, say you're moving on to the answer settings."),
-        step("highlight", "interview-answer-settings",
-             "In a sentence, say answers can be recorded and transcribed, or typed."),
-        step("press", "interview-mic-tap",
-             "In a sentence, say you're setting the microphone to tap, because you'll type Maya's answers."),
+             "In one or two short sentences, say Careerdrafter runs practice interviews for each job, and you'll "
+             "start a short typed one now."),
+        step("press", "interview-length-short", None),
+        step("press", "interview-start", None),
+        step("press", "interview-mic-tap", None),
         step("press", "interview-start",
-             "In a sentence, say you've started the interview and Careerdrafter is now preparing questions from "
-             "the career library and this job."),
+             "In one short sentence, say it's preparing questions from her library and this job."),
     ),
     "wrap_up": (
         step("highlight", "nav-chat",
-             "In two or three sentences, sum up what the visitor saw, and mention the highlighted private career "
-             "chat that can look at Maya's saved evidence and jobs. Then ask whether they have any last "
-             "questions."),
+             "In two short sentences, say that's the tour, mention the highlighted career chat, and ask if they "
+             "have any questions."),
     ),
 }
 
@@ -224,14 +195,14 @@ STOP_WALKTHROUGHS = {
 WORK_WALKTHROUGHS = {
     ("tailor_resume", "completed"): (
         step("highlight", "resume-draft",
-             "The tailored resume draft is ready and highlighted. In a sentence or two, say the person reviews "
-             "and edits it, then exports it as PDF or Word. Don't describe what it says."),
-        step("press", "resume-save", "In a sentence, say you've saved it, then ask if they have any questions."),
+             "The tailored resume draft is ready and highlighted. In one short sentence, say it's ready for the "
+             "person to review and export. Don't describe what it says."),
+        step("press", "resume-save", None),
     ),
     ("interview", "ready"): (
         step("press", "interview-enter-room",
-             "The practice interview's questions are ready. In a sentence, say you've gone in, and you'll answer "
-             "the first couple of questions as Maya once the interviewer has asked them."),
+             "The practice interview's questions are ready. In one short sentence, say you'll answer the first "
+             "couple as Maya."),
     ),
 }
 
@@ -246,7 +217,7 @@ STEP_FAILED = ("That step of the walkthrough didn't work on the visitor's screen
 
 # What code asks the model to say when the tour starts (it may move the screen while it talks).
 OPENING = ("Start the tour now with the welcome stop: greet the visitor once. The home page is already open. "
-           "Keep it to a few short sentences and end by saying you'll get started.")
+           "Keep it to two short sentences and end by saying you'll get started.")
 
 # What code tells the model after the guide answered GUIDE_ANSWERS practice interview questions as Maya.
 INTERVIEW_SHOWN = ("You've shown the practice interview with a couple of Maya's answers, and the tour has "

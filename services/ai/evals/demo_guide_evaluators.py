@@ -95,7 +95,7 @@ class Step(BaseModel):
                     "showing one part at a time and telling the guide what to say about each.")
         if (self.work, self.status) in WORK_WALKTHROUGHS:
             return ("The visitor's browser reported AI work finished. Code walked through it, telling the guide: "
-                    + " Then: ".join(line for _, _, line in WORK_WALKTHROUGHS[self.work, self.status]))
+                    + " Then: ".join(line for _, _, line in WORK_WALKTHROUGHS[self.work, self.status] if line))
         return "The visitor's browser reported AI work. Code told the guide: " + WORK_UPDATES[self.work, self.status]
 
 

@@ -85,7 +85,7 @@ Apollo. Bump `FORMAT_VERSION` when the document shape changes incompatibly.
 | --- | --- | --- |
 | OpenAI | Prompt text built from the user's records, interview audio, embedding inputs | Models, transcription, speech, embeddings |
 | TypeSafe | User-written text before it enters a prompt | Screening |
-| Pydantic Logfire | Traces with prompt and response text; known name, email and phone masked | Debugging and cost tracking |
+| Pydantic Logfire | Traces with prompt and response text, including spoken interview and demo guide transcripts; known name, email and phone masked | Debugging and cost tracking |
 | AWS | Everything (database, files, queues) | Hosting |
 | Cloudflare Turnstile | Browser signals at sign-up | Bot check |
 | Email provider | Email address, verification and reset links | Account email |

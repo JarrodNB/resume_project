@@ -545,7 +545,7 @@ async def test_model_facing_text_is_plain_sentences_never_json(tour):
 
 
 @in_loop
-async def test_the_session_span_records_cost_and_no_content():
+async def test_the_session_span_records_cost():
     exporter = InMemorySpanExporter()
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
@@ -560,7 +560,6 @@ async def test_the_session_span_records_cost_and_no_content():
     assert attributes["demo_guide_connection_id"] == CONNECTION_ID
     assert attributes["end_reason"] == "ended_by_visitor"
     assert "operation.cost" in attributes
-    assert not any(isinstance(value, str) and ("Bye" in value or GOODBYE_TEXT in value) for value in attributes.values())
     assert tour.rails.closed
     await tour.close()
 
@@ -648,6 +647,8 @@ async def test_finished_work_gets_its_walkthrough(tour):
     moves = [(method, payload) for _, method, payload in tour.rpc_calls]
     assert moves == [("guide.highlight", {"anchor": "resume-draft"}), ("guide.press", {"anchor": "resume-save"})]
     for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
+        if line is None:
+            continue  # the save press says nothing
         [said] = tour.told(line)
         assert said["tool_choice"] == "none"
 
@@ -739,7 +740,6 @@ async def test_a_walkthrough_press_that_fails_ends_it_with_a_line(tour):
     await tour.start()
     tour.ctx.room.local_participant.answers.extend([
         json.dumps({"ok": True, "page": "job_resume_write"}), json.dumps({"ok": True, "visible": True}),  # stop start
-        json.dumps({"ok": True, "visible": True}),  # the walkthrough's highlight
         json.dumps({"ok": False, "error": "The resume-start-writing button isn't on screen."}),
     ])
     tour.runner._job_title = "Data Analyst"
@@ -747,7 +747,7 @@ async def test_a_walkthrough_press_that_fails_ends_it_with_a_line(tour):
     [failed] = [request for request in tour.llm.requests
                 if any(text and STEP_FAILED in text for text in request["texts"])]
     assert failed["tool_choice"] == "none"
-    assert not tour.told(STOP_WALKTHROUGHS["job_resume"][1][2])  # the press's own line is not said
+    assert not tour.told(STOP_WALKTHROUGHS["job_resume"][0][2])  # the press's own line is not said
 
 
 @with_tour
@@ -937,6 +937,20 @@ async def test_a_visitor_turn_with_no_words_gets_no_reply(tour):
 
 
 @with_tour
+async def test_a_visitor_turn_of_only_filler_gets_no_reply(tour):
+    await tour.start()
+    agent, empty = tour.session.current_agent, llm.ChatMessage(role="user", content=[""])
+    for filler in ("Okay.", "Thank you.", "you", "Mm-hm, yeah."):
+        visitor_turn(tour, filler)  # backchannel, or what transcription makes of a cough
+        with pytest.raises(StopResponse):
+            await agent.on_user_turn_completed(llm.ChatContext(), empty)
+    for question in ("Next.", "Okay, what's gap analysis?"):
+        visitor_turn(tour, question)
+        await agent.on_user_turn_completed(llm.ChatContext(), empty)  # replied to
+    assert not await tour.runner.visitor_said_words("Okay, thanks.")  # typed or already known text too
+
+
+@with_tour
 async def test_a_visitor_turn_waits_for_its_transcript(tour):
     await tour.start()
     tour.runner.on_visitor_transcribed(transcribed("An earlier question."))
@@ -1095,7 +1109,7 @@ async def test_a_pause_silences_the_guide_and_holds_its_walkthrough_until_resume
     assert resumed["tool_choice"] == "none"
     assert tour.screen_moves() == [("guide.highlight", {"anchor": "resume-draft"}), ("guide.press", {"anchor": "resume-save"})]
     for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
-        assert len(tour.told(line)) == 1
+        assert line is None or len(tour.told(line)) == 1
 
 
 @with_tour
@@ -1118,7 +1132,7 @@ async def test_a_step_a_pause_cut_off_is_done_again_but_a_press_never_twice(tour
     assert steps == ["resume-draft", "resume-draft", "resume-save"]  # the highlight again, the press once
     assert [method for method, _ in tour.screen_moves()] == ["guide.highlight", "guide.highlight", "guide.press"]
     for _, _, line in WORK_WALKTHROUGHS["tailor_resume", "completed"]:
-        assert tour.told(line)
+        assert line is None or tour.told(line)
 
 
 @with_tour

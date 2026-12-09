@@ -56,7 +56,7 @@ def test_production_task_and_synthetic_dataset(monkeypatch):
         entries=[],
         incomplete=False,
     )
-    with trace_ai_task(task, task_usage=task_usage), eval_run(
+    with trace_ai_task(task, attempt=2, task_usage=task_usage), eval_run(
         "synthetic-dataset", metadata={"model": "test"}
     ):
         dataset = Dataset(
@@ -77,6 +77,7 @@ def test_production_task_and_synthetic_dataset(monkeypatch):
     )
     task_span = next(span for span in finished if span.name == "ai_task.parse_resume")
     assert task_span.attributes["cost_incomplete"] is False
+    assert task_span.attributes["attempt"] == 2
     assert any("embed" in span.name for span in finished)
     assert any(span.attributes.get("score_value") == 1.0 for span in finished)
     calls = []

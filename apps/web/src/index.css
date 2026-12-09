@@ -341,7 +341,8 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
 .page-heading p { margin-top: 12px; max-width: 65ch; color: var(--muted-foreground); font-size: 16px; line-height: 1.55; }
 .page-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 /* Focus mode: during a live interview the band shrinks to one way out. */
-.workspace.is-focused .workspace-content { max-width: 1180px; padding-top: 32px; }
+/* The interview room uses the full workspace width so the question, answer and examples fit without scrolling. */
+.workspace.is-focused .workspace-content { padding-top: 24px; }
 .workspace.is-focused .page-heading { padding-bottom: 16px; }
 .workspace.is-focused .page-heading p { display: none; }
 .focus-bar { position: sticky; top: 0; z-index: 30; display: flex; align-items: center; justify-content: space-between; gap: 16px; height: 52px; padding: 0 48px; background: var(--band); color: var(--band-foreground); }

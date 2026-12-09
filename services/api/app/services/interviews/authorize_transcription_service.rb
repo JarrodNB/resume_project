@@ -4,6 +4,8 @@ require "digest"
 
 module Interviews
   class AuthorizeTranscriptionService < ApplicationService
+    MAX_CAPTURES_PER_PROMPT = 6
+
     def initialize(interview:, question_id:, expected_revision:, retry_operation_id: nil)
       @interview, @question_id, @revision = interview, question_id, expected_revision
       @retry_operation_id = retry_operation_id
@@ -35,7 +37,11 @@ module Interviews
           .where(interview_sessions: { user_id: @interview.user_id }, status: "streaming")
           .where("interview_transcription_captures.expires_at > ?", Time.current)
         next failure("Another transcription is already active") if active.exists?
-        next failure("This question reached its streaming capture limit") if captures.where(question: question).count >= 6
+        # The cap is per prompt (each follow-up, retry or next question bumps the revision), so
+        # earlier turns on the same question never use up the starts the current prompt needs.
+        if captures.where(question: question, expected_revision: @revision).count >= MAX_CAPTURES_PER_PROMPT
+          next failure("This prompt reached its live transcription limit. Type your answer or use recorded transcription.")
+        end
         root = @interview.operations.preparation.first&.ai_task
         allowance = AiUsage::CheckAiTaskAllowanceService.call(user: @interview.user, existing_task: root, interview: true)
         next allowance unless allowance.success?

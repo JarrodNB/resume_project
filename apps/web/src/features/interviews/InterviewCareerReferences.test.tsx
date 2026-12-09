@@ -199,3 +199,15 @@ it('retries an unconfirmed resume refresh even when saved guidance is complete a
   expect(await screen.findByText(body)).toBeInTheDocument()
   expect(retryResult).toHaveBeenCalledOnce()
 })
+it('keeps a failed search retryable while feedback is on screen, without searching on its own', async () => {
+  const retry = requestMock(true, 2)
+  const result = vi.fn(() => retry.result)
+  renderPage({ path: '/test', url: '/test', mocks: [{ ...retry, result }, taskMock('FAILED'), taskMock('COMPLETED', 'task-2')],
+    element: <InterviewCareerReferences ownerId="owner" interviewId="interview" message={{ ...message, careerReferences: { ...saved, status: 'failed' } }} disabled={false} paused /> })
+  const button = await screen.findByRole('button', { name: 'Retry career examples' })
+  expect(button).toBeEnabled()
+  expect(result).not.toHaveBeenCalled()
+  fireEvent.click(button)
+  expect(await screen.findByText(body)).toHaveAttribute('aria-hidden', 'true')
+  expect(result).toHaveBeenCalledOnce()
+})

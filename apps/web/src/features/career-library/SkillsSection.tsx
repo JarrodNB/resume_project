@@ -16,7 +16,7 @@ export function SkillsSection({ skills }: { skills: CategorizedSkill[] }) {
 
   return (
     <>
-      <LibrarySection sectionId={LIBRARY_SECTION_ANCHORS.skills} title="Skills" count={skills.length} emptyText="No skills yet." addLabel="Add skill" onAdd={() => setEditing('new')}>
+      <LibrarySection sectionId={LIBRARY_SECTION_ANCHORS.skills} tourAnchor="library-skills" title="Skills" count={skills.length} emptyText="No skills yet." addLabel="Add skill" onAdd={() => setEditing('new')}>
         <SkillList skills={skills} onEdit={setEditing} />
       </LibrarySection>
       <SkillFormDialog open={editing !== null} skill={editing === 'new' ? null : editing} onOpenChange={(open) => !open && setEditing(null)} />

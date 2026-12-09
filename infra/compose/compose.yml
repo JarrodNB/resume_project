@@ -11,6 +11,7 @@
 #   - ai-http: FastAPI app for interactive AI execution
 #   - ai-mcp: internal MCP tool server
 #   - ai-live: LiveKit Agents worker that runs live interviews (connects out to LiveKit Cloud)
+#   - ai-demo-guide: LiveKit Agents worker for the demo accounts' voice guide (same image, same LiveKit project)
 #   - redis: AI streaming buffer
 #   - web: static web app
 #   - landing: static landing page
@@ -221,6 +222,24 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      api:
+        condition: service_healthy
+
+  ai-demo-guide:
+    # The demo accounts' voice guide: a second LiveKit Agents worker from the same image, on the same
+    # LiveKit Cloud project and keys as ai-live. It connects out to LiveKit, OpenAI and Rails, reads no
+    # database and needs no published port. It keeps no warm job process (IDLE_PROCESSES in
+    # services/ai/demo_guide/worker.py), so idle it is one small Python process.
+    <<: *ai
+    command: python -m livekit.agents start demo_guide/worker.py
+    environment:
+      INTERVIEW_RAILS_ORIGIN: http://api:3000
+      LOGFIRE_ENVIRONMENT: production
+    # Drained like ai-live by restart-changed-services.sh. On SIGTERM it takes no new tours and waits
+    # for running ones, for at most 30 minutes (DRAIN_SECONDS in demo_guide/worker.py: the 25-minute
+    # wall-clock cap plus a margin). The grace period only matters for a manual stop or down.
+    stop_grace_period: 31m
+    depends_on:
       api:
         condition: service_healthy
 

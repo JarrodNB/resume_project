@@ -1,8 +1,17 @@
-/** The Plan & billing link appears only for a plan-ended code. */
+/** The Plan & billing link appears only for a plan-ended code, and never for a demo account. */
+import type { ReactNode } from 'react'
 import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { AuthContext } from '@/features/auth/authContext'
 import { MutationErrorAlert, PlanEndedFailureLink } from './PlanBillingLink'
+
+function AsDemoUser({ children }: { children: ReactNode }) {
+  return <AuthContext value={{
+    user: { id: '9', email: 'demo-9@demo.invalid', name: null, demoExpiresAt: '2026-12-05T12:00:00Z' }, csrfToken: 'csrf',
+    signIn: vi.fn(), startDemo: vi.fn(), signUp: vi.fn(), signOut: vi.fn(), expireSession: vi.fn(), signedOut: false, demoEnded: false,
+  }}><MemoryRouter>{children}</MemoryRouter></AuthContext>
+}
 
 describe('MutationErrorAlert', () => {
   it('links to billing when the mutation returned PLAN_ENDED', () => {
@@ -24,6 +33,17 @@ describe('PlanEndedFailureLink', () => {
     rerender(<MemoryRouter><PlanEndedFailureLink failureCode="execution_failed" /></MemoryRouter>)
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
     rerender(<MemoryRouter><PlanEndedFailureLink failureCode={null} /></MemoryRouter>)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+  })
+})
+
+describe('for a demo account', () => {
+  it('says the demo hit its AI limit instead of linking to billing', () => {
+    const { rerender } = render(<AsDemoUser><MutationErrorAlert errors={['Out of AI use.']} errorCode="PLAN_ENDED" /></AsDemoUser>)
+    expect(screen.getByText('This demo has reached its AI limit for now.')).toBeInTheDocument()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    rerender(<AsDemoUser><PlanEndedFailureLink failureCode="plan_ended" /></AsDemoUser>)
+    expect(screen.getByText('This demo has reached its AI limit for now.')).toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 })

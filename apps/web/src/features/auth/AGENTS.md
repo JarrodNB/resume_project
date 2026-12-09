@@ -7,7 +7,9 @@ Sign-up, sign-in, sign-out against Rails REST endpoints (`/auth/*`), and cookie-
 ## Contents
 
 - `authApi.ts` — credentialed REST calls and safe session/bootstrap responses
-- `authContext.ts`, `AuthProvider.tsx`, `useAuth.ts` — session context and actions
+- `authContext.ts`, `AuthProvider.tsx`, `useAuth.ts` — session context and actions (`startDemo` opens a
+  demo link with the same session switch as `signIn`; the page lives in `features/demo/`; `demoEnded` is true
+  after a demo session ended without a sign-out, until the next sign-in or page load)
 - `RequireAuth.tsx` — `RequireAuth` (signed-in routes) and `RequireSignedOut` (auth pages)
 - `SignInPage.tsx`, `SignUpPage.tsx`, `AuthForm.tsx`, `AuthPageShell.tsx` — pages and UI
 - `TurnstileWidget.tsx` — Cloudflare's sign-up bot check; tokens work once, so remount after a failed submit

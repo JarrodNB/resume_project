@@ -832,22 +832,15 @@ span (IDs only: `interview_id` and `live_connection_id`, then `user_id` and `ai_
 connection's live conversation bill task, once the claim returns them, plus `prompt_version`) and
 runs the session inside it, and
 the worker routes LiveKit Agents' own OpenTelemetry spans to the same tracer provider
-(`livekit.agents.telemetry.set_tracer_provider(..., allow_pii=False)`). `live_interviews/telemetry.py`
-drops content before any exporter: every `lk.pii.*` attribute (transcripts, chat context,
-instructions, response text, tool arguments and output, RPC payloads, room name, participant
-identity), the GenAI content attributes (`gen_ai.input.messages`, `gen_ai.output.messages`,
-`gen_ai.system_instructions`, tool call arguments/results, prompt variables and similar), the
-GenAI message events, and exception messages and stack traces. LiveKit's own PII switch does
-nothing here because Logfire's tracer provider is a proxy, so this processor is what keeps
-content out. Spans from LiveKit's own tracer (scope `livekit*`) are cleaned by an allowlist
-instead: they keep only known-safe keys (counts, durations and timings, model and provider names,
-tool names, LiveKit and our IDs, states, error types; `LIVEKIT_SAFE_ATTRIBUTES` and
-`LIVEKIT_SAFE_PREFIXES`) on the span and its events, so a content key a LiveKit upgrade adds is
-dropped by default. Our own spans keep the blocklist behaviour above. The interview ID key avoids
-the word `session`, because Logfire's default scrubbing masks values whose key mentions it. At shutdown the root records the session's known provider cost
+(`livekit.agents.telemetry.set_tracer_provider(..., allow_pii=True)`, in
+`live_interviews/telemetry.py`). Traces keep what was said, so one trace shows the whole
+conversation: LiveKit's spans carry the candidate's transcripts, the interviewer's instructions and
+replies, tool arguments and output, and RPC payloads. The shared processors in
+`telemetry/tracing.py` still mask known contact details. The demo guide traces the same way under its
+`demo_guide.session` root. At shutdown the root records the session's known provider cost
 (`provider_cost_microdollars`, and `operation.cost` in US dollars: the realtime model and
 transcription; the interviewer's tool calls are ordinary realtime tokens) and the worker
-flushes. LiveKit's tool spans keep the tool name but never its arguments or output.
+flushes. 
 
 ### Begin and active-turn interfaces
 

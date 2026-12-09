@@ -45,7 +45,7 @@ class RailsCallbackTransport:
 
     def __init__(self, origin: str, secret: str, *, transport=None, max_body_bytes=512_000,
                  namespace="interviews"):
-        if namespace not in {"interviews", "chat"}:
+        if namespace not in {"interviews", "chat", "demo_guide"}:
             raise ValueError("Unknown execution namespace")
         self._namespace = namespace
         parsed = urlsplit(origin)

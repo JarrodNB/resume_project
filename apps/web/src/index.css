@@ -325,6 +325,84 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .security-password-section input { font-size: 16px; }
 }
 .workspace-body { min-width: 0; }
+/* Demo accounts: a quiet note under the signage, plain ink (it is not a signal). */
+.demo-banner { padding: 10px 48px; background: var(--background); border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.demo-banner p { max-width: 1344px; margin: 0 auto; }
+/* The demo voice guide: a quiet start strip under the demo banner, then a black bar fixed to the
+   bottom of the screen during the tour, so it stays put while the guide changes pages. Its blue top
+   rule and signal light (the AI line's color) make it the one thing on screen that is talking. */
+.demo-guide-start { padding: 10px 48px; background: var(--background); border-bottom: 1px solid var(--border); color: var(--muted-foreground); font-size: 14px; line-height: 1.5; }
+.demo-guide-start-inner, .demo-guide-start > p { max-width: 1344px; margin: 0 auto; }
+.demo-guide-start-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+.demo-guide-error { margin-top: 6px !important; color: var(--signal-action-text); }
+.demo-guide-notice { margin-top: 6px !important; }
+.demo-guide-bar { position: fixed; inset: auto 0 0; z-index: 40; padding: 14px 48px calc(14px + env(safe-area-inset-bottom)); background: var(--band); color: var(--band-foreground); border-top: 4px solid var(--signal-ai); box-shadow: 0 -8px 24px rgb(0 0 0 / 0.18); animation: demo-guide-bar-in 240ms cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes demo-guide-bar-in { from { transform: translateY(100%); } }
+.demo-guide-bar-inner { display: flex; align-items: center; gap: 18px; max-width: 1344px; min-height: 52px; margin: 0 auto; }
+/* The signal light: hollow while connecting, then lit by what the guide is doing. */
+.demo-guide-signal { position: relative; flex: none; width: 18px; height: 18px; border: 3px solid var(--band-foreground); border-radius: 50%; }
+.demo-guide-bar[data-activity=speaking] .demo-guide-signal { background: var(--signal-ai); border-color: var(--band-foreground); }
+.demo-guide-bar[data-activity=speaking] .demo-guide-signal::after { content: ""; position: absolute; inset: -9px; border: 2px solid var(--signal-ai); border-radius: 50%; animation: demo-guide-pulse 1.2s ease-out infinite; }
+.demo-guide-bar[data-activity=thinking] .demo-guide-signal { background: var(--signal-wait); }
+.demo-guide-bar[data-activity=listening] .demo-guide-signal { background: var(--signal-done); }
+@keyframes demo-guide-pulse { from { transform: scale(0.6); opacity: 1; } to { transform: scale(1.25); opacity: 0; } }
+.demo-guide-line { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 17px; line-height: 1.4; }
+.demo-guide-label { flex: none; color: var(--band-muted); font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.demo-guide-line p { min-width: 0; color: var(--band-foreground); font-weight: 600; }
+.demo-guide-line p:empty { display: none; }
+/* Two lines tall; GuideWords keeps it scrolled to the newest words and fades the older ones at the top. */
+.demo-guide-words { max-height: calc(2 * 1.4em); overflow: hidden; scroll-behavior: smooth; overflow-wrap: anywhere; color: var(--band-foreground) !important; font-weight: 500 !important; }
+.demo-guide-words[data-overflowing] { -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 0.9em); mask-image: linear-gradient(to bottom, transparent 0, #000 0.9em); }
+.demo-guide-actions { display: flex; flex: none; align-items: center; gap: 6px; }
+.demo-guide-actions [data-slot=button] { height: 36px; }
+.demo-guide-actions-rule { width: 1px; height: 22px; margin-inline: 6px; background: rgb(255 255 255 / 0.22); }
+.demo-guide-actions [data-slot=button][data-variant=ghost] { color: var(--band-foreground); }
+.demo-guide-actions [data-slot=button][data-variant=ghost]:hover { background: rgb(255 255 255 / 0.14); color: var(--band-foreground); }
+/* Next is the bar's main control: solid white, so it reads as the way on. */
+.demo-guide-actions [data-guide-next] { background: var(--band-foreground); border-color: var(--band-foreground); color: var(--band); font-weight: 700; }
+.demo-guide-actions [data-guide-next]:hover { background: var(--band-muted); border-color: var(--band-muted); color: var(--band); }
+/* While paused, Resume is the way on, so it takes the solid style and Next steps back. */
+.demo-guide-bar[data-activity=paused] .demo-guide-actions [data-guide-resume] { background: var(--signal-ai); border-color: var(--signal-ai); color: var(--band-foreground); font-weight: 700; }
+.demo-guide-bar[data-activity=paused] .demo-guide-actions [data-guide-next] { background: transparent; color: var(--band-foreground); }
+.demo-guide-bar[data-activity=paused] .demo-guide-signal { border-style: dashed; }
+.demo-guide-actions [data-slot=button]:focus-visible { outline: 2px solid var(--band-foreground); outline-offset: 2px; box-shadow: none; }
+.demo-guide-note { max-width: 1344px; margin: 6px auto 0; padding-left: 36px; color: var(--band-muted); font-size: 13px; }
+/* The sound prompt: the first click browsers need before the guide can be heard. */
+.demo-guide-prompt { max-width: min(440px, calc(100% - 32px)) !important; gap: 20px !important; padding: 24px !important; border-top: 6px solid var(--signal-ai); border-radius: 12px; }
+.demo-guide-prompt-kicker { display: flex; align-items: center; gap: 10px; color: var(--muted-foreground); font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; }
+.demo-guide-prompt-kicker .demo-guide-signal { width: 14px; height: 14px; border-width: 3px; border-color: var(--foreground); background: var(--signal-ai); }
+.demo-guide-prompt-title { font-family: "Archivo Variable", "Helvetica Neue", Arial, sans-serif; font-size: 24px; font-weight: 800; letter-spacing: -0.02em; line-height: 1.1; }
+.demo-guide-prompt-stops { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--border); }
+.demo-guide-prompt-stops li { display: flex; align-items: center; gap: 12px; padding: 10px 0; font-size: 15px; font-weight: 600; }
+.demo-guide-prompt-stops li + li { border-top: 1px solid var(--border); }
+.demo-guide-prompt-stops span { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--foreground); color: var(--background); font-size: 12px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.demo-guide-prompt-hint { display: flex; align-items: flex-start; gap: 8px; color: var(--muted-foreground); font-size: 13px; line-height: 1.45; }
+.demo-guide-prompt-hint svg { flex: none; width: 16px; height: 16px; margin-top: 1px; }
+.demo-guide-prompt-actions { align-items: center; }
+.demo-guide-prompt-actions [data-slot=button] { height: 44px; }
+@media (max-width: 639px) { .demo-guide-prompt-actions [data-slot=button] { width: 100%; } }
+@media (prefers-reduced-motion: reduce) {
+  .demo-guide-bar { animation: none; }
+  .demo-guide-bar[data-activity=speaking] .demo-guide-signal::after { animation: none; opacity: 0; }
+}
+/* Keep the page's last lines clear of the fixed bar. */
+.workspace:has(.demo-guide-bar) { padding-bottom: 112px; }
+/* What the guide is pointing at: the same gap-and-ring as a job's current stop, a little heavier. */
+.tour-highlight { outline: 3px solid var(--rule-strong) !important; outline-offset: 3px; box-shadow: 0 0 0 3px var(--background) !important; border-radius: 4px; scroll-margin: 96px 16px; }
+/* On the black band (and inside its sideways-scrolling row) the ring sits inside the link in white. */
+.band-nav-link.tour-highlight { outline-color: var(--band-foreground) !important; outline-offset: -6px; box-shadow: none !important; }
+@media (max-width: 1199px) { .demo-guide-start, .demo-guide-bar { padding-inline: 28px; } }
+@media (max-width: 899px) { .demo-guide-start, .demo-guide-bar { padding-inline: 24px; } }
+@media (max-width: 599px) {
+  .demo-guide-start, .demo-guide-bar { padding-inline: 16px; }
+  .demo-guide-bar-inner { flex-wrap: wrap; gap: 8px 10px; }
+  .demo-guide-line { flex-basis: calc(100% - 36px); font-size: 16px; }
+  .demo-guide-actions { width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+  .demo-guide-action-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .demo-guide-actions-rule { display: none; }
+  .demo-guide-note { padding-left: 0; }
+  .workspace:has(.demo-guide-bar) { padding-bottom: 168px; }
+}
 /* A section's own pages sit in a plain tab row under the band. */
 /* A section's own pages: a gray platform strip under the band, so the second level of
    navigation reads as part of the signage instead of fading into the page. */
@@ -860,6 +938,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .workspace-content { padding: 36px 28px 64px; }
   .signage-band-inner { padding: 0 28px; gap: 28px; }
   .section-tabs { padding: 0 28px; }
+  .demo-banner { padding-inline: 28px; }
   .auth-introduction { padding: 40px 32px; }
   .auth-message h1 { font-size: 2.75rem; }
 }
@@ -873,6 +952,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .band-nav-link { padding: 4px 12px 0; font-size: 14px; }
   .account-menu-trigger { max-width: 200px; }
   .section-tabs { gap: 24px; height: 48px; padding: 0 24px; }
+  .demo-banner { padding-inline: 24px; }
   .section-tabs-label { display: none; }
   .page-heading { gap: 20px; padding-bottom: 24px; }
   .page-heading h1 { font-size: 2rem; }
@@ -887,6 +967,7 @@ button, a, input, textarea, select { -webkit-tap-highlight-color: transparent; }
   .signage-band-inner { padding: 0 16px; }
   .band-nav { margin: 0 -16px; padding: 0 4px; }
   .section-tabs { padding: 0 16px; }
+  .demo-banner { padding-inline: 16px; }
   .account-menu-email { display: none; }
   .account-menu-icon { display: block; }
   .account-menu-trigger { padding: 0; width: 44px; justify-content: center; }

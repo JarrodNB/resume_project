@@ -2,7 +2,7 @@
  * Description: Route table for the web app (shared by the browser router and tests).
  * Index:
  *   - unknown URLs: NotFoundPage inside AppLayout when signed in (signed-out visitors are sent to sign in by RequireAuth)
- *   - appRoutes: public auth and legal pages (`/privacy`, `/terms`, `/account-deleted`), then signed-in pages inside AppLayout grouped as Chat, Jobs, Library, and Practice
+ *   - appRoutes: public auth and legal pages (`/privacy`, `/terms`, `/account-deleted`), the `/demo/:code` demo link, then signed-in pages inside AppLayout grouped as Chat, Jobs, Library, and Practice
  *     (one saved job is a workspace with Fit, Resume, Study, Interview, and Posting tabs),
  *     plus redirects that keep old bookmarks (`/job-board`, `/import`, `/interview-prep`, `/interviews`) working
  */
@@ -18,6 +18,8 @@ import { ForgotPasswordPage } from '@/features/auth/ForgotPasswordPage'
 import { PasswordUpdatePage, PasswordUpdatedPage } from '@/features/auth/PasswordUpdatePage'
 import { AccountDeletedPage } from '@/features/account/AccountDeletedPage'
 import { BillingPage } from '@/features/billing/BillingPage'
+import { DemoAccountGate } from '@/features/demo/DemoAccountGate'
+import { DemoStartPage } from '@/features/demo/DemoStartPage'
 import { PrivacyPolicyPage } from '@/features/legal/PrivacyPolicyPage'
 import { TermsPage } from '@/features/legal/TermsPage'
 import { ChatPage } from '@/features/chat/ChatPage'
@@ -47,6 +49,7 @@ export const appRoutes: RouteObject[] = [
   { path: '/account-deleted', element: <AccountDeletedPage /> },
   { path: '/privacy', element: <PrivacyPolicyPage /> },
   { path: '/terms', element: <TermsPage /> },
+  { path: '/demo/:code', element: <DemoStartPage /> },
   {
     element: <RequireSignedOut />,
     children: [
@@ -60,8 +63,8 @@ export const appRoutes: RouteObject[] = [
       {
         element: <AppLayout />,
         children: [
-          { path: '/account/security', element: <PasswordUpdatePage change /> },
-          { path: '/account/billing', element: <BillingPage /> },
+          { path: '/account/security', element: <DemoAccountGate title="Account security"><PasswordUpdatePage change /></DemoAccountGate> },
+          { path: '/account/billing', element: <DemoAccountGate title="Plan & billing"><BillingPage /></DemoAccountGate> },
           { index: true, element: <HomePage /> },
           { path: '/chat/:id?', element: <ChatPage /> },
           { path: '/library', element: <CareerLibraryPage /> },

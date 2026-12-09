@@ -10,8 +10,8 @@ applications, interviews, contacts, goals.
 Rails (API mode), PostgreSQL with pgvector (`neighbor` gem), graphql-ruby, Devise + Rails sessions
 auth, Shoryuken (SQS) for publishing AI jobs and consuming results, ActionCable with Solid Cable
 for GraphQL subscriptions, the official `openai` gem for career-library and interview Q&A embeddings only.
-`livekit-server-sdk` signs live interview room join tokens only (`Interviews::JoinLiveService`);
-Rails never calls the LiveKit API.
+`livekit-server-sdk` signs LiveKit room join tokens only (live interviews, `Interviews::JoinLiveService`,
+and the demo voice guide, `Demo::JoinGuideService`); Rails never calls the LiveKit API.
 
 ## Local Rules
 
@@ -53,7 +53,10 @@ Configuration must work in Docker development and production. Preserve owned dat
   question-specific interview embedding sync, account email); run `bin/jobs` separately
 - `db/` — migrations and schema (UUID primary keys)
 - `spec/` — RSpec specs and FactoryBot factories
-- `config/routes.rb` — `/auth/*` (REST, cookie sessions, including `DELETE /auth/account`), `/graphql`, `/up`.
+- `config/routes.rb` — `/auth/*` (REST, cookie sessions, including `DELETE /auth/account` and
+  `POST /auth/demo`), `/graphql`, `/up`, and the service-authenticated `/internal/*` callbacks
+  (including `/internal/demo_guide/connections/:id/{claim,heartbeat,tour_stop,finish}` for the
+  demo voice guide agent, see `docs/architecture/demo-guide.md`).
   Retention, deletion and export rules: `docs/architecture/privacy-and-data.md`
 - `config/initializers/devise.rb` — Devise settings; `session_store.rb` — session serialization;
   `cors.rb` — explicit credentialed origins
@@ -71,7 +74,9 @@ Configuration must work in Docker development and production. Preserve owned dat
   AI worker's `embedding_model` / `embedding_dimensions`
 - `lib/tasks/career_library_embeddings.rake` — `career_library:sync_embeddings` backfills every
   user's library embeddings (only new or changed entries call OpenAI)
-- `config/initializers/rack_attack.rb` — request throttles (sign-in, sign-up, GraphQL) on
+- `lib/tasks/demo.rake` — `demo:create_invite`, `demo:list_invites`, `demo:deactivate_invite` for demo
+  links (see `docs/architecture/demo-guide.md`)
+- `config/initializers/rack_attack.rb` — request throttles (sign-in, sign-up, demo, GraphQL) on
   `Rails.cache`; JSON 429 responses
 - `config/cable.yml` — Solid Cable in development and production (own `cable` database)
 - `lib/ai_reader_access.rb` + `lib/tasks/ai_reader_access.rake` — `db:grant_ai_reader_access`

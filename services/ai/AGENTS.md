@@ -184,13 +184,30 @@ skip it. Export indexes are not required.
   receipts, answers captured by order); it checks structure and limits only and never judges what
   the candidate meant. Also: prose instruction builder, Rails client, report types (`reports.py`),
   an ordered LiveKit-free reporter (`reporter.py`: order, resends, heartbeat usage), usage pricing
-  and content-free tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
+  and full-content tracing (`worker.py` is the entrypoint). The realtime speech uses the LiveKit
   OpenAI realtime plugin rather than Pydantic AI, with LiveKit function tools; this is the
   approved live speech exception. LiveKit takes the candidate's turns on the worker (Silero VAD,
   the candidate's silence length, adaptive interruption) with OpenAI's turn detection off. Tests
   drive a real `AgentSession` in text mode with a scripted model (`tests/live_interview_fakes.py`);
   `evals/run_live_interviewer_evals.py` checks real tool choice (see
   docs/architecture/interview-sessions.md, "Live conversation mode").
+- `demo_guide/` — the `ai-demo-guide` LiveKit Agents worker: a model-led voice guide that tours demo
+  accounts through the app (docs/architecture/demo-guide.md, "Phase 2 contract"). Same realtime and
+  transcription models, VAD turn-taking, usage pricing (`live_interviews/usage.py`) and full-content
+  tracing as live interviews, but its own small code: `agent.py` (runner, tools, `run_demo_guide`),
+  `screen_tools.py` (the contract's page/anchor allowlists, exact RPC payloads, answers turned into
+  short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `work_updates.py` (the
+  browser's `guide.work_update` words and repeat check; phase 3), `visitor_controls.py` (the
+  `guide.pause`/`guide.resume` requests; phase 4), `reporter.py` (one ordered
+  queue for heartbeats, tour stops and the finish), `client.py` (the four `/internal/demo_guide/`
+  calls) and `worker.py`. Tools `go_to`/`highlight`/`describe_screen` call the visitor's
+  `guide.*` RPC methods; failures and timeouts become a sentence and the tour goes on. `next_stop`
+  records the stop and swaps in that stop's instructions; `end_tour` hands the goodbye to code. The
+  conversation is cut back at each stop and past a cap. Reads no database. Like live interviews it is a
+  live speech exception: the visitor's speech and the browser's screen text are not screened; screen
+  text is cleaned of brackets, capped and labelled as page text, not instructions.
+  `evals/run_demo_guide_evals.py` checks navigation and fact-sheet answers. Tests drive a real text-mode `AgentSession`
+  (`tests/demo_guide_fakes.py`); real voice behaviour needs a live check.
 - `mcp_tools/` — the standalone `ai-mcp` MCP tool server (streamable HTTP, token auth, read-only) and the generic client agents use to call it; each tool's server and client halves share one file (see `mcp_tools/AGENTS.md`)
 
 - `mcp_tools/interview_questions.py` lists active saved practice questions with answer/feedback status and signed question references, and reads one referenced question with its answer and current feedback, with caller-owned screening.

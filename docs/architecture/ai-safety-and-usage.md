@@ -25,8 +25,11 @@ The check runs these in order and fails with the first one that applies:
    and reports it with attempt reports, including unsuccessful attempts. Missing provider usage or prices
    makes accounting incomplete; unknown costs do not block tasks below the cap. When the cap is
    reached the message is exactly "You've reached today's usage limit. Try again tomorrow."
-   Upgrading mid-day applies the paid cap against spend so far.
-3. **Site-wide daily budget** (trial users only; see below).
+   Upgrading mid-day applies the paid cap against spend so far. A demo account's cap
+   (`DEMO_ACCOUNT_AI_SPEND_CAP_USD`, fallback $0.50) instead covers everything since the demo
+   started, so a demo running across midnight gets no second allowance; it gets the same message.
+3. **Site-wide daily budget** (trial users only; see below). Demo accounts check the all-demo daily
+   budget instead.
 4. **Tasks per hour** (fallback 40, `AI_TASKS_PER_HOUR`): general tasks created in the last rolling hour.
 5. **Tasks in flight** (fallback 3, `AI_MAX_IN_FLIGHT_TASKS`): `queued` tasks from the last 15
    minutes (older ones are treated as stuck). Tasks waiting on the user's answer don't count.
@@ -43,7 +46,7 @@ question practice remains general AI. Every spoken stage still has its own durab
 usage records; only its session's hourly admission is shared. Legacy fixture operations also
 use the interview limits, retaining their existing individual hourly admissions. Live
 interviews add a hidden **live budget** in dollars of actual live cost (US$0.50 over the trial,
-US$1.00 a UTC day paid; US$0.20 left to start), never shown to users. It is live mode's only per-user limit: live
+US$1.00 a UTC day paid; US$0.20 left to start; none for demo accounts), never shown to users. It is live mode's only per-user limit: live
 conversation costs are recorded on their task and the ledger (and count toward the trial site-wide
 limit) but are left out of the hidden daily cap total, so a live session never blocks other AI work. See
 [time, live budget and heartbeats](interview-sessions.md#time-live-budget-and-heartbeats),
@@ -67,6 +70,13 @@ because they are billed, but they are not refused: they have no admission step a
 on them. The check runs under the user row lock, so the total is cached for 30 seconds and read
 through `created_at` indexes. Spend can overshoot by what's recorded during that time or by work
 already running, and unknown costs add nothing. Development-only unmetered interview testing skips this check too.
+
+Demo accounts ([demo guide](demo-guide.md)) don't count toward that budget and aren't refused by
+it. They have the **all-demo daily budget** instead (fallback $3.00, `DEMO_DAILY_AI_BUDGET_USD`):
+`AiUsage::DemoDailySpend` adds the same kinds of cost for demo accounts' rows created this UTC day,
+plus deleted demo accounts' totals (`DeletedAccountAiSpend.demo`). Once it is reached, demo accounts
+get the same site-limit refusal until midnight UTC; real trial users are unaffected. It is cached
+for 30 seconds like the site total.
 
 Separately, Rack::Attack throttles requests (`config/initializers/rack_attack.rb`): sign-in by
 IP and by email, sign-up by IP and by mailbox, session bootstrap by IP, and `/graphql` by persisted-session user and by IP. Throttled

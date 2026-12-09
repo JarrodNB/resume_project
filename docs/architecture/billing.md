@@ -48,8 +48,12 @@ purpose: no GraphQL field returns a cap or a spend amount, and the refusal messa
 ("You've reached today's usage limit. Try again tomorrow."). Showing them would let an attacker
 tune abuse to just under the limit. Upgrading mid-day applies the paid cap against today's spend so far.
 
+Demo accounts ([demo guide](demo-guide.md)) are on a trial that ends with the demo, but their cap
+covers the demo's whole 24-hour life instead of a UTC day: US$0.50 (`DEMO_ACCOUNT_AI_SPEND_CAP_USD`).
+
 The site-wide daily budget (`AI_SITE_DAILY_BUDGET_USD`) applies to **trial users only**. Paid
-users are skipped by the check. Tasks and embedding receipts keep whether they counted toward
+users are skipped by the check, and so are demo accounts: they have their own all-demo daily budget
+(`DEMO_DAILY_AI_BUDGET_USD`, default 3.00), so demo visits never pause AI for real trial users. Tasks and embedding receipts keep whether they counted toward
 the trial budget when created; upgrading or ending a subscription does not reclassify earlier usage.
 Existing receipts are backfilled from the subscription status at migration time because historical
 plan changes were not recorded. This ensures a wave of fake
@@ -58,10 +62,18 @@ signups cannot block paying customers.
 ## Live interview budget
 
 Live interviews have their own hidden budget, separate from the hidden daily cap: US$0.50 over
-the whole trial, US$1.00 per UTC day on a paid plan, none once the plan has ended
-(`Interviews::LiveAllowance`). It is spent by what live sessions actually cost, not by time, and
+the whole trial, US$1.00 per UTC day on a paid plan, none once the plan has ended and none for
+demo accounts (`Interviews::LiveAllowance`). It is spent by what live sessions actually cost, not by time, and
 users see nothing about it until it is reached. A new live interview needs US$0.20 left. See
 [time, live budget and heartbeats](interview-sessions.md#time-live-budget-and-heartbeats).
+
+## Demo guide allowance
+
+The demo voice guide has its own hidden allowance: US$0.60 over a demo account's life, counted from
+its `demo_guide_conversation` bills plus a conservative US$0.001 a second for agent time no
+heartbeat reported (`Demo::GuideAllowance`), and it also stops once the all-demo daily budget is
+spent. A demo account may open at most 5 guide rooms. Guide spend counts toward that all-demo budget
+but not toward the demo's US$0.50 cap for other AI work. See [the demo guide](demo-guide.md#limits-and-the-bill).
 
 ## Stripe
 
@@ -137,6 +149,8 @@ Set in `services/api/.env` (local) and `/opt/app/.env` (production); examples in
 | `STRIPE_WEBHOOK_SECRET` | Webhook signing secret (`whsec_...`) |
 | `TRIAL_DAILY_AI_SPEND_CAP_USD` | Trial daily cap, default 0.25 |
 | `PAID_DAILY_AI_SPEND_CAP_USD` | Paid daily cap, default 2.00 |
+| `DEMO_ACCOUNT_AI_SPEND_CAP_USD` | One demo account's cap over its whole life, default 0.50 |
+| `DEMO_DAILY_AI_BUDGET_USD` | All demo accounts' spend per UTC day, default 3.00 |
 
 Try it locally in Stripe test mode: see [Billing in Stripe test mode](../testing.md#billing-in-stripe-test-mode).
 

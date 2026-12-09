@@ -20,3 +20,4 @@ Synthetic YAML cases for the agent evaluation runners in the parent folder.
 - Keep labels and evaluation-only flags out of model prompts.
 
 - `chat_cases.yaml` — synthetic prior-summary continuity, rolling compaction, unsupported action and injection cases; evaluator metadata is not generation input.
+- `demo_guide_cases.yaml` — voice demo guide moments (stop, screen, the guide's last line, one scored step) with expected/forbidden tool calls and judge notes; labels are never shown to the guide.

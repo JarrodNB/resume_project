@@ -3,7 +3,8 @@
  * Changing these never requests microphone access or starts capture. They are remembered per account.
  * The turn-based room has its own controls because switching there can discard a recording in progress.
  * A live interview always listens and makes its own captions, so it shows only the silence length:
- * how long the candidate stays quiet before the interviewer replies.
+ * how long the candidate stays quiet before the interviewer replies. The Tap microphone choice carries
+ * the voice guide's `interview-mic-tap` anchor: the demo guide picks it before typing Maya's answers.
  */
 import { SetupRow, Switch } from './InterviewSetupControls'
 import type { TranscriptionMode } from './transcriptionCapture'
@@ -27,7 +28,7 @@ export function InterviewAnswerSettings({ microphone, canRecord, mode, changeMod
   return <div className="interview-answer-settings">
     {canRecord ? <>
       <SetupRow title="Microphone">
-        <Switch name="microphone" options={microphoneOptions} value={microphone.automatic ? 'automatic' : 'tap'} change={(value) => microphone.update({ automatic: value === 'automatic' })} />
+        <Switch name="microphone" options={microphoneOptions} value={microphone.automatic ? 'automatic' : 'tap'} change={(value) => microphone.update({ automatic: value === 'automatic' })} tourAnchors={{ tap: 'interview-mic-tap' }} />
         <p className="interview-setup-help">{microphone.automatic ? 'Opens when each question finishes playing.' : 'Tap the mic for each answer.'}</p>
       </SetupRow>
       {microphone.automatic && <SetupRow title="Thinking time">

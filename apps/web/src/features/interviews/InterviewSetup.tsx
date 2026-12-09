@@ -5,6 +5,10 @@
  * limit of its own: nothing about it shows until it is reached, then Live can't start and the reason shows,
  * then a settings step for how answers are captured, with the round summary beside Start interview.
  * Preparation saves the round choices before review. Settings stay local to this account.
+ * The next button (Continue to settings, then Start interview) carries the voice guide's
+ * `interview-start` anchor, so the guide can point at (and in the demo, press) whichever step is
+ * showing. Each setup row, the Short length and the answer settings carry anchors too, so the
+ * guide can walk through them.
  */
 import { useId, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@apollo/client/react'
@@ -15,6 +19,7 @@ import { MultiSelect } from '@/components/MultiSelect'
 import { useAuth } from '@/features/auth/useAuth'
 import { MutationErrorAlert } from '@/features/billing/PlanBillingLink'
 import { useStartInterview } from './useInterviewSession'
+import { useGuideWorkStatus } from '@/features/demo-guide/useGuideWork'
 import { useInterviewMicSettings } from './useInterviewMicSettings'
 import { InterviewAnswerSettings } from './InterviewAnswerSettings'
 import { SetupRow, Switch } from './InterviewSetupControls'
@@ -59,6 +64,8 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
   }
   const minutes = selected.length.description.split(' · ')[1]
   const busy = loading || pending
+  // The refusal itself is reported by useStartInterview; this keeps it in the guide's screen description.
+  useGuideWorkStatus('interview', null, step === 'settings' && error ? { status: 'refused' } : null)
   async function prepare() {
     if (submitting.current) return
     submitting.current = true; setPending(true)
@@ -78,10 +85,10 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
       : <h2 className="text-xl font-extrabold tracking-tight">How you’ll answer</h2>}
     <fieldset disabled={busy} className="interview-setup-fields">
       {step === 'round' ? <div className="interview-setup-panel">
-      <SetupRow title="Conversation"><Switch name="conversation" options={conversationModeOptions} value={conversationMode} change={(value) => setConversationMode(conversationModeChoice(value))} /><p className="interview-setup-help">{selected.conversationMode.description}</p></SetupRow>
-      <SetupRow title="Interview type"><Switch name="type" options={typeOptions} value={questionFormat} change={setQuestionFormat} /><p className="interview-setup-help">{selected.type.description}</p></SetupRow>
-      <SetupRow title="Difficulty"><Switch name="difficulty" options={difficultyOptions} value={difficulty} change={setDifficulty} /><p className="interview-setup-help">{selected.difficulty.description}</p></SetupRow>
-      <SetupRow title="Your interviewer"><div className="interview-setup-people">
+      <SetupRow title="Conversation" tourAnchor="interview-setup-conversation"><Switch name="conversation" options={conversationModeOptions} value={conversationMode} change={(value) => setConversationMode(conversationModeChoice(value))} /><p className="interview-setup-help">{selected.conversationMode.description}</p></SetupRow>
+      <SetupRow title="Interview type" tourAnchor="interview-setup-type"><Switch name="type" options={typeOptions} value={questionFormat} change={setQuestionFormat} /><p className="interview-setup-help">{selected.type.description}</p></SetupRow>
+      <SetupRow title="Difficulty" tourAnchor="interview-setup-difficulty"><Switch name="difficulty" options={difficultyOptions} value={difficulty} change={setDifficulty} /><p className="interview-setup-help">{selected.difficulty.description}</p></SetupRow>
+      <SetupRow title="Your interviewer" tourAnchor="interview-setup-interviewer"><div className="interview-setup-people">
         {interviewerOptions.map((option) => {
           const [name, role] = option.label.split(' — ')
           return <label className="interview-setup-person" key={option.value}>
@@ -92,9 +99,9 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
           </label>
         })}
       </div></SetupRow>
-      <SetupRow group={!live} title="Interview length">{live
+      <SetupRow group={!live} title="Interview length" tourAnchor="interview-setup-length">{live
         ? <p className="interview-setup-help">Live interviews have 5 questions · ~10 min. Follow-up questions may extend it.</p>
-        : <><div className="interview-setup-length"><Switch name="length" options={lengthOptions} value={String(questionCount)} change={(value) => setQuestionCount(Number(value))} />
+        : <><div className="interview-setup-length"><Switch name="length" options={lengthOptions} value={String(questionCount)} change={(value) => setQuestionCount(Number(value))} tourAnchors={{ '5': 'interview-length-short' }} />
           <span className="interview-setup-stops" aria-hidden="true">{Array.from({ length: questionCount + 1 }, (_, index) => <i key={index} />)}</span></div>
           <p className="interview-setup-help">{selected.length.description}. Follow-up questions may extend it.</p></>}</SetupRow>
       <SetupRow group={false} title={<label htmlFor={`${focusId}-trigger`} id={focusId}>Focus areas <span>(optional)</span></label>}><div className="interview-setup-focus">
@@ -103,7 +110,7 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
         <p className="interview-setup-help">Bias which questions you get. Leave this empty for a balanced round.</p>
       </div></SetupRow>
       </div> : <>
-      <InterviewAnswerSettings microphone={microphone} canRecord={canRecord} mode={transcriptionMode} changeMode={setTranscriptionMode} live={live} />
+      <div data-tour="interview-answer-settings"><InterviewAnswerSettings microphone={microphone} canRecord={canRecord} mode={transcriptionMode} changeMode={setTranscriptionMode} live={live} /></div>
       {canRecord && !live && <p className="interview-setup-help">You can always type or correct your answers. Mic access is requested only when an answer starts.</p>}
       </>}
     </fieldset>
@@ -112,8 +119,8 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
       {/* Distinct keys matter: React would otherwise reuse one DOM button and flip its type to
           "submit" mid-click, so the Continue click would also submit the form and start preparation. */}
       {step === 'round'
-        ? <Button key="continue" type="button" size="lg" className="min-h-11" disabled={liveBlocked} aria-describedby={liveBlocked ? liveRefusalId : undefined} onClick={() => setStep('settings')}>Continue to settings</Button>
-        : <Button key="start" type="submit" size="lg" className="min-h-11" disabled={busy || liveBlocked} aria-busy={busy} aria-describedby={liveBlocked ? liveRefusalId : undefined}>{busy ? 'Starting…' : 'Start interview'}</Button>}
+        ? <Button key="continue" type="button" size="lg" className="min-h-11" data-tour="interview-start" disabled={liveBlocked} aria-describedby={liveBlocked ? liveRefusalId : undefined} onClick={() => setStep('settings')}>Continue to settings</Button>
+        : <Button key="start" type="submit" size="lg" className="min-h-11" data-tour="interview-start" disabled={busy || liveBlocked} aria-busy={busy} aria-describedby={liveBlocked ? liveRefusalId : undefined}>{busy ? 'Starting…' : 'Start interview'}</Button>}
     </div>
     {liveBlocked && <p id={liveRefusalId} className="text-sm font-semibold text-destructive">{liveRefusal}</p>}
     {step === 'settings' && error && <MutationErrorAlert errors={[error]} errorCode={errorCode} />}

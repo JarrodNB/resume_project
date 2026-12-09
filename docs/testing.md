@@ -132,7 +132,11 @@ or agent behavior changes, for example:
 ```bash
 docker compose run --rm ai-worker python -m evals.run_library_retrieval_evals
 docker compose run --rm ai-worker python -m evals.run_interview_questions_evals
+docker compose run --rm ai-demo-guide python -m evals.run_demo_guide_evals   # voice demo guide
 ```
+
+The live interviewer and demo guide runners also take `--offline`, which checks their fixtures and
+evaluators with no provider calls.
 
 These evaluations call external providers and incur charges. Configure credentials in
 ignored environment files first; generative evals also need TypeSafe screening credentials.

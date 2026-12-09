@@ -350,7 +350,7 @@ def test_fetch_trace_shows_where_a_timed_out_attempt_stopped(public_dns, exporte
     assert redirect.attributes["status_code"] == 302
     assert redirect.attributes["redirect_host"] == "careers.company.com"
     assert timed_out.attributes["host"] == "careers.company.com"
-    assert timed_out.attributes["stage"] == "waiting_for_headers"
+    assert timed_out.attributes["stage"] == "sending_request"
     assert timed_out.attributes["read_timeout_seconds"] > 0
     assert "status_code" not in timed_out.attributes
     assert any(event.name == "exception"

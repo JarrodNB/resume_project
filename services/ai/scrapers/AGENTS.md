@@ -27,7 +27,8 @@ login, crawling or linked-resource fetching. Structured job construction lives i
   Never forward application headers, authorization or cookies.
 - `fetch_public_job.py` bounds DNS time, redirect count, bytes and elapsed response budget.
   Each hop records a `job_page.fetch` span (host, stage reached, status, timings, size);
-  record hostnames only, never full redirect URLs.
+  record hostnames only, never full redirect URLs. Per-request timeouts are fixed at send,
+  so a stalled body can overrun the budget by one read timeout (a retryable `ReadTimeout`).
   `public_job_page.py` rejects multiple job objects/login forms and selects metadata or main
   content. Raw pages have non-authoritative metadata: the parser must identify one actual job.
 - Prefer a site's public API or embedded structured data; fall back to stable class names.

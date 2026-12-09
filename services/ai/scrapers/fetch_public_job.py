@@ -46,19 +46,25 @@ def _fetch_job_page_hop(url, target, hop, deadline, client, span) -> tuple[str |
     """Fetch one hop and return (decoded HTML, None) or (None, the next validated URL).
 
     Span attributes are set as each stage finishes, so a timeout or error leaves
-    the last stage reached plus whatever was known at that point.
+    the last stage reached plus whatever was known at that point. Elapsed times
+    count from the start of the hop. Timeouts are fixed when the request starts,
+    so a stalled body can run past the fetch budget by up to one read timeout;
+    that surfaces as a retryable httpx.ReadTimeout.
     """
     started = monotonic()
     span.set_attribute("stage", "resolving_dns")
-    address = resolve_public_job_host(target.host, target.port or (443 if target.scheme == "https" else 80), deadline)
+    try:
+        address = resolve_public_job_host(target.host, target.port or (443 if target.scheme == "https" else 80), deadline)
+    finally:
+        span.set_attribute("dns_seconds", round(monotonic() - started, 3))
     remaining = deadline - monotonic()
-    span.set_attribute("dns_seconds", round(monotonic() - started, 3))
     if remaining <= 0:
         raise JobPageUnreadableError("The job website took too long")
     read_timeout = min(READ_TIMEOUT_SECONDS, remaining)
     span.set_attribute("read_timeout_seconds", round(read_timeout, 3))
     span.set_attribute("budget_remaining_seconds", round(remaining, 3))
-    span.set_attribute("stage", "waiting_for_headers")
+    # Covers connecting, TLS and waiting for the response headers.
+    span.set_attribute("stage", "sending_request")
     # A new Request bypasses client cookies/default headers and send(auth=None)
     # bypasses client authentication. Environment proxy/CA settings stay intact.
     request = httpx.Request(
@@ -69,7 +75,7 @@ def _fetch_job_page_hop(url, target, hop, deadline, client, span) -> tuple[str |
                     "timeout": httpx.Timeout(read_timeout, connect=min(CONNECT_TIMEOUT_SECONDS, remaining)).as_dict()},
     )
     with closing(client.send(request, stream=True, follow_redirects=False, auth=None)) as response:
-        span.set_attribute("headers_seconds", round(monotonic() - started, 3))
+        span.set_attribute("elapsed_at_headers_seconds", round(monotonic() - started, 3))
         span.set_attribute("status_code", response.status_code)
         if response.status_code in (301, 302, 303, 307, 308):
             span.set_attribute("stage", "redirect")
@@ -107,7 +113,7 @@ def _fetch_job_page_hop(url, target, hop, deadline, client, span) -> tuple[str |
                 content.extend(chunk)
         finally:
             span.set_attribute("body_bytes", len(content))
-            span.set_attribute("body_seconds", round(monotonic() - started, 3))
+            span.set_attribute("elapsed_seconds", round(monotonic() - started, 3))
         if monotonic() >= deadline:
             raise JobPageUnreadableError("The job website took too long")
         span.set_attribute("stage", "done")

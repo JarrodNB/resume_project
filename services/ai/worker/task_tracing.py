@@ -16,8 +16,9 @@ from worker.queue_messages import AiTaskMessage
 
 
 @contextmanager
-def trace_ai_task(task: AiTaskMessage, *, task_usage=None, guardrail_usage=None) -> Iterator[None]:
-    """Groups task identity and contact-safe input, flushing on success or failure."""
+def trace_ai_task(task: AiTaskMessage, *, attempt: int | None = None, task_usage=None,
+                  guardrail_usage=None) -> Iterator[None]:
+    """Groups task identity, delivery attempt and contact-safe input, flushing on success or failure."""
     try:
         with (
             using_known_contact(task),
@@ -28,7 +29,7 @@ def trace_ai_task(task: AiTaskMessage, *, task_usage=None, guardrail_usage=None)
             ),
             # Import filenames can themselves contain undiscovered contact. Pending
             # spans may export before extraction; only record the task's type here.
-            logfire.span(f"ai_task.{task.task_type}",
+            logfire.span(f"ai_task.{task.task_type}", attempt=attempt,
                          input={} if task.task_type == "parse_resume" else task.input) as task_span,
         ):
             try:

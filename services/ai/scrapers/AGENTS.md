@@ -26,6 +26,8 @@ login, crawling or linked-resource fetching. Structured job construction lives i
   The outer client's trust_env=False routes into that delegate, not around the proxy.
   Never forward application headers, authorization or cookies.
 - `fetch_public_job.py` bounds DNS time, redirect count, bytes and elapsed response budget.
+  Each hop records a `job_page.fetch` span (host, stage reached, status, timings, size);
+  record hostnames only, never full redirect URLs.
   `public_job_page.py` rejects multiple job objects/login forms and selects metadata or main
   content. Raw pages have non-authoritative metadata: the parser must identify one actual job.
 - Prefer a site's public API or embedded structured data; fall back to stable class names.

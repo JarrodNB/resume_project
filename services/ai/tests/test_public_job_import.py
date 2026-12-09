@@ -5,15 +5,21 @@ import socket
 from dataclasses import replace
 
 import httpx
+import logfire
 import pytest
 from pydantic_ai.models.test import TestModel
 
 from agents.parse_scraped_job_posting_agent import parse_scraped_job_posting_agent
-from scrapers.fetch_public_job import MAX_JOB_PAGE_BYTES, fetch_public_job_html
+from scrapers.fetch_public_job import (
+    MAX_JOB_PAGE_BYTES,
+    READ_TIMEOUT_SECONDS,
+    fetch_public_job_html,
+)
 from scrapers.job_page import JobPageUnreadableError, UnsupportedJobUrlError
 from scrapers.public_job_page import public_job_html_to_page
 from scrapers.public_job_transport import PinnedJobTLSContext
 from scrapers.public_job_url import public_ip, public_job_url, resolve_public_job_host
+from tests import test_tracing
 from tests.test_scrape_job_handler import build_scrape_job_task
 from worker.scrape_job_handler import UNREADABLE_PAGE_MESSAGE
 from worker.task_handlers import handle_ai_task
@@ -24,6 +30,11 @@ AD = """<html><body><nav>Unrelated jobs</nav><main><h1>Backend Engineer</h1>
 <p>Northwind is hiring in Seattle.</p><p>You must have Python experience.</p>
 <p>You will build APIs.</p><p>Go experience is preferred.</p></main>
 <footer>Other company: Tailspin</footer></body></html>"""
+
+
+@pytest.fixture
+def exporters():
+    yield from test_tracing.exporters.__wrapped__()
 
 
 @pytest.fixture
@@ -310,3 +321,37 @@ def test_declared_utf8_keeps_replacement_behavior_for_bad_bytes(public_dns):
         stream=httpx.ByteStream(b"<main>Invalid \xff</main>"),
     ))) as client:
         assert fetch_public_job_html(URL, client) == '<main>Invalid \ufffd</main>'
+
+
+def test_fetch_waits_long_enough_for_slow_job_sites_to_send_headers(public_dns):
+    timeouts = []
+
+    def respond(request):
+        timeouts.append(request.extensions["timeout"])
+        return httpx.Response(200, stream=httpx.ByteStream(AD.encode()), headers={"content-type": "text/html"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        fetch_public_job_html(URL, client)
+    assert timeouts[0]["read"] == pytest.approx(READ_TIMEOUT_SECONDS, abs=0.5)
+    assert timeouts[0]["connect"] == pytest.approx(5, abs=0.5)
+
+
+def test_fetch_trace_shows_where_a_timed_out_attempt_stopped(public_dns, exporters):
+    def respond(request):
+        if request.headers["host"] == "company.com":
+            return httpx.Response(302, headers={"location": "https://careers.company.com/job/42"})
+        raise httpx.ReadTimeout("The read operation timed out", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client, pytest.raises(httpx.ReadTimeout):
+        fetch_public_job_html(URL, client)
+    logfire.force_flush()
+    spans = [span for span in exporters[0].get_finished_spans() if span.name == "job_page.fetch"]
+    redirect, timed_out = sorted(spans, key=lambda span: span.attributes["hop"])
+    assert redirect.attributes["status_code"] == 302
+    assert redirect.attributes["redirect_host"] == "careers.company.com"
+    assert timed_out.attributes["host"] == "careers.company.com"
+    assert timed_out.attributes["stage"] == "waiting_for_headers"
+    assert timed_out.attributes["read_timeout_seconds"] > 0
+    assert "status_code" not in timed_out.attributes
+    assert any(event.name == "exception"
+               and event.attributes["exception.type"].endswith("ReadTimeout") for event in timed_out.events)

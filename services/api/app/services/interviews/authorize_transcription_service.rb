@@ -37,8 +37,9 @@ module Interviews
           .where(interview_sessions: { user_id: @interview.user_id }, status: "streaming")
           .where("interview_transcription_captures.expires_at > ?", Time.current)
         next failure("Another transcription is already active") if active.exists?
-        # The cap is per prompt (each follow-up, retry or next question bumps the revision), so
+        # The cap is per prompt: accepting an answer, skipping or continuing bumps the revision, so
         # earlier turns on the same question never use up the starts the current prompt needs.
+        # A retry shares one fresh allowance with every retry of that same reviewed answer.
         if captures.where(question: question, expected_revision: @revision).count >= MAX_CAPTURES_PER_PROMPT
           next failure("This prompt reached its live transcription limit. Type your answer or use recorded transcription.")
         end

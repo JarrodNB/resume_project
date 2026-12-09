@@ -10,8 +10,7 @@ import { PRODUCT_NAME } from '@/lib/productName'
 import type { InterviewSnapshotFragment } from '@/graphql/generated/graphql'
 import { useInterviewCareerReferences } from './useInterviewCareerReferences'
 
-/** `paused` only holds back the automatic search (while feedback is on screen); `disabled` also blocks Retry. */
-type Props = { ownerId: string; interviewId: string; message: InterviewSnapshotFragment['messages'][number]; disabled: boolean; paused?: boolean; visitId?: string }
+type Props = { ownerId: string; interviewId: string; message: InterviewSnapshotFragment['messages'][number]; disabled: boolean; visitId?: string }
 
 /** Matches the career library's section names; highlights belong to their role's Experience entry. */
 const SOURCE_LABELS: Record<string, string> = {
@@ -24,7 +23,7 @@ export function InterviewCareerReferences(props: Props) {
   return <PromptReferences key={`${props.ownerId}:${props.interviewId}:${props.message.id}`} {...props} />
 }
 
-function PromptReferences({ ownerId, interviewId, message, disabled, paused = false, visitId }: Props) {
+function PromptReferences({ ownerId, interviewId, message, disabled, visitId }: Props) {
   const preferenceKey = `${PRODUCT_NAME}:interview-reference-blur:${ownerId}`
   const [blur, setBlur] = useState(() => {
     try { return localStorage.getItem(preferenceKey) !== 'false' } catch { return true }
@@ -32,10 +31,10 @@ function PromptReferences({ ownerId, interviewId, message, disabled, paused = fa
   const guidance = useInterviewCareerReferences(interviewId, message.id, message.careerReferences, visitId)
   const requested = useRef(false)
   useEffect(() => {
-    if (disabled || paused || requested.current || (!visitId && (guidance.pending || guidance.complete || guidance.failed || guidance.error))) return
+    if (disabled || requested.current || (!visitId && (guidance.pending || guidance.complete || guidance.failed || guidance.error))) return
     requested.current = true
     void guidance.retrieve(false, Boolean(visitId))
-  }, [disabled, paused, guidance, visitId])
+  }, [disabled, guidance, visitId])
   const count = guidance.references.length
   return <section className="interview-evidence" aria-label="Relevant career examples">
     <div className="interview-evidence-head">
@@ -62,8 +61,10 @@ function PromptReferences({ ownerId, interviewId, message, disabled, paused = fa
     </ul>}
     {guidance.error && <p role="alert" className="interview-evidence-state is-action"><span className="signal-dot is-action" aria-hidden="true" />{guidance.error} <PlanEndedErrorLink errorCode={guidance.errorCode} /></p>}
     {guidance.subscriptionError && <p role="status" className="interview-evidence-state is-quiet">{guidance.subscriptionError}</p>}
-    {(guidance.failed || guidance.error) && !guidance.pending && guidance.canRetry &&
-      <Button variant="outline" className="interview-evidence-retry" disabled={disabled} onClick={() => void guidance.retrieve(true)}>Retry career examples</Button>}
+    {(guidance.failed || guidance.error) && !guidance.pending && guidance.canRetry && (disabled
+      // The server only searches for the current, unreviewed prompt, so a disabled button would only fail.
+      ? <p className="interview-evidence-state is-quiet">Career examples can’t be searched while your answer is being processed or reviewed.</p>
+      : <Button variant="outline" className="interview-evidence-retry" onClick={() => void guidance.retrieve(true)}>Retry career examples</Button>)}
     {guidance.failed && !guidance.canRetry && <p className="interview-evidence-state is-quiet">This question has reached its career example retry limit. You can keep answering.</p>}
   </section>
 }

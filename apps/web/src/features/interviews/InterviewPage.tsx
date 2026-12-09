@@ -24,7 +24,6 @@ import { ErrorAlert } from '@/components/ErrorAlert'
 import { PageHeading } from '@/components/PageHeading'
 import { useFocusMode } from '@/components/useFocusMode'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
 import { Mic, Pause, Check, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
 import './interviewRoom.css'
@@ -65,7 +64,7 @@ export function InterviewPage() {
   // The overview and a session share this route, so key the overview by the navigation entry:
   // each arrival (including "Practice again") starts its setup steps fresh.
   const location = useLocation()
-  return <div className={cn('interview-page grid w-full gap-6', !id && 'max-w-6xl')}>
+  return <div className="interview-page grid w-full max-w-6xl gap-6">
     <PageHeading title="Mock interview" description="Practice a full spoken interview using your career library and a saved job or fictional role." />
     {id ? <OwnedInterview key={`${user?.id}:${id}`} id={id} /> : <InterviewOverview key={location.key} navigationState={location.state} />}
   </div>
@@ -111,6 +110,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const startStreaming = useInterviewStreaming(interview, state.retryOperationId)
   const retrying = Boolean(state.retryOperationId)
   const stageRef = useRef<HTMLElement>(null)
+  const [retryCount, setRetryCount] = useState(0)
   const [abandoned, setAbandoned] = useState(false)
   const microphone = useInterviewMicSettings(user?.id ?? '')
   // The saved hands-free choice is kept but inactive while recorded transcription is chosen.
@@ -143,8 +143,8 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const recordingWarning = <RecordingUnsavedChanges textDraft={Boolean(draftText)} dirty={!terminal && (Boolean(draftText) || Boolean(recorder.recording) || recorder.status === 'recording' || recorder.status === 'requesting' || recorder.status === 'finalizing')} />
   const autoPrompt = interview ? currentInterviewPrompt(interview).reply : undefined
   const thinkingTime = useAutomaticMicrophone({
-    // A retry starts the question over, so it gets its own thinking pause.
-    promptId: autoPrompt?.id && (retrying ? `${autoPrompt.id}:retry` : autoPrompt.id),
+    // Each retry starts the question over, so it gets its own thinking pause.
+    promptId: autoPrompt?.id && (retrying ? `${autoPrompt.id}:retry:${retryCount}` : autoPrompt.id),
     enabled: microphone.automatic,
     seconds: microphone.seconds,
     paused: (Boolean(interview?.review) && !retrying) || terminal || !pageVisible || settingsOpen || careerContextOpen || skipOpen || interview?.status !== 'active' || speechPlaying || state.loading || Boolean(state.loadError) || state.busy || Boolean(state.unresolved) || state.skipPending || Boolean(recorder.error) || reviewPending || savingRecording || Boolean(interview?.operations.some((item) => item.kind === 'turn' && (item.status === 'pending' || item.status === 'running'))),
@@ -204,8 +204,6 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const turnActive = currentTurn?.status === 'pending' || currentTurn?.status === 'running'
   const hasQuestionText = Boolean(question && reply?.content.trim())
   const historyMessages = interview.messages
-  // While retrying, the earlier answer and feedback stay saved but leave the screen.
-  const reviewing = Boolean(interview.review) && !retrying
   const canRecord = (!interview.review || retrying) && interview.status === 'active' && hasQuestionText && !state.loading && !state.loadError && !state.busy && !state.unresolved && !state.skipPending && !turnActive && !speechPlaying
   const recordingLocked = state.busy || savingRecording || Boolean(state.unresolved)
   const transcriptionSettingsLocked = ['requesting', 'recording', 'finalizing'].includes(recorder.status) || recordingLocked || turnActive
@@ -283,8 +281,8 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
       {reply.acknowledgement && <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed">{reply.acknowledgement}</p>}
       <p className="interview-question whitespace-pre-wrap break-words">{reply.content}</p>
       <div className="interview-question-actions" role="group" aria-label="Question controls">
-      {interview.status === 'active' && interview.executionMode === 'real' && <InterviewClarification key={`clarification:${reply.id}`} interviewId={id} message={reply} disabled={reviewing || turnActive || state.busy} />}
-      {interview.status === 'active' && interview.executionMode === 'real' && (reply.kind === 'opening' || reply.kind === 'follow_up') && <AvoidInterviewPromptButton key={`avoid:${reply.id}`} interviewId={id} messageId={reply.id} avoided={reply.avoided} disabled={reviewing || turnActive || state.busy} />}
+      {interview.status === 'active' && interview.executionMode === 'real' && <InterviewClarification key={`clarification:${reply.id}`} interviewId={id} message={reply} disabled={Boolean(interview.review) || turnActive || state.busy} />}
+      {interview.status === 'active' && interview.executionMode === 'real' && (reply.kind === 'opening' || reply.kind === 'follow_up') && <AvoidInterviewPromptButton key={`avoid:${reply.id}`} interviewId={id} messageId={reply.id} avoided={reply.avoided} disabled={Boolean(interview.review) || turnActive || state.busy} />}
       {interview.status === 'active' && <SkipInterviewQuestionButton pending={state.skipPending} dirty={Boolean(draftText) || Boolean(recorder.recording)} disabled={Boolean(interview.review) || (!canRecord && !state.skipPending) || turnActive || state.loading || Boolean(state.loadError) || Boolean(state.unresolved) || speechPlaying || reviewPending || savingRecording || recorder.status === "recording" || recorder.status === "requesting" || recorder.status === "finalizing"} busy={state.busy} error={state.error} skip={state.skipQuestion} onOpenChange={setSkipOpen} onSkipped={answer.clear} />}
       {browserSpeech && <BrowserInterviewSpeech key={streamedSpeech?.key ?? reply.id} messageId={streamedSpeech?.key ?? reply.id} text={streamedSpeech?.text ?? reply.spokenContent ?? reply.content} streaming={streamedSpeech?.streaming} automatic={!interview.review && (Boolean(streamedSpeech) || newSpeech.messageId === reply.id)} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== (streamedSpeech?.key ?? reply.id)} onPlayingChange={playbackChanged} onSpeechStart={streamedSpeechStarted} />}
       {!browserSpeech && speech?.status === 'accepted' && <InterviewAudio key={reply.id} interviewId={id} messageId={reply.id} automatic={!interview.review && newSpeech.messageId === reply.id} onAutomaticAttempt={newSpeech.consume} muted={muted} disabled={(recorder.status === 'requesting' || recorder.status === 'finalizing') || recorder.status === 'recording'} otherSpeechPlaying={speechPlaying && playingMessageId !== reply.id} onPlayingChange={playbackChanged} />}
@@ -298,6 +296,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     {interview.review && !retrying && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} continueDisabled={retrying || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onContinue={() => void state.continueInterview()} onRetry={() => {
       if (!state.startAnswerRetry()) return
       answer.clear()
+      setRetryCount((count) => count + 1)
       stageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
     }} />}
     {interview.status === 'active' && (!interview.review || retrying) && <div className="grid gap-4 border-t pt-5">
@@ -330,7 +329,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     </section>
     {/* Career examples sit beside the answer so they never push it below the fold. */}
     <div className="interview-side">
-    {interview.status === 'active' && interview.executionMode === 'real' && (reply?.kind === 'opening' || reply?.kind === 'follow_up') && <InterviewCareerReferences key={`references:${reply.id}`} ownerId={user?.id ?? ''} interviewId={id} visitId={referenceVisitId} message={reply} paused={reviewing} disabled={turnActive || state.busy} />}
+    {interview.status === 'active' && interview.executionMode === 'real' && (reply?.kind === 'opening' || reply?.kind === 'follow_up') && <InterviewCareerReferences key={`references:${reply.id}`} ownerId={user?.id ?? ''} interviewId={id} visitId={referenceVisitId} message={reply} disabled={Boolean(interview.review) || turnActive || state.busy} />}
     <aside className="interview-transcript" aria-label="History">
       <h2 className="mb-4 text-lg font-semibold">History</h2>
       <ol ref={attachHistory} onScroll={onHistoryScroll} className="interview-exchanges">

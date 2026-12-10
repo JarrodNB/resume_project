@@ -67,7 +67,7 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 describe('InterviewPage', () => {
-  it('retries the exact follow-up while retaining saved feedback and allows cancelling the draft', async () => {
+  it('starts the follow-up over on retry and brings the saved feedback back on cancel', async () => {
     const coaching = { strengths: ['Specific action.'], improvements: ['Add impact.'], example_answer: 'We saved [verified impact].' }
     state.interview = { ...snapshot, revision: 2, review: { operationId: 'turn-2', answerMessageId: 'answer-2', promptMessageId: 'follow-up', coaching }, messages: [
       ...snapshot.messages,
@@ -81,14 +81,15 @@ describe('InterviewPage', () => {
     await userEvent.click(within(feedback).getByRole('button', { name: 'Retry question' }))
     expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('')
     expect(screen.getAllByText('How did you measure its impact?')).not.toHaveLength(0)
-    expect(within(feedback).getByText('Our old saved answer.')).toBeVisible()
-    expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
-    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeDisabled()
+    expect(screen.queryByRole('region', { name: 'Answer feedback' })).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Your turn' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
     await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'My new draft')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel retry' }))
     expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument()
-    expect(within(feedback).getByRole('button', { name: 'Continue' })).toBeEnabled()
+    const restored = screen.getByRole('region', { name: 'Answer feedback' })
+    expect(within(restored).getByText('Our old saved answer.')).toBeVisible()
+    expect(within(restored).getByRole('button', { name: 'Continue' })).toBeEnabled()
     expect(state.answerText).not.toHaveBeenCalled()
   })
 

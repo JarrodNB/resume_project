@@ -8,7 +8,7 @@
  * The History panel keeps its newest message in view unless the candidate scrolled up to reread.
  * Live sessions share preparation and review, but entering the room opens LiveInterviewRoom instead.
  */
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { Link, Navigate, useLocation, useParams } from 'react-router'
 import { SaveInterviewAnswer } from './SaveInterviewAnswer'
 import { useStickToBottom } from './useStickToBottom'
@@ -109,6 +109,8 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const reviewExpired = useInterviewDeadline(interview?.review ? interview.expiresAt : null)
   const startStreaming = useInterviewStreaming(interview, state.retryOperationId)
   const retrying = Boolean(state.retryOperationId)
+  const stageRef = useRef<HTMLElement>(null)
+  const [retryCount, setRetryCount] = useState(0)
   const [abandoned, setAbandoned] = useState(false)
   const microphone = useInterviewMicSettings(user?.id ?? '')
   // The saved hands-free choice is kept but inactive while recorded transcription is chosen.
@@ -141,10 +143,11 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
   const recordingWarning = <RecordingUnsavedChanges textDraft={Boolean(draftText)} dirty={!terminal && (Boolean(draftText) || Boolean(recorder.recording) || recorder.status === 'recording' || recorder.status === 'requesting' || recorder.status === 'finalizing')} />
   const autoPrompt = interview ? currentInterviewPrompt(interview).reply : undefined
   const thinkingTime = useAutomaticMicrophone({
-    promptId: autoPrompt?.id,
+    // Each retry starts the question over, so it gets its own thinking pause.
+    promptId: autoPrompt?.id && (retrying ? `${autoPrompt.id}:retry:${retryCount}` : autoPrompt.id),
     enabled: microphone.automatic,
     seconds: microphone.seconds,
-    paused: Boolean(interview?.review) || terminal || !pageVisible || settingsOpen || careerContextOpen || skipOpen || interview?.status !== 'active' || speechPlaying || state.loading || Boolean(state.loadError) || state.busy || Boolean(state.unresolved) || state.skipPending || Boolean(recorder.error) || reviewPending || savingRecording || Boolean(interview?.operations.some((item) => item.kind === 'turn' && (item.status === 'pending' || item.status === 'running'))),
+    paused: (Boolean(interview?.review) && !retrying) || terminal || !pageVisible || settingsOpen || careerContextOpen || skipOpen || interview?.status !== 'active' || speechPlaying || state.loading || Boolean(state.loadError) || state.busy || Boolean(state.unresolved) || state.skipPending || Boolean(recorder.error) || reviewPending || savingRecording || Boolean(interview?.operations.some((item) => item.kind === 'turn' && (item.status === 'pending' || item.status === 'running'))),
     answered: Boolean(draftText) || recorder.status !== 'idle' || Boolean(recorder.recording),
     start: startCapture,
   })
@@ -261,7 +264,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     </div>
     {(state.loadError || state.subscriptionError) && <div className="grid gap-2"><p role="alert">Live updates are unavailable. Check saved status to recover the current state.</p><Button variant="outline" className="justify-self-start" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button></div>}
     <div className="interview-room">
-    <section aria-label="Current interview turn" className="interview-stage" data-recording={recorder.status === 'recording'} data-speaking={speechPlaying} data-waiting={state.busy || turnActive}>
+    <section ref={stageRef} aria-label="Current interview turn" className="interview-stage" data-recording={recorder.status === 'recording'} data-speaking={speechPlaying} data-waiting={state.busy || turnActive}>
       <InterviewerFace mood={speechPlaying ? 'speaking' : recorder.status === 'recording' ? 'listening' : state.busy || turnActive ? 'thinking' : 'idle'} />
       {question && <p className="text-sm text-muted-foreground">Question {interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1} of {interview.questions.length}{reply?.kind === 'follow_up' && ` · Follow-up ${interview.messages.filter((message) => message.questionId === question.id && message.kind === 'follow_up' && message.position <= reply.position).length}`}</p>}
       <p className="interview-identity">{interviewerOptions.find((option) => option.value === interview.setup?.interviewer)?.label ?? 'Your interviewer'}</p>
@@ -290,9 +293,14 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
     </div>}
     {state.unresolved && !savingRecording && !state.busy && <div className="grid gap-3 border-t pt-5"><p role="alert">The submission response was not confirmed. Check saved status before retrying. If an unsaved answer cannot be recovered, you will need to type it again after reloading. Your reviewed text is never replaced by recording transcription.</p><div className="flex flex-wrap gap-3"><Button variant="outline" disabled={state.busy} onClick={() => void state.checkSavedStatus()}>Check saved status</Button><Button disabled={state.busy || state.loading || Boolean(state.loadError)} onClick={() => void state.checkSavedStatus(true)}>Retry same submission</Button></div></div>}
     {(currentTurn?.status === 'failed' || currentTurn?.status === 'expired') && <div className="grid gap-2"><ErrorAlert title={interviewFailureTitles.turn} messages={[interviewFailureMessage('turn', currentTurn.failureCode)]} action={<PlanEndedFailureLink failureCode={currentTurn.failureCode} />} />{currentTurn.canRetry ? <Button className="justify-self-start" variant="outline" disabled={state.busy} onClick={() => void state.retryOperation(currentTurn.id)}>Retry answer processing</Button> : <p className="text-sm">Record a new answer to continue.</p>}</div>}
-    {interview.review && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} continueDisabled={retrying || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onContinue={() => void state.continueInterview()} onRetry={() => { if (state.startAnswerRetry()) answer.clear() }} />}
+    {interview.review && !retrying && <InterviewAnswerFeedback coaching={interview.review.coaching} answer={interview.messages.find((message) => message.id === interview.review?.answerMessageId)?.content} busy={state.busy} continueDisabled={retrying || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onContinue={() => void state.continueInterview()} onRetry={() => {
+      if (!state.startAnswerRetry()) return
+      answer.clear()
+      setRetryCount((count) => count + 1)
+      stageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+    }} />}
     {interview.status === 'active' && (!interview.review || retrying) && <div className="grid gap-4 border-t pt-5">
-      {retrying && <div className="grid justify-items-start gap-3"><p className="text-sm text-muted-foreground">Answer this same question again. Your saved answer and feedback stay until your new answer succeeds.</p><Button variant="outline" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button></div>}
+      {retrying && <div className="grid justify-items-start gap-3"><p className="text-sm text-muted-foreground">You’re answering this question again from the start. Your earlier answer and feedback stay saved until your new answer goes through; Cancel retry brings them back.</p><Button variant="outline" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button></div>}
       <AnswerEditor recordingControls={recorder.status === 'recording' ? <Button variant="outline" onClick={answer.stop}><Pause size={20} aria-hidden="true" />Pause recording</Button> : <Button variant="outline" disabled={!canRecord || (recorder.status === 'requesting' || recorder.status === 'finalizing') || savingRecording || reviewPending || recorder.limitReached} onClick={recorder.status === 'ready' ? answer.resume : startCapture}><Mic size={20} aria-hidden="true" />{recorder.status === 'finalizing' ? 'Pausing recording…' : recorder.status === 'requesting' ? 'Requesting microphone…' : recorder.status === 'ready' ? 'Continue recording' : 'Record answer'}</Button>} text={draftText} onTextChange={(text) => { handsFree.endCountdown(); answer.edit(text) }}
         capturing={answer.capturing}
         autoSend={handsFree.countingDown} onAutoSendEnd={handsFree.endCountdown}
@@ -313,7 +321,7 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
       {recorder.status === 'recording' && recorder.effectiveMode === 'browser' && !recorder.transcript && !recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Listening for words…</p><p>If you are speaking and no words appear in Your answer, pause recording and choose Transcribe recording. You can also type your answer.</p></div>}
       {recorder.status === 'recording' && recorder.effectiveMode === 'streaming' && !recorder.transcript && !recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Listening…</p><p>Your words appear in Your answer a few seconds after you pause recording. You can also type your answer.</p></div>}
       {recorder.status === 'recording' && recorder.effectiveMode === 'recorded' && !recorder.fallbackReason && <p className="text-sm text-muted-foreground">This mode records audio first. Pause recording, then choose Transcribe recording to see the words.</p>}
-      {recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Live transcription stopped</p><p>{recorder.fallbackReason}</p><p>{recorder.status === 'recording' ? 'Pausing your microphone and keeping your recording…' : recorder.status === 'finalizing' ? 'Your microphone is paused. Your recording is being finalized for review.' : savingRecording || reviewPending ? 'Transcribing your retained recording. Your edited answer stays under your control.' : answer.review.reviewed ? 'Review and edit your answer before submitting. Your recording is retained.' : 'Your microphone is paused and your recording is safe. The live words may be incomplete. Review or edit them, or choose Transcribe recording to recover the complete recording.'}</p></div>}
+      {recorder.fallbackReason && <div role="status" className="grid gap-1 text-sm"><p className="font-medium">Live transcription stopped</p><p>{recorder.fallbackReason}</p><p>{recorder.status === 'recording' && recorder.recordingWithoutLive ? 'Still recording, without live words. Pause when you’re done, then choose Transcribe recording to get your text.' : recorder.status === 'recording' ? 'Pausing your microphone and keeping your recording…' : recorder.status === 'finalizing' ? 'Your microphone is paused. Your recording is being finalized for review.' : savingRecording || reviewPending ? 'Transcribing your retained recording. Your edited answer stays under your control.' : answer.review.reviewed ? 'Review and edit your answer before submitting. Your recording is retained.' : 'Your microphone is paused and your recording is safe. The live words may be incomplete. Review or edit them, or choose Transcribe recording to recover the complete recording.'}</p></div>}
       {!browserSpeech && hasQuestionText && speech?.status !== 'accepted' && <p className="text-sm text-muted-foreground">You can read the question and record your answer while interviewer audio is unavailable.</p>}
       {recorder.error && <p role="alert" className="text-destructive">{recorder.error}</p>}
     </div>}

@@ -2,7 +2,7 @@
    Narrow screens put the stage first; theme colors follow the Careerdrafter workspace. */
 .interview-page { container-type: inline-size; }
 .interview-room { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(280px, 1fr); gap: 24px; align-items: start; }
-.interview-stage { min-width: 0; display: grid; gap: 24px; padding: 36px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); text-align: center; }
+.interview-stage { min-width: 0; display: grid; gap: 20px; padding: 28px 32px; border: 1px solid var(--border); border-radius: 16px; background: var(--card); text-align: center; }
 /* The drawn interviewer: ink lines on the card, moved by data-mood and the --mouth-open variable (0 to 1). */
 .interviewer-face { width: 112px; height: 112px; margin: 0 auto; overflow: visible; color: var(--foreground); --mouth-open: 0; }
 .interviewer-face-line { fill: none; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }

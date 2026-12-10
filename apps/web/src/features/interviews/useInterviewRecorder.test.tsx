@@ -237,6 +237,31 @@ describe('recording with live transcription', () => {
     unmount(); vi.unstubAllGlobals()
   })
 
+  it('keeps recording when live transcription is refused before any words arrive', async () => {
+    const track = { enabled: true, stop: vi.fn(), addEventListener: vi.fn() }
+    const stream = { getAudioTracks: () => [track], getTracks: () => [track] } as unknown as MediaStream
+    vi.stubGlobal('MediaRecorder', FakeRecorder)
+    Object.defineProperty(navigator, 'mediaDevices', { configurable: true, value: { getUserMedia: vi.fn().mockResolvedValue(stream) } })
+    const startStreaming = vi.fn((_stream, next: import('./transcriptionCapture').TranscriptionCallbacks) => {
+      next.fallback('We couldn\'t start live transcription: This prompt reached its live transcription limit.')
+      return { finish: vi.fn().mockResolvedValue(null), cancel: vi.fn() }
+    })
+    const { result, unmount } = renderHook(() => useInterviewRecorder({ mode: 'streaming', startStreaming }))
+    await act(() => result.current.start())
+    await act(async () => { await Promise.resolve() })
+    expect(FakeRecorder.latest.state).toBe('recording')
+    expect(track.enabled).toBe(true)
+    expect(result.current.status).toBe('recording')
+    expect(result.current.recordingWithoutLive).toBe(true)
+    expect(result.current.effectiveMode).toBe('recorded')
+    expect(result.current.fallbackReason).toMatch(/limit/)
+    act(() => FakeRecorder.latest.chunk(new Blob(['spoken audio'])))
+    act(() => result.current.stop())
+    await vi.waitFor(() => expect(result.current.status).toBe('ready'))
+    expect(result.current.recording?.size).toBe(12)
+    unmount(); vi.unstubAllGlobals()
+  })
+
   it('retains audio and visibly falls back when browser recognition is unsupported', async () => {
     const stopTrack = vi.fn()
     const stream = { getAudioTracks: () => [], getTracks: () => [{ stop: stopTrack, addEventListener: vi.fn() }] } as unknown as MediaStream

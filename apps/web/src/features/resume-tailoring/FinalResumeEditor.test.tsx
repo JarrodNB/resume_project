@@ -162,10 +162,11 @@ it('starts a new draft in the default order and saves it that way, with contact 
   const withContact: TailorSection[] = [{ sectionType: 'contact', title: 'Contact', content: { full_name: 'Ada' }, omitted: false }, ...sections]
   renderPage({ path: '/', url: '/', mocks: [defaultOrder], element: <FinalResumeEditor jobId="job-1" sections={withContact} warnings={[]} pending={false} errors={[]} onSave={onSave} /> })
   await user.click(screen.getByRole('button', { name: 'Edit sections' }))
-  await screen.findByRole('button', { name: 'This order is your default' })
+  // The standard order also reads as "your default" before the saved order loads, so wait for the reorder itself.
+  await waitFor(() => expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Contact', 'Skills', 'Summary']))
+  expect(screen.getByRole('button', { name: 'This order is your default' })).toBeInTheDocument()
 
   expect(screen.queryByRole('button', { name: 'Drag Contact section' })).not.toBeInTheDocument()
-  expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual(['Contact', 'Skills', 'Summary'])
   await user.click(screen.getByRole('button', { name: /^Save/ }))
   expect((onSave.mock.calls[0] as unknown[])[0]).toMatchObject([{ section_type: 'contact' }, { section_type: 'skills' }, { section_type: 'summary' }])
 })

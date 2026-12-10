@@ -167,6 +167,13 @@ RSpec.describe "Live capture authorization fences" do
     expect(InterviewVerificationReservation.count).to eq(0)
   end
 
+  it "gives each new prompt on the same question its own capture limit" do
+    6.times { expect(Interviews::AuthorizeTranscriptionService.call(**input)).to be_success }
+    InterviewTranscriptionCapture.update_all(status: "failed")
+    interview.update!(revision: interview.revision + 1)
+    expect(Interviews::AuthorizeTranscriptionService.call(**input, expected_revision: interview.revision)).to be_success
+  end
+
   it "scrubs capture text synchronously on abandonment while retaining its bill" do
     grant = Interviews::AuthorizeTranscriptionService.call(**input).value
     Interviews::TranscriptionCaptureService.call(action: "redeem", token: grant[:token])

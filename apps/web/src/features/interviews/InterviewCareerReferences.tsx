@@ -61,8 +61,10 @@ function PromptReferences({ ownerId, interviewId, message, disabled, visitId }: 
     </ul>}
     {guidance.error && <p role="alert" className="interview-evidence-state is-action"><span className="signal-dot is-action" aria-hidden="true" />{guidance.error} <PlanEndedErrorLink errorCode={guidance.errorCode} /></p>}
     {guidance.subscriptionError && <p role="status" className="interview-evidence-state is-quiet">{guidance.subscriptionError}</p>}
-    {(guidance.failed || guidance.error) && !guidance.pending && guidance.canRetry &&
-      <Button variant="outline" className="interview-evidence-retry" disabled={disabled} onClick={() => void guidance.retrieve(true)}>Retry career examples</Button>}
+    {(guidance.failed || guidance.error) && !guidance.pending && guidance.canRetry && (disabled
+      // The server only searches for the current, unreviewed prompt, so a disabled button would only fail.
+      ? <p className="interview-evidence-state is-quiet">Career examples can’t be searched while your answer is being processed or reviewed.</p>
+      : <Button variant="outline" className="interview-evidence-retry" onClick={() => void guidance.retrieve(true)}>Retry career examples</Button>)}
     {guidance.failed && !guidance.canRetry && <p className="interview-evidence-state is-quiet">This question has reached its career example retry limit. You can keep answering.</p>}
   </section>
 }

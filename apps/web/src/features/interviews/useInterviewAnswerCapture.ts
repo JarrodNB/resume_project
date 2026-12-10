@@ -180,7 +180,7 @@ export function useInterviewAnswerCapture({ session, abandoned, onModeChange, ..
     recorder: {
       status: recorder.status, recording: recorder.recording, error: recorder.error,
       transcript: recorder.transcript, candidateTranscript: recorder.candidateTranscript,
-      effectiveMode: recorder.effectiveMode, fallbackReason: recorder.fallbackReason,
+      effectiveMode: recorder.effectiveMode, fallbackReason: recorder.fallbackReason, recordingWithoutLive: recorder.recordingWithoutLive,
       limitReached: recorder.limitReached, microphoneStream: recorder.microphoneStream,
     },
     review: {

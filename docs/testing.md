@@ -146,12 +146,13 @@ different checkout. Give a separate stack a unique project name (`docker compose
 A new project also has separate dependency/database volumes and may need setup or an image
 build. Do not copy production secrets or reset the main stack's volumes to make tests pass.
 
-Every stack started with `up` must use its own host ports, for every service it publishes. The
-main checkout owns the defaults (5432, 9324, 9090, 3000, 5173, 5174 and LiveKit's 7880, 7881 and
+Every separate stack must use its own host ports, for every service it publishes. The main
+checkout owns the defaults (5432, 9324, 9090, 3000, 5173, 5174 and LiveKit's 7880, 7881 and
 7882/udp). Two stacks on the same port fail with `port is already allocated`, and whichever started
 second breaks. Moving only the ports you plan to open in a browser is not enough: LiveKit, S3 and
-the rest publish ports too. `docker compose run --rm` publishes nothing, so one-off test runs
-do not need this.
+the rest publish ports too. This includes `docker compose run`: the container it runs publishes
+nothing, but it starts the service's dependencies (db, sqs, s3), and those publish their ports.
+Only `run --no-deps` needs no overrides.
 
 Put the overrides in the worktree's root `.env` (ignored by git), which Compose reads on its own.
 Pick a block no other stack uses; `docker ps --format '{{.Names}} {{.Ports}}'` shows what is taken.

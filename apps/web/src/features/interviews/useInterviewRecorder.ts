@@ -37,6 +37,8 @@ export function useInterviewRecorder({ mode = 'recorded', startStreaming, pauseA
   // True while the microphone keeps recording after live transcription stopped for this recording.
   const [recordingWithoutLive, setRecordingWithoutLive] = useState(false)
   const [limitReached, setLimitReached] = useState(false)
+  // The last pause finished live transcription cleanly with nothing said (a silent stretch, not a failure).
+  const [noWords, setNoWords] = useState(false)
   const pauseAtLimitRef = useRef(pauseAtLimit)
   useEffect(() => { pauseAtLimitRef.current = pauseAtLimit }, [pauseAtLimit])
   const transcription = useRef<TranscriptionCapture | null>(null)
@@ -63,7 +65,7 @@ export function useInterviewRecorder({ mode = 'recorded', startStreaming, pauseA
   const reset = useCallback(() => {
     discard()
     setStatus('idle'); setRecording(null); setError(null)
-    setTranscript(''); setCandidateTranscript(null); setFallbackReason(null); setEffectiveMode(mode); setLiveFailed(false); setRecordingWithoutLive(false); setLimitReached(false)
+    setTranscript(''); setCandidateTranscript(null); setFallbackReason(null); setEffectiveMode(mode); setLiveFailed(false); setRecordingWithoutLive(false); setLimitReached(false); setNoWords(false)
   }, [discard, mode])
 
   const stop = useCallback(() => {
@@ -146,7 +148,7 @@ export function useInterviewRecorder({ mode = 'recorded', startStreaming, pauseA
         let failed = false
         let heard = false
         finalized.current = null
-        setEffectiveMode(mode); setFallbackReason(null); setRecordingWithoutLive(false)
+        setEffectiveMode(mode); setFallbackReason(null); setRecordingWithoutLive(false); setNoWords(false)
         setTranscript(''); setCandidateTranscript(null)
         const callbacks: TranscriptionCallbacks = {
           text(text) {
@@ -154,10 +156,13 @@ export function useInterviewRecorder({ mode = 'recorded', startStreaming, pauseA
             if (text) heard = true
             setTranscript(text)
           },
-          fallback(reason) {
+          fallback(reason, details) {
             if (capture.current !== current || current.discard || attempt !== listening || failed) return
             failed = true
-            setEffectiveMode('recorded'); setFallbackReason(reason); setLiveFailed(true)
+            // Nothing said is not a live failure: earlier words are intact, so no recovery is needed.
+            if (details?.noWords) setNoWords(true)
+            else setLiveFailed(true)
+            setEffectiveMode('recorded'); setFallbackReason(reason)
             // Before any words arrive there is nothing to review, so keep recording audio
             // for Transcribe recording instead of pausing the answer that is just starting.
             if (!heard) { setRecordingWithoutLive(true); return }
@@ -205,5 +210,5 @@ export function useInterviewRecorder({ mode = 'recorded', startStreaming, pauseA
   }, [])
   /** The open microphone stream, so hands-free mode can listen for silence without a second permission prompt. */
   const microphoneStream = useCallback(() => capture.current?.stream ?? null, [])
-  return { status, recording, error, transcript, candidateTranscript, effectiveMode, fallbackReason, liveFailed, recordingWithoutLive, limitReached, start, stop, resume, reset, microphoneStream }
+  return { status, recording, error, transcript, candidateTranscript, effectiveMode, fallbackReason, liveFailed, recordingWithoutLive, limitReached, noWords, start, stop, resume, reset, microphoneStream }
 }

@@ -4,7 +4,8 @@
  */
 /** Rails refused the capture; its message is safe to show and explains what to do next. */
 export class TranscriptionRefusedError extends Error {}
-export interface TranscriptionCallbacks { text(text: string): void; fallback(reason: string): void }
+/** `noWords` marks a capture that finished cleanly with nothing said, as opposed to a transcription failure. */
+export interface TranscriptionCallbacks { text(text: string): void; fallback(reason: string, details?: { noWords?: boolean }): void }
 export interface TranscriptionCapture { finish(): Promise<string | null>; cancel(): void }
 export type TranscriptionMode = 'browser' | 'streaming' | 'recorded'
 interface Result { isFinal: boolean; [index: number]: { transcript: string } }
@@ -34,7 +35,7 @@ export function startBrowserTranscription(callbacks: TranscriptionCallbacks): Tr
       failed = true; callbacks.fallback('Live transcription cut off before it finished your last words.')
     }
     const text = finalText()
-    if (!failed && !text) { failed = true; callbacks.fallback('Live transcription didn\'t pick up any words.') }
+    if (!failed && !text) { failed = true; callbacks.fallback('Live transcription didn\'t pick up any words.', { noWords: true }) }
     active = false; detach(); resolveFinish?.(failed ? null : text)
   }
   const fail = (reason: string) => {

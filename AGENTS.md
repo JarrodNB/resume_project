@@ -184,3 +184,7 @@ keep headers accurate as behavior changes, and avoid a repository-wide header re
   changes apply without rebuilding). Production images use a separate `Dockerfile` and
   are what gets deployed to the production EC2 server; so far only `services/api` has one.
 - Rebuild after dependency changes: `docker compose up --build -V`.
+- A stack started from a worktree or for a workflow must use a unique project name **and**
+  unique host ports for every published service, set with the `*_HOST_PORT` variables in the
+  worktree's root `.env`. Never reuse the main checkout's default ports, and run
+  `docker compose -p <name> down` when done. See "Isolated worktrees" in `docs/testing.md`.

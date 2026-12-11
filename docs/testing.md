@@ -142,10 +142,38 @@ model quality. See `services/ai/evals/AGENTS.md` for runners and reporting optio
 ## Isolated worktrees
 
 Use `run` from the worktree instead of `exec`, which may target a container mounted from a
-different checkout. Give a separate stack a unique project name (`docker compose -p <name>`)
-and avoid starting port-publishing services alongside the main stack without port overrides.
+different checkout. Give a separate stack a unique project name (`docker compose -p <name>`).
 A new project also has separate dependency/database volumes and may need setup or an image
 build. Do not copy production secrets or reset the main stack's volumes to make tests pass.
+
+Every stack started with `up` must use its own host ports, for every service it publishes. The
+main checkout owns the defaults (5432, 9324, 9090, 3000, 5173, 5174 and LiveKit's 7880, 7881 and
+7882/udp). Two stacks on the same port fail with `port is already allocated`, and whichever started
+second breaks. Moving only the ports you plan to open in a browser is not enough: LiveKit, S3 and
+the rest publish ports too. `docker compose run --rm` publishes nothing, so one-off test runs
+do not need this.
+
+Put the overrides in the worktree's root `.env` (ignored by git), which Compose reads on its own.
+Pick a block no other stack uses; `docker ps --format '{{.Names}} {{.Ports}}'` shows what is taken.
+For example, the block starting at 20000:
+
+```bash
+DB_HOST_PORT=20432
+SQS_HOST_PORT=20324
+S3_HOST_PORT=20090
+API_HOST_PORT=20000
+WEB_HOST_PORT=20173
+LANDING_HOST_PORT=20174
+LIVEKIT_HOST_PORT=20880
+LIVEKIT_TCP_PORT=20881
+LIVEKIT_UDP_PORT=20882
+```
+
+The browser-facing settings follow these ports (the web app's API address, Rails CORS and email
+links, the AI service's allowed origins, the storage origin and the LiveKit URL), so the stack works
+at `http://localhost:$WEB_HOST_PORT` without editing service `.env` files. Do not hand-write a
+Compose override that remaps only some ports. Stop the stack with `docker compose -p <name> down`
+when you finish so its ports are free again.
 
 For an offline AI check with an existing compatible development image, mount the worktree
 explicitly; no database, queue, or environment file is needed:

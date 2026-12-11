@@ -1,19 +1,23 @@
 # Description: Local development stack. Run everything with `docker compose up --build`.
+# Every published host port can be moved with a *_HOST_PORT variable (shown in brackets below), so a
+# second stack from a worktree can run beside the main one. Put them in the worktree's root .env;
+# see docs/testing.md, "Isolated worktrees". Browser-facing URLs follow the chosen ports.
 # Index:
-#   - db: Postgres 17 with pgvector (port 5432)
-#   - sqs: ElasticMQ, local SQS emulator (port 9324)
-#   - s3: Adobe S3Mock, local S3 emulator for uploaded files (port 9090)
-#   - api: Rails GraphQL API (port 3000; GraphQL subscriptions over WebSocket at /cable)
+#   - db: Postgres 17 with pgvector (port 5432 [DB_HOST_PORT])
+#   - sqs: ElasticMQ, local SQS emulator (port 9324 [SQS_HOST_PORT])
+#   - s3: Adobe S3Mock, local S3 emulator for uploaded files (port 9090 [S3_HOST_PORT])
+#   - api: Rails GraphQL API (port 3000 [API_HOST_PORT]; GraphQL subscriptions over WebSocket at /cable)
 #   - api-results-worker: Shoryuken consumer of ai_results (same image and code as api)
 #   - api-jobs-worker: durable Rails jobs (same image, primary database, and code as api)
 #   - ai-worker: Python SQS worker
 #   - ai-http: FastAPI app for interactive AI execution
 #   - ai-mcp: internal MCP tool server (read-only tools for AI agents)
 #   - ai-live: LiveKit Agents worker for live interviews (same image and code as ai-http)
-#   - livekit: local LiveKit server in dev mode (ports 7880, 7881, 7882/udp; keys devkey/secret)
+#   - livekit: local LiveKit server in dev mode (ports 7880, 7881, 7882/udp
+#     [LIVEKIT_HOST_PORT, LIVEKIT_TCP_PORT, LIVEKIT_UDP_PORT]; keys devkey/secret)
 #   - stripe-cli: Stripe test-mode webhook forwarder (only with `--profile billing`)
-#   - web: React app (port 5173)
-#   - landing: landing page (port 5174)
+#   - web: React app (port 5173 [WEB_HOST_PORT])
+#   - landing: landing page (port 5174 [LANDING_HOST_PORT])
 
 x-local-aws: &local-aws
   AWS_REGION: us-east-1
@@ -35,7 +39,7 @@ services:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres
     ports:
-      - "127.0.0.1:5432:5432"
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
       - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
@@ -48,7 +52,7 @@ services:
   sqs:
     image: softwaremill/elasticmq-native
     ports:
-      - "9324:9324"
+      - "${SQS_HOST_PORT:-9324}:9324"
     volumes:
       - ./infra/elasticmq/elasticmq.conf:/opt/elasticmq.conf:ro
 
@@ -62,7 +66,7 @@ services:
     volumes:
       - s3_data:/s3mockroot
     ports:
-      - "9090:9090"
+      - "${S3_HOST_PORT:-9090}:9090"
 
   api:
     build:
@@ -75,16 +79,19 @@ services:
       <<: [*local-aws, *api-bootsnap]
       INTERVIEW_SERVICE_SECRET: ${INTERVIEW_SERVICE_SECRET:-}
       AI_EXECUTION_SERVICE_SECRET: ${AI_EXECUTION_SERVICE_SECRET:-}
-      INTERVIEW_BROWSER_STORAGE_ORIGIN: ${INTERVIEW_BROWSER_STORAGE_ORIGIN:-http://localhost:9090}
+      INTERVIEW_BROWSER_STORAGE_ORIGIN: ${INTERVIEW_BROWSER_STORAGE_ORIGIN:-http://localhost:${S3_HOST_PORT:-9090}}
+      # The web app's address, which may not be 5173 when this stack runs beside another one.
+      CORS_ORIGINS: http://localhost:${WEB_HOST_PORT:-5173}
+      WEB_APP_URL: http://localhost:${WEB_HOST_PORT:-5173}
       # The browser joins live interview rooms at this URL; set all three to use LiveKit Cloud.
-      LIVEKIT_URL: ${LIVEKIT_URL:-ws://localhost:7880}
+      LIVEKIT_URL: ${LIVEKIT_URL:-ws://localhost:${LIVEKIT_HOST_PORT:-7880}}
       LIVEKIT_API_KEY: ${LIVEKIT_API_KEY:-devkey}
       LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET:-secret}
       DB_HOST: db
       DB_USERNAME: postgres
       DB_PASSWORD: postgres
     ports:
-      - "3000:3000"
+      - "${API_HOST_PORT:-3000}:3000"
     volumes:
       - ./services/api:/rails
       - api_bundle:/usr/local/bundle
@@ -204,11 +211,12 @@ services:
   web:
     environment:
       INTERVIEW_TRANSCRIPTION_TARGET: http://ai-http:8000
+      VITE_API_URL: http://localhost:${API_HOST_PORT:-3000}
     build:
       context: ./apps/web
       dockerfile: Dockerfile.dev
     ports:
-      - "5173:5173"
+      - "${WEB_HOST_PORT:-5173}:5173"
     volumes:
       - ./apps/web:/app
       - /app/node_modules
@@ -222,8 +230,10 @@ services:
     build:
       context: ./apps/landing
       dockerfile: Dockerfile.dev
+    environment:
+      VITE_APP_URL: http://localhost:${WEB_HOST_PORT:-5173}
     ports:
-      - "5174:5174"
+      - "${LANDING_HOST_PORT:-5174}:5174"
     volumes:
       - ./apps/landing:/app
       - /app/node_modules
@@ -244,14 +254,14 @@ services:
       DB_USERNAME: ai_reader
       DB_PASSWORD: ai_reader
       AI_STREAM_REDIS_URL: ${AI_STREAM_REDIS_URL:-redis://redis:6379/0}
-      AI_BROWSER_ORIGINS: http://localhost:5173
+      AI_BROWSER_ORIGINS: http://localhost:${WEB_HOST_PORT:-5173}
       INTERVIEW_PREPARATION_THINKING: ${INTERVIEW_PREPARATION_THINKING:-false}
       INTERVIEW_DIALOGUE_THINKING: ${INTERVIEW_DIALOGUE_THINKING:-false}
       INTERVIEW_RAILS_ORIGIN: http://api:3000
       INTERVIEW_SERVICE_SECRET: ${INTERVIEW_SERVICE_SECRET:-}
       AI_EXECUTION_SERVICE_SECRET: ${AI_EXECUTION_SERVICE_SECRET:-}
       INTERVIEW_STORAGE_ORIGINS: http://s3:9090
-      INTERVIEW_BROWSER_ORIGINS: http://localhost:5173
+      INTERVIEW_BROWSER_ORIGINS: http://localhost:${WEB_HOST_PORT:-5173}
       LOGFIRE_ENVIRONMENT: interview-development
     volumes:
       - ./services/ai:/app
@@ -335,13 +345,21 @@ services:
   livekit:
     # Local LiveKit server for live interviews. Dev mode uses the placeholder keys devkey/secret.
     # 7880 is signalling (the browser uses ws://localhost:7880), 7881 WebRTC over TCP and
-    # 7882/udp WebRTC media.
+    # 7882/udp WebRTC media. The server tells the browser its media ports, so those two are the
+    # same inside and outside the container; signalling can be remapped freely.
     image: livekit/livekit-server:v1.13.11
-    command: --dev --bind 0.0.0.0 --udp-port 7882
+    command:
+      - --dev
+      - --bind
+      - 0.0.0.0
+      - --udp-port
+      - "${LIVEKIT_UDP_PORT:-7882}"
+      - --config-body
+      - "rtc: {tcp_port: ${LIVEKIT_TCP_PORT:-7881}}"
     ports:
-      - "7880:7880"
-      - "7881:7881"
-      - "7882:7882/udp"
+      - "${LIVEKIT_HOST_PORT:-7880}:7880"
+      - "${LIVEKIT_TCP_PORT:-7881}:${LIVEKIT_TCP_PORT:-7881}"
+      - "${LIVEKIT_UDP_PORT:-7882}:${LIVEKIT_UDP_PORT:-7882}/udp"
     restart: unless-stopped
 
   # Local Stripe test-mode webhooks. Off by default; start with

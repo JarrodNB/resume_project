@@ -34,6 +34,18 @@ describe('streaming transcription', () => {
     expect(setup.callbacks.text).toHaveBeenLastCalledWith('Hello there')
   })
 
+  it('reports a committed answer with no words as silence, not a failure', async () => {
+    const setup = fixture()
+    const capture = startStreamingTranscription({} as MediaStream, setup.callbacks, setup.authorize, setup.dependencies)
+    await vi.waitFor(() => expect(setup.socket.onopen).toBeTypeOf('function'))
+    setup.socket.onopen!({} as Event)
+    setup.message({ type: 'ready' })
+    const completed = capture.finish()
+    setup.message({ type: 'final', text: '  ', captureId: 'capture' })
+    expect(await completed).toBeNull()
+    expect(setup.callbacks.fallback).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('pick up any words'), { noWords: true })
+  })
+
   it('falls back on disconnect and ignores final text after cancellation', async () => {
     const setup = fixture()
     const capture = startStreamingTranscription({} as MediaStream, setup.callbacks, setup.authorize, setup.dependencies)

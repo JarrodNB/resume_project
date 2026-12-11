@@ -59,7 +59,7 @@ module Types
     def unavailable_references?
       return false unless object.interview_references?
       record = object.user.interview_sessions.find_by(id: object.subject_id)&.career_references&.find_by(ai_task_id: object.id)
-      !record || !::Interviews::ClarificationPrompt.current?(record.interview_session, record.message)
+      !record || !::Interviews::ClarificationPrompt.latest?(record.interview_session, record.message)
     end
 
     def unavailable_clarification?

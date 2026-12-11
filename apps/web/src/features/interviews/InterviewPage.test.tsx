@@ -13,7 +13,7 @@ import { cancelInterviewTiming } from './interviewLatency'
 import { JOBS_QUERY } from '@/features/jobs/jobsOperations'
 const { state, recorder, start } = vi.hoisted(() => ({
   state: { interview: null as unknown, loading: false, loadError: null as unknown, subscriptionError: null, busy: false, error: null as string | null, errorCode: null as string | null, unresolved: null as unknown, retryOperationId: null as string | null, startAnswerRetry: vi.fn(), cancelAnswerRetry: vi.fn(), continueInterview: vi.fn(), transcribeRecording: vi.fn(), cancelTranscription: vi.fn(), answer: vi.fn(), answerText: vi.fn(), checkSavedStatus: vi.fn(), retryOperation: vi.fn(), beginInterview: vi.fn(), abandonInterview: vi.fn(), skipQuestion: vi.fn() },
-  recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, liveFailed: false, limitReached: false, options: {} as { pauseAtLimit?: boolean }, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), microphoneStream: (() => null) as () => unknown, refresh: (() => {}) as () => void },
+  recorder: { candidateTranscript: null as string | null, transcript: '', effectiveMode: 'browser', fallbackReason: null as string | null, liveFailed: false, limitReached: false, noWords: false, options: {} as { pauseAtLimit?: boolean }, status: 'idle', recording: null as Blob | null, error: null, start: vi.fn(), stop: vi.fn(), resume: vi.fn(), reset: vi.fn(), microphoneStream: (() => null) as () => unknown, refresh: (() => {}) as () => void },
   start: vi.fn(),
 }))
 vi.mock('./useInterviewSession', () => ({ useInterviewSession: () => state, useStartInterview: () => ({ start, loading: false, error: null }) }))
@@ -56,7 +56,7 @@ function useManualMicrophone() {
   localStorage.setItem('Careerdrafter:interview-microphone:owner', JSON.stringify({ automatic: false }))
   localStorage.setItem('Careerdrafter:interview-transcription:owner', 'browser')
 }
-beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); useManualMicrophone(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; recorder.liveFailed = false; recorder.limitReached = false; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.errorCode = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
+beforeEach(() => { vi.spyOn(crypto, 'randomUUID').mockReturnValue('00000000-0000-4000-8000-000000000001'); localStorage.clear(); useManualMicrophone(); recorder.candidateTranscript = null; recorder.transcript = ''; recorder.effectiveMode = 'browser'; recorder.fallbackReason = null; recorder.liveFailed = false; recorder.limitReached = false; recorder.noWords = false; vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() })); state.interview = structuredClone(snapshot); state.busy = false; state.error = null; state.errorCode = null; state.unresolved = null; state.retryOperationId = null; state.loadError = null; recorder.status = 'idle'; recorder.recording = null; recorder.error = null; vi.clearAllMocks(); vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(); vi.spyOn(HTMLMediaElement.prototype, 'pause').mockImplementation(() => {}); state.answer.mockResolvedValue(true); state.transcribeRecording.mockResolvedValue('capture'); state.cancelTranscription.mockResolvedValue(true) })
 afterEach(async () => {
   cleanup()
   // Unmounting stops the mocked Apollo client and rejects requests still in flight (for example the
@@ -77,17 +77,17 @@ describe('InterviewPage', () => {
     state.startAnswerRetry.mockImplementation(() => { state.retryOperationId = 'turn-2'; recorder.refresh(); return true })
     state.cancelAnswerRetry.mockImplementation(() => { state.retryOperationId = null; recorder.refresh(); return true })
     renderInterview()
-    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    const feedback = screen.getByRole('dialog', { name: 'Answer feedback' })
     await userEvent.click(within(feedback).getByRole('button', { name: 'Retry question' }))
     expect(screen.getByRole('textbox', { name: 'Your answer' })).toHaveValue('')
     expect(screen.getAllByText('How did you measure its impact?')).not.toHaveLength(0)
-    expect(screen.queryByRole('region', { name: 'Answer feedback' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog', { name: 'Answer feedback' })).not.toBeInTheDocument()
     expect(screen.getByRole('heading', { name: 'Your turn' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
     await userEvent.type(screen.getByRole('textbox', { name: 'Your answer' }), 'My new draft')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel retry' }))
     expect(screen.queryByRole('textbox', { name: 'Your answer' })).not.toBeInTheDocument()
-    const restored = screen.getByRole('region', { name: 'Answer feedback' })
+    const restored = screen.getByRole('dialog', { name: 'Answer feedback' })
     expect(within(restored).getByText('Our old saved answer.')).toBeVisible()
     expect(within(restored).getByRole('button', { name: 'Continue' })).toBeEnabled()
     expect(state.answerText).not.toHaveBeenCalled()
@@ -110,14 +110,31 @@ describe('InterviewPage', () => {
       { id: 'answer-1', questionId: 'question', kind: 'answer', position: 2, content: 'I built the scheduler.', coaching },
     ] }
     renderInterview()
-    const feedback = screen.getByRole('region', { name: 'Answer feedback' })
+    const feedback = screen.getByRole('dialog', { name: 'Answer feedback' })
     expect(within(feedback).getByText('Clear personal contribution.')).toBeVisible()
     expect(within(feedback).getByText('Give the outcome.')).toBeVisible()
     expect(within(feedback).getByText(coaching.example_answer)).toBeVisible()
     expect(screen.queryByRole('textbox', { name: /answer/i })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: 'Skip question' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Skip question', hidden: true })).toBeDisabled()
     await userEvent.click(within(feedback).getByRole('button', { name: 'Continue' }))
     expect(state.continueInterview).toHaveBeenCalledOnce()
+  })
+
+  it('opens feedback in a dialog that can be closed and reopened from the page', async () => {
+    const coaching = { strengths: ['Named your role.'], improvements: ['Give the outcome.'], example_answer: 'I led [verified result].' }
+    state.interview = { ...snapshot, revision: 1, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching }, messages: [
+      ...snapshot.messages,
+      { id: 'answer-1', questionId: 'question', kind: 'answer', position: 2, content: 'I led the team.', coaching },
+    ] }
+    renderInterview()
+    const dialog = screen.getByRole('dialog', { name: 'Answer feedback' })
+    expect(within(dialog).getByText('Named your role.')).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Close' }))
+    expect(screen.queryByRole('dialog', { name: 'Answer feedback' })).not.toBeInTheDocument()
+    const bar = screen.getByRole('region', { name: 'Answer feedback' })
+    expect(within(bar).queryByText('Named your role.')).not.toBeInTheDocument()
+    await userEvent.click(within(bar).getByRole('button', { name: 'View feedback' }))
+    expect(within(screen.getByRole('dialog', { name: 'Answer feedback' })).getByText('Give the outcome.')).toBeVisible()
   })
 
   it('hides retained answer coaching when its interview deadline passes', () => {
@@ -125,9 +142,9 @@ describe('InterviewPage', () => {
     try {
       state.interview = { ...snapshot, expiresAt: new Date(Date.now() + 1000).toISOString(), review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
       renderInterview()
-      expect(screen.getByRole('region', { name: 'Answer feedback' })).toBeVisible()
+      expect(screen.getByRole('dialog', { name: 'Answer feedback' })).toBeVisible()
       act(() => { vi.advanceTimersByTime(1001) })
-      expect(screen.queryByRole('region', { name: 'Answer feedback' })).not.toBeInTheDocument()
+      expect(screen.queryByRole('dialog', { name: 'Answer feedback' })).not.toBeInTheDocument()
       expect(screen.getByRole('heading', { name: 'Interview expired' })).toBeVisible()
     } finally { vi.useRealTimers() }
   })
@@ -1868,6 +1885,24 @@ describe('hands-free answers', () => {
     expect(recorder.resume).toHaveBeenCalledOnce()
   })
 
+  it('keeps listening when live transcription reports a pause with no words', async () => {
+    rememberMicrophone({ handsFree: true }, 'streaming')
+    recorder.effectiveMode = 'streaming'
+    await speakThenGoQuiet('')
+    await advance(2600)
+    expect(recorder.stop).toHaveBeenCalledOnce()
+    // What the recorder really reports: recorded mode, no transcript, and the silence marker.
+    recorder.status = 'finalizing'
+    act(() => recorder.refresh())
+    recorder.status = 'ready'; recorder.recording = new Blob(['audio']); recorder.candidateTranscript = null
+    recorder.effectiveMode = 'recorded'; recorder.fallbackReason = 'Live transcription didn’t pick up any words.'; recorder.noWords = true
+    act(() => recorder.refresh())
+    expect(recorder.resume).toHaveBeenCalledOnce()
+    await advance(10_000)
+    expect(screen.queryByText(/Sending in/)).not.toBeInTheDocument()
+    expect(state.answerText).not.toHaveBeenCalled()
+  })
+
   it('keeps the text after a failed automatic send and does not retry', async () => {
     state.answerText.mockResolvedValue(false)
     rememberMicrophone({ handsFree: true })
@@ -2038,7 +2073,7 @@ describe('coaching speech handoff', () => {
     await act(() => new Promise((resolve) => setTimeout(resolve, 200)))
     expect(Socket.instances).toHaveLength(0)
     expect(speak).not.toHaveBeenCalled()
-    expect(screen.getByRole('region', { name: 'Answer feedback' })).toHaveTextContent('A specific action.')
+    expect(screen.getByRole('dialog', { name: 'Answer feedback' })).toHaveTextContent('A specific action.')
     state.continueInterview.mockImplementation(async () => {
       saveTurn({ ...interviewWith('accepted', 3, [followUp('How did you measure it?', 'You cut the wait.')]), review: null })
       return true

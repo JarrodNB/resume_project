@@ -2,6 +2,11 @@
 # UploadedFileHelpers.
 require 'spec_helper'
 ENV['RAILS_ENV'] ||= 'test'
+# Compose derives these browser addresses from the stack's host ports, which differ between worktree
+# stacks. Pin them before boot (CORS reads them then) so specs never depend on the ports in use.
+ENV['WEB_APP_URL'] = 'http://localhost:5173'
+ENV['CORS_ORIGINS'] = 'http://localhost:5173'
+ENV['INTERVIEW_BROWSER_STORAGE_ORIGIN'] = 'http://localhost:9090'
 require_relative '../config/environment'
 # Prevent database truncation if the environment is production
 abort("The Rails environment is running in production mode!") if Rails.env.production?

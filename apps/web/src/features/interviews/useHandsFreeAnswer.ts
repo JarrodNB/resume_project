@@ -3,7 +3,8 @@
  * so a slow start never ends the answer. Streaming transcription returns words only once recording
  * pauses, so in that mode the microphone hearing the candidate speak stands in for the first word.
  * Silence pauses capture through the normal pause path; once the final transcript arrives, a
- * countdown is offered only if it has words and live transcription finished. A blank transcript means nothing was said, so recording simply continues. Speaking
+ * countdown is offered only if it has words and live transcription finished. Live transcription
+ * finishing with no words means nothing was said, so recording simply continues. Speaking
  * during the countdown cancels it and continues recording through the normal continue path, so new
  * words are added to the same answer. The countdown itself and the send live in the answer editor.
  */
@@ -22,6 +23,8 @@ interface Options {
     effectiveMode: TranscriptionMode
     /** Capture paused itself at the recording limit and cannot continue. */
     limitReached: boolean
+    /** Live transcription finished the last pause cleanly with no words. */
+    noWords: boolean
     microphoneStream: () => MediaStream | null
   }
   /** The normal "Pause recording" action. */
@@ -44,8 +47,10 @@ export function useHandsFreeAnswer({ enabled, silenceSeconds, recorder, stop, re
   // Settle the phase from the recorder during render, so a stale countdown never shows.
   if (phase === 'finishing' && status !== 'recording' && status !== 'finalizing') {
     const liveReview = status === 'ready' && effectiveMode !== 'recorded'
-    // Silence that produced no words was not an answer, so keep listening.
-    setPhase(!liveReview ? 'listening' : recorder.candidateTranscript?.trim() ? 'countdown' : limitReached ? 'listening' : 'resuming')
+    // Silence that produced no words was not an answer, so keep listening. Transcription reports it as
+    // noWords (and switches to recorded mode), so check that before treating the pause as a failure.
+    const silent = status === 'ready' && (recorder.noWords || (liveReview && !recorder.candidateTranscript?.trim()))
+    setPhase(silent ? (limitReached ? 'listening' : 'resuming') : liveReview ? 'countdown' : 'listening')
   }
   if ((phase === 'countdown' || phase === 'resuming') && status !== 'ready') setPhase('listening')
 

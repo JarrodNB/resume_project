@@ -46,6 +46,31 @@ RSpec.describe "Spoken interview GraphQL" do
     expect(execute_graphql(task_query, user: user).dig("data", "aiTask")).to eq("input" => {}, "result" => nil)
   end
 
+  it "keeps finished career references readable while the answer is reviewed" do
+    current = Interviews::CreateFixtureService.call(user: user, execution_mode: "real").value
+    allow(Shoryuken::Client).to receive(:queues).and_return(double(send_message: true))
+    prompt = current.messages.first
+    record = Interviews::CurrentPromptWork::References.new.request(interview: current, message_id: prompt.id).value
+    Interviews::CurrentPromptWork::References.new.claim(ai_task: record.ai_task)
+    AiTasks::ApplyAiResultService.call(message: { "ai_task_id" => record.ai_task_id, "status" => "completed", "result" => { "references" => [] } })
+    turn = Interviews::SubmitTurnService.call(interview: current, question_id: prompt.question_id, expected_revision: current.revision,
+      submission_key: "references-under-review", transcription_mode: "typed", candidate_transcript: "My reviewed answer").value
+    turn.update!(status: "running", claim_generation: 1, attempt_id: SecureRandom.uuid,
+      lease_expires_at: 30.seconds.from_now, execution_deadline: 2.minutes.from_now)
+    expect(Interviews::AcceptTurnService.call(operation: turn, attempt_id: turn.attempt_id, claim_generation: turn.claim_generation,
+      transcript: "My reviewed answer", decision: "continue", reply: "What changed after that?", acknowledgement: "You led it.",
+      coaching: { "strengths" => [ "Clear." ], "improvements" => [ "Add the result." ], "example_answer" => "I led it." })).to be_success
+    expect(Interviews::TurnReview.pending_operation(current.reload)).to eq(turn)
+
+    query = "{ interviewSession(id: \"#{current.id}\") { messages { careerReferences { id status } } } }"
+    expect(execute_graphql(query, user: user).dig("data", "interviewSession", "messages", 0, "careerReferences"))
+      .to eq("id" => record.id, "status" => "empty")
+    task_query = "{ aiTask(id: \"#{record.ai_task_id}\") { result } }"
+    expect(execute_graphql(task_query, user: user).dig("data", "aiTask", "result", "references")).to eq([])
+    expect(Interviews::CurrentPromptWork::References.new.request(interview: current, message_id: prompt.id, retry_failed: true,
+      visit_id: SecureRandom.uuid)).not_to be_success
+  end
+
   it "requests only an owned latest prompt and restores saved clarification metadata" do
     current = Interviews::CreateFixtureService.call(user: user, execution_mode: "real").value
     allow(Shoryuken::Client).to receive(:queues).and_return(double(send_message: true))

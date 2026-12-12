@@ -5,7 +5,7 @@
  */
 import { PlanEndedError } from '@/lib/planEnded'
 import { TranscriptionRefusedError } from './transcriptionCapture'
-type Callbacks = { text(text: string): void; fallback(reason: string): void }
+type Callbacks = { text(text: string): void; fallback(reason: string, details?: { noWords?: boolean }): void }
 type Authorization = () => Promise<{ captureId: string; token: string }>
 type Dependencies = { audio(): AudioContext; socket(): WebSocket }
 // About ten seconds of PCM24 audio. Startup audio waits in the queue until the relay is ready, then
@@ -83,10 +83,11 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
     }
     settle(text)
   }
-  function fail(message: string) {
+  function fail(message: string, details?: { noWords?: boolean }) {
     if (ended) return
     complete(null)
-    callbacks.fallback(message)
+    if (details) callbacks.fallback(message, details)
+    else callbacks.fallback(message)
   }
   function send(value: ArrayBuffer | string) {
     if (!socket || socket.readyState !== 1 || socket.bufferedAmount > MAX_UNSENT_BYTES) throw new Error('Streaming disconnected')
@@ -150,6 +151,9 @@ export function startStreamingTranscription(stream: MediaStream, callbacks: Call
             callbacks.text(message.text)
           } else if (message.type === 'final' && committed && message.captureId === captureId && typeof message.text === 'string' && message.text.trim() && message.text.length <= 4_000) {
             callbacks.text(message.text.trim()); complete(message.text.trim())
+          } else if (message.type === 'final' && committed && message.captureId === captureId && typeof message.text === 'string' && !message.text.trim()) {
+            // The finished answer had no words: silence, not a failure.
+            fail('Live transcription didn\'t pick up any words.', { noWords: true })
           } else if (message.type === 'error' || message.type === 'final') {
             fail('Live transcription couldn\'t pick up your words.')
           }

@@ -23,7 +23,7 @@ module Types
     end
 
     def career_references
-      object.career_references if ::Interviews::ClarificationPrompt.current?(object.interview_session, object)
+      object.career_references if ::Interviews::ClarificationPrompt.latest?(object.interview_session, object)
     end
 
     def clarification

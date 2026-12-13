@@ -25,7 +25,7 @@ import { PageHeading } from '@/components/PageHeading'
 import { useFocusMode } from '@/components/useFocusMode'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog'
-import { Mic, Pause, Check, LoaderCircle, Settings, Volume2, VolumeX } from 'lucide-react'
+import { Mic, Pause, Check, LoaderCircle, RotateCcw, Settings, Volume2, VolumeX } from 'lucide-react'
 import './interviewRoom.css'
 import { useAuth } from '@/features/auth/useAuth'
 import { PlanEndedErrorLink, PlanEndedFailureLink } from '@/features/billing/PlanBillingLink'
@@ -276,6 +276,13 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
         {turnActive && <p className="text-sm text-muted-foreground">We’re processing your answer and preparing the next reply. You can reload safely.</p>}
         {savingRecording && <p className="text-sm text-muted-foreground">Your recording is being uploaded for transcription. Review and edit the text before submitting.</p>}
       </div>
+    {retrying && <div className="interview-retry">
+      <div className="interview-retry-strip">
+        <span className="interview-retry-label"><RotateCcw size={15} aria-hidden="true" />Answering this question again</span>
+        <Button variant="ghost" size="sm" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button>
+      </div>
+      <p className="interview-retry-help">Your earlier answer and feedback stay saved until this answer goes through. Cancel retry brings them back.</p>
+    </div>}
     {question && !reply && interview.status === 'active' && <p className="interview-question whitespace-pre-wrap break-words">{question.content}</p>}
     {reply && <div className="grid gap-4">
       {reply.acknowledgement && <p className="max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed">{reply.acknowledgement}</p>}
@@ -300,7 +307,6 @@ function TurnBasedInterview({ id, state, begin }: { id: string; state: ReturnTyp
       stageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
     }} />}
     {interview.status === 'active' && (!interview.review || retrying) && <div className="grid gap-4 border-t pt-5">
-      {retrying && <div className="grid justify-items-start gap-3"><p className="text-sm text-muted-foreground">You’re answering this question again from the start. Your earlier answer and feedback stay saved until your new answer goes through; Cancel retry brings them back.</p><Button variant="outline" disabled={state.busy || turnActive || reviewPending || savingRecording || Boolean(state.unresolved)} onClick={() => { if (state.cancelAnswerRetry()) answer.clear() }}>Cancel retry</Button></div>}
       <AnswerEditor recordingControls={recorder.status === 'recording' ? <Button variant="outline" onClick={answer.stop}><Pause size={20} aria-hidden="true" />Pause recording</Button> : <Button variant="outline" disabled={!canRecord || (recorder.status === 'requesting' || recorder.status === 'finalizing') || savingRecording || reviewPending || recorder.limitReached} onClick={recorder.status === 'ready' ? answer.resume : startCapture}><Mic size={20} aria-hidden="true" />{recorder.status === 'finalizing' ? 'Pausing recording…' : recorder.status === 'requesting' ? 'Requesting microphone…' : recorder.status === 'ready' ? 'Continue recording' : 'Record answer'}</Button>} text={draftText} onTextChange={(text) => { handsFree.endCountdown(); answer.edit(text) }}
         capturing={answer.capturing}
         autoSend={handsFree.countingDown} onAutoSendEnd={handsFree.endCountdown}

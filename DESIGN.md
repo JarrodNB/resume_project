@@ -373,6 +373,12 @@ Solid and square-shouldered, like a sign you can press.
 - It has four moods. Idle blinks now and then. Listening (while the candidate records or answers) nods slowly with raised brows. Thinking (while the AI works on a reply) looks up, with the breathing blue AI ring around the head. Speaking opens the mouth: with the live interviewer's measured voice, or in random syllable-sized steps for saved and browser speech.
 - The face is decorative and hidden from screen readers; the status text says the same thing. Under reduced motion it stays still and the thinking ring stays faint.
 
+### Answer Feedback
+- After each answer, feedback opens in a dialog: a flat sheet with a 1.5px ink border, 6px corners and the popover lift. The 22px 800-weight title sits on a 2px ink rule, and the actions (Retry question, then Continue) stay pinned under a hairline while the body scrolls.
+- Strengths and Improvements are two columns (stacked under 640px), each headed in 16px bold with a count on a 2px ink rule. Strengths use green "looks good" dots; improvements use hollow ink stops, because "could improve" gets no signal color.
+- The example answer sits on a `muted` panel. Its `[placeholders]` are bold with a dashed ink underline, so it is clear what to replace. The candidate's own answer is a closed "Your answer" disclosure below, so the feedback leads.
+- Closing the dialog leaves a 1.5px ink-bordered bar with the ringed "feedback ready" stop, "Feedback ready", and View feedback, Retry question and Continue. The read-only copy on the completed review shows the same body inline, with the saved answer open at the top.
+
 ### Practice Questions
 - The Questions page is a bank, not a list of batches. A 1.5px ink-bordered "Get new questions" box holds the General/Technical/Knowledge view switch, a large primary button, and one line explaining the chosen type.
 - Each question is a row with a progress mark: hollow gray stop (not answered), filled ink stop (no feedback yet), ringed ink stop (feedback ready), breathing blue dot (getting feedback), red dot (feedback out of date). Progress filters are 14px bold tabs on a 2px ink rule with outlined count badges.

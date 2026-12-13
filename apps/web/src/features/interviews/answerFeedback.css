@@ -1,0 +1,59 @@
+/* Answer feedback in the Transit Line world: an ink-ruled sheet, strengths on green "looks good" dots,
+   improvements on plain ink stops (no fifth signal), and the example on the muted panel with its
+   placeholders marked. The in-interview dialog pins its title and actions so Continue stays in view. */
+.answer-feedback { display: grid; gap: 24px; font-size: 15px; line-height: 1.6; }
+
+.answer-feedback-columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px 32px; }
+.answer-feedback-points h4,
+.answer-feedback-example h4,
+.answer-feedback-saved h4 { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.answer-feedback-points h4 { display: flex; align-items: baseline; gap: 8px; padding-bottom: 8px; border-bottom: 2px solid var(--rule-strong); }
+.answer-feedback-points h4 span { color: var(--muted-foreground); font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.answer-feedback-points ul { display: grid; gap: 12px; margin-top: 14px; }
+.answer-feedback-points li { position: relative; max-width: 60ch; padding-left: 24px; overflow-wrap: break-word; }
+.answer-feedback-points li::before { content: ""; position: absolute; top: 0.5em; left: 2px; width: 10px; height: 10px; border-radius: 50%; }
+.answer-feedback-points[data-kind="strength"] li::before { background: var(--signal-done); }
+.answer-feedback-points[data-kind="improvement"] li::before { border: 2px solid var(--rule-strong); background: var(--card); }
+
+.answer-feedback-example { display: grid; gap: 6px; padding: 18px 20px; border-radius: var(--radius); background: var(--muted); }
+.answer-feedback-note { color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
+.answer-feedback-example-text { max-width: 68ch; margin-top: 6px; white-space: pre-wrap; overflow-wrap: break-word; }
+.answer-feedback-placeholder { font-weight: 700; text-decoration: underline dashed var(--rule-strong); text-decoration-thickness: 1.5px; text-underline-offset: 4px; }
+
+.answer-feedback-saved { display: grid; gap: 6px; }
+.answer-feedback-saved p,
+.answer-feedback-answer p { max-width: 68ch; white-space: pre-wrap; overflow-wrap: break-word; }
+
+.answer-feedback-answer { border-top: 1px solid var(--border); padding-top: 14px; }
+.answer-feedback-answer summary { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; font-size: 14px; font-weight: 700; cursor: pointer; list-style: none; border-radius: 4px; }
+.answer-feedback-answer summary::-webkit-details-marker { display: none; }
+.answer-feedback-answer summary::before { content: ""; width: 7px; height: 7px; margin: 0 3px; border-right: 2px solid currentColor; border-bottom: 2px solid currentColor; transform: rotate(-45deg); transition: transform 160ms var(--ease-out-strong); }
+.answer-feedback-answer[open] summary::before { transform: rotate(45deg); }
+.answer-feedback-answer summary:focus-visible { outline: 2px solid var(--ring); outline-offset: 3px; }
+.answer-feedback-answer p { margin-top: 8px; color: var(--muted-foreground); }
+
+/* The dialog sheet: overrides the shared dialog's rounded, ringed small card. */
+.answer-feedback-dialog.answer-feedback-dialog { display: flex; flex-direction: column; gap: 0; width: min(760px, calc(100% - 2rem)); max-width: none; max-height: min(88vh, 820px); padding: 0; overflow: hidden; border: 1.5px solid var(--rule-strong); border-radius: var(--radius); box-shadow: 0 4px 16px rgb(17 20 24 / 0.12); --tw-ring-shadow: 0 0 #0000; }
+.answer-feedback-head { margin: 0 28px; padding: 24px 40px 12px 0; border-bottom: 2px solid var(--rule-strong); }
+.answer-feedback-head h2 { font-size: 22px; font-weight: 800; line-height: 1.15; letter-spacing: -0.01em; }
+.answer-feedback-dialog [data-slot="dialog-close"] { top: 18px; right: 18px; }
+.answer-feedback-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 24px; overscroll-behavior: contain; scrollbar-color: var(--input) transparent; }
+.answer-feedback-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 14px 28px; border-top: 1px solid var(--border); background: var(--card); }
+
+/* What stays on the page when the dialog is closed. */
+.answer-feedback-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 16px; padding: 16px 18px; border: 1.5px solid var(--rule-strong); border-radius: var(--radius); background: var(--card); text-align: left; }
+.answer-feedback-ready { flex: none; width: 13px; height: 13px; margin: 0 4px; border-radius: 50%; background: var(--rule-strong); box-shadow: 0 0 0 3px var(--card), 0 0 0 4.5px var(--rule-strong); }
+.answer-feedback-bar-text { flex: 1 1 220px; display: grid; gap: 2px; }
+.answer-feedback-bar-text h3 { font-size: 16px; font-weight: 700; line-height: 1.25; }
+.answer-feedback-bar-text p { color: var(--muted-foreground); font-size: 14px; }
+.answer-feedback-bar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+@media (max-width: 640px) {
+  .answer-feedback-columns { grid-template-columns: minmax(0, 1fr); }
+  .answer-feedback-dialog.answer-feedback-dialog { width: calc(100% - 1rem); max-height: calc(100dvh - 1rem); }
+  .answer-feedback-head { margin: 0 18px; }
+  .answer-feedback-scroll { padding: 18px; }
+  .answer-feedback-foot { padding: 12px 18px; }
+  .answer-feedback-foot > * { flex: 1 1 140px; }
+  .answer-feedback-bar-actions { width: 100%; }
+}

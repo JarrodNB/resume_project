@@ -38,15 +38,15 @@
 .answer-feedback-head h2 { font-size: 22px; font-weight: 800; line-height: 1.15; letter-spacing: -0.01em; }
 .answer-feedback-dialog [data-slot="dialog-close"] { top: 18px; right: 18px; }
 .answer-feedback-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 22px 28px 24px; overscroll-behavior: contain; scrollbar-color: var(--input) transparent; }
-.answer-feedback-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; padding: 14px 28px; border-top: 1px solid var(--border); background: var(--card); }
+.answer-feedback-foot { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; padding: 14px 28px; border-top: 1px solid var(--border); background: var(--card); }
 
-/* What stays on the page when the dialog is closed. */
-.answer-feedback-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 16px; padding: 16px 18px; border: 1.5px solid var(--rule-strong); border-radius: var(--radius); background: var(--card); text-align: left; }
-.answer-feedback-ready { flex: none; width: 13px; height: 13px; margin: 0 4px; border-radius: 50%; background: var(--rule-strong); box-shadow: 0 0 0 3px var(--card), 0 0 0 4.5px var(--rule-strong); }
-.answer-feedback-bar-text { flex: 1 1 220px; display: grid; gap: 2px; }
-.answer-feedback-bar-text h3 { font-size: 16px; font-weight: 700; line-height: 1.25; }
+/* What stays on the page when the dialog is closed: centered like the rest of the interview stage. */
+.answer-feedback-bar { display: grid; justify-items: center; gap: 14px; padding: 18px; border: 1.5px solid var(--rule-strong); border-radius: var(--radius); background: var(--card); text-align: center; }
+.answer-feedback-bar-text { display: grid; justify-items: center; gap: 4px; }
+.answer-feedback-bar-text h3 { display: inline-flex; align-items: center; gap: 12px; font-size: 16px; font-weight: 700; line-height: 1.25; }
+.answer-feedback-ready { flex: none; width: 13px; height: 13px; margin: 0 2px; border-radius: 50%; background: var(--rule-strong); box-shadow: 0 0 0 3px var(--card), 0 0 0 4.5px var(--rule-strong); }
 .answer-feedback-bar-text p { color: var(--muted-foreground); font-size: 14px; }
-.answer-feedback-bar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.answer-feedback-bar-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 
 @media (max-width: 640px) {
   .answer-feedback-columns { grid-template-columns: minmax(0, 1fr); }

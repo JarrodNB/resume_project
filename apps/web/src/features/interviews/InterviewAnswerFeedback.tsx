@@ -56,9 +56,8 @@ function ReviewFeedback({ content, answer, busy, continueDisabled, onContinue, o
   </>
   return <>
     <section aria-label="Answer feedback" className="answer-feedback-bar">
-      <span className="answer-feedback-ready" aria-hidden="true" />
       <div className="answer-feedback-bar-text">
-        <h3>Feedback ready</h3>
+        <h3><span className="answer-feedback-ready" aria-hidden="true" />Feedback ready</h3>
         <p>Read it, then continue or answer this question again.</p>
       </div>
       <div className="answer-feedback-bar-actions">

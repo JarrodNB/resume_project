@@ -1,7 +1,7 @@
 /** The voice guide's UI tools: what the browser does when the guide agent calls it over LiveKit RPC.
  *
- * There are exactly five methods (`guide.navigate`, `guide.highlight`, `guide.describe_screen`,
- * `guide.press`, `guide.answer`), each taking a small JSON object and answering a small JSON
+ * There are exactly six methods (`guide.navigate`, `guide.highlight`, `guide.describe_screen`,
+ * `guide.press`, `guide.answer`, `guide.ask_chat`), each taking a small JSON object and answering a small JSON
  * object. Only the pages, anchors and pressable buttons in `tourTargets.ts` are allowed; anything else, malformed JSON or unknown fields answer
  * `{ "ok": false, "error": "..." }` instead of doing something. Job pages open the visitor's own
  * saved job whose title matches (ignoring case and extra spaces), found through the saved jobs query.
@@ -18,8 +18,10 @@
  * outlines one allowlisted button (Start writing, Save resume, the Short round, the interview
  * setup's next button, Enter interview room) and clicks it a moment later, through the app's own
  * button and code path. `guide.answer` types the guide's answer as Maya into the interview answer
- * box and presses Submit answer. Both refuse rather than act over the visitor: while a dialog is
- * open, when the answer box already holds text, or once the visitor has paused the tour (checked
+ * box and presses Submit answer. `guide.ask_chat` (the career chat demo) types one fixed sample
+ * question, held here rather than sent by the agent, into the open chat's message box and presses
+ * Send message. All three refuse rather than act over the visitor: while a dialog is
+ * open, when the box already holds text, or once the visitor has paused the tour (checked
  * again after every wait and right before the click; that refusal carries `paused: true`, so the
  * guide does the step again when they resume). See docs/architecture/demo-guide.md.
  */
@@ -29,7 +31,7 @@ import type { GuideWorkScreen } from './guideWork'
 import { clearTourHighlight, findTourAnchor, highlightTourAnchor, visibleTourAnchors } from './tourHighlight'
 import { isInterviewRoomPath, isJobTourPage, isTourAnchor, isTourPage, isTourPressAnchor, TOUR_PAGE_NAMES, tourPageForPath, tourPagePath } from './tourTargets'
 
-export const GUIDE_RPC_METHODS = ['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer'] as const
+export const GUIDE_RPC_METHODS = ['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer', 'guide.ask_chat'] as const
 export type GuideRpcMethod = (typeof GUIDE_RPC_METHODS)[number]
 
 export interface GuideToolContext {
@@ -58,6 +60,8 @@ export const PRESS_SHOW_MS = 700
 export const ENABLE_WAIT_MS = 1_500
 /** Longest answer the guide may type, in characters (the answer box takes 4,000). */
 export const MAX_GUIDE_ANSWER_LENGTH = 1_500
+/** The question `guide.ask_chat` sends, as Maya, in the career chat demo. */
+export const GUIDE_CHAT_QUESTION = 'Which of my experiences fit my saved jobs best, and what should I strengthen?'
 /** Characters of the interviewer's question read back in the screen description. */
 const MAX_QUESTION_READ = 600
 export const UNSAVED_CHANGES_ERROR = 'The visitor has unsaved changes on this page.'
@@ -71,7 +75,7 @@ class PausedRefusal extends ToolRefusal {
   constructor() { super(PAUSED_ERROR) }
 }
 
-/** Builds the five handlers. Each takes the raw RPC payload and resolves to the JSON answer. */
+/** Builds the six handlers. Each takes the raw RPC payload and resolves to the JSON answer. */
 export function createGuideTools(context: GuideToolContext): Record<GuideRpcMethod, (payload: string) => Promise<string>> {
   const stopIfPaused = () => { if (context.paused?.()) throw new PausedRefusal() }
   return {
@@ -128,6 +132,28 @@ export function createGuideTools(context: GuideToolContext): Record<GuideRpcMeth
       stopIfPausedAfterTyping()
       submit.click()
       return { submitted: true }
+    }),
+    'guide.ask_chat': (payload) => answer(async () => {
+      readPayload(payload, [])
+      stopIfPaused()
+      if (dialogOpen()) throw new ToolRefusal(DIALOG_OPEN_ERROR)
+      const box = await enabledControl(() => findTourAnchor('chat-message'))
+      stopIfPaused()
+      if (!(box instanceof HTMLTextAreaElement)) throw new ToolRefusal("There's no chat message box to type in right now.")
+      if (box.value.trim()) throw new ToolRefusal(TYPING_ERROR)
+      typeInto(box, GUIDE_CHAT_QUESTION)
+      highlightTourAnchor('chat-message')
+      const stopIfPausedAfterTyping = () => {
+        if (context.paused?.()) typeInto(box, '')
+        stopIfPaused()
+      }
+      const send = await enabledControl(() => document.querySelector<HTMLElement>('[data-tour="chat-send"]'))
+      stopIfPausedAfterTyping()
+      if (!send) throw new ToolRefusal("The question was typed, but Send message can't be pressed right now.")
+      await new Promise((resolve) => setTimeout(resolve, PRESS_SHOW_MS))
+      stopIfPausedAfterTyping()
+      send.click()
+      return { sent: true }
     }),
   }
 }
@@ -269,6 +295,14 @@ function describeScreen(client: ApolloClient, path: string, page: ReturnType<typ
 /** A fixed sentence for the AI work a page shows. Only numbers and the interviewer's question (the
  * app's own generated text) come from the page. */
 function describeWork(screen: GuideWorkScreen): string {
+  if (screen.work === 'chat') {
+    switch (screen.status) {
+      case 'answering': return 'The career chat is writing a reply.'
+      case 'answered': return "The career chat's reply is on screen."
+      case 'failed': return "The career chat couldn't reply."
+      default: return ''
+    }
+  }
   if (screen.work === 'tailor_resume') {
     switch (screen.status) {
       case 'started': return 'A resume draft is being written; it usually takes about a minute.'
@@ -285,6 +319,7 @@ function describeWork(screen: GuideWorkScreen): string {
       ? `The interview is on question ${screen.question} of ${screen.questions}.${screen.questionText?.trim() ? ` The interviewer asked: "${screen.questionText.trim().slice(0, MAX_QUESTION_READ)}"` : ''}`
       : 'The interview is waiting for its next question.'
     case 'answered': return 'The visitor submitted an answer and the interviewer is replying.'
+    case 'reviewed': return 'Feedback on the answer is on screen, waiting for Continue.'
     case 'failed': return 'The interview hit a problem.'
     case 'refused': return "The interview couldn't start; the page says why."
     default: return ''

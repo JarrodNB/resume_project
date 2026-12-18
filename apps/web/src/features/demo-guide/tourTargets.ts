@@ -1,5 +1,6 @@
 /** The fixed lists the voice guide may use to move the app: the pages it may open, the
- * `data-tour` anchors it may highlight and the few buttons it may press. These match "UI tools" and "New pages and anchors" in
+ * `data-tour` anchors it may highlight and the few buttons it may press (the on-request demos use
+ * the same lists). These match "UI tools" and "New pages and anchors" in
  * docs/architecture/demo-guide.md; anything outside them is refused. Also works out which tour
  * page a URL is. */
 
@@ -15,19 +16,21 @@ export type JobTourPage = (typeof JOB_TOUR_PAGES)[number]
 export const TOUR_ANCHORS = [
   'nav-library', 'nav-jobs', 'nav-practice', 'nav-chat',
   'library-summary', 'library-experience', 'library-skills', 'library-career-context',
-  'jobs-list', 'job-posting', 'job-resume-tab', 'job-interview-tab', 'practice-questions',
+  'jobs-list', 'jobs-add', 'job-posting', 'job-gap-analysis', 'job-resume-tab', 'job-interview-tab', 'practice-questions',
   'resume-start-writing', 'resume-draft', 'resume-save', 'interview-setup-conversation', 'interview-setup-type',
   'interview-setup-difficulty', 'interview-setup-interviewer', 'interview-setup-length', 'interview-length-short',
   'interview-start', 'interview-answer-settings', 'interview-mic-tap', 'interview-enter-room', 'interview-answer',
+  'interview-feedback', 'chat-new', 'chat-message', 'chat-reply', 'resume-export', 'job-gap-open',
 ] as const
 export type TourAnchor = (typeof TOUR_ANCHORS)[number]
 
 /** The buttons the demo guide may press with `guide.press`: starting and saving the resume draft,
  * picking the short round, the tap-to-record microphone (so no microphone opens while the guide
- * types Maya's answers), the interview setup's next button and entering the interview room. */
+ * types Maya's answers), the interview setup's next button, entering the interview room and
+ * starting a new chat (for the career chat demo). */
 export const TOUR_PRESS_ANCHORS = [
   'resume-start-writing', 'resume-save', 'interview-length-short', 'interview-mic-tap', 'interview-start',
-  'interview-enter-room',
+  'interview-enter-room', 'chat-new',
 ] as const satisfies readonly TourAnchor[]
 export type TourPressAnchor = (typeof TOUR_PRESS_ANCHORS)[number]
 

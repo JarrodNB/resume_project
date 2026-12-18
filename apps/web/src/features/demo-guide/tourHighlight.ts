@@ -1,15 +1,16 @@
 /** Finds and outlines the page parts the voice guide points at.
  *
  * A part is any element marked `data-tour="<anchor>"`. Highlighting adds the `tour-highlight` class
- * (an ink ring, see index.css) for a few seconds and scrolls only when the part isn't fully on
+ * (an ink ring, see index.css) until the guide highlights something else or changes page, at most
+ * TOUR_HIGHLIGHT_MS (longer than any line the guide says about a part), and scrolls only when the part isn't fully on
  * screen: a short part to the middle, a tall one (most of the screen) to its top, so the page
  * around it stays in sight instead of jumping to a part's far end. Only one part is
  * outlined at a time; `clearTourHighlight` removes it early, which the guide does on navigation.
  */
 import { TOUR_ANCHORS, type TourAnchor } from './tourTargets'
 
-/** How long an outline stays on. */
-export const TOUR_HIGHLIGHT_MS = 5_000
+/** The longest an outline stays on, so the part stays marked while the guide talks about it. */
+export const TOUR_HIGHLIGHT_MS = 30_000
 const HIGHLIGHT_CLASS = 'tour-highlight'
 /** A part taller than this share of the window scrolls to its top rather than its middle. */
 const TALL_SHARE = 0.6

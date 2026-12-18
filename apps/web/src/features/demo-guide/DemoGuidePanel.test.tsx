@@ -216,7 +216,7 @@ it('joins through Rails, connects, turns on the microphone and shows what the gu
   const { room } = await startTour()
   expect(room.connect).toHaveBeenCalledWith('wss://guide.test', 'guide-token')
   expect(room.setMicrophoneEnabled).toHaveBeenCalledWith(true)
-  expect([...room.rpc.keys()]).toEqual(['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer'])
+  expect([...room.rpc.keys()]).toEqual(['guide.navigate', 'guide.highlight', 'guide.describe_screen', 'guide.press', 'guide.answer', 'guide.ask_chat'])
   room.remoteParticipants.set(GUIDE.identity, GUIDE)
   act(() => room.handlers.get('participantConnected')!(GUIDE))
   expect(await screen.findByText('Your guide is here.')).toBeVisible()

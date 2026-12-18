@@ -9,7 +9,7 @@ RSpec.describe "Demo visits", type: :request do
   let(:visit) { DemoVisit.find_by!(user_id: user.id) }
   let(:headers) { { "Authorization" => "Bearer guide-test" } }
   let(:realtime_usage) do
-    { model: "gpt-realtime-2.1-mini", input_tokens: 1_000, cached_input_tokens: 400, output_tokens: 300, cost_microdollars: 9_000 }
+    { model: "gpt-6-luna", input_tokens: 1_000, cached_input_tokens: 400, output_tokens: 300, cost_microdollars: 9_000 }
   end
 
   around do |example|

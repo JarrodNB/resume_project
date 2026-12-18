@@ -1,19 +1,19 @@
 """Measure the voice demo guide on scripted tour moments: where it moves the screen, and what it says.
 
 Runs the production guide (demo_guide/agent.py `run_demo_guide`: its runner, tools, RPC handlers,
-prompts and the realtime model from demo_guide/settings.py) in text mode, once per synthetic case in
+prompts, fixed lines and the answer model from demo_guide/worker.py) in text mode, once per synthetic case in
 datasets/demo_guide_cases.yaml, with stand-ins for Rails and the visitor's browser. The stand-in
 browser keeps a current page and answers `guide.navigate`, `guide.highlight`,
-`guide.describe_screen`, `guide.press` and `guide.answer` the way the web app does (same page names,
+`guide.describe_screen`, `guide.press`, `guide.answer` and `guide.ask_chat` the way the web app does (same page names,
 anchors per page, saved job titles, AI work sentences, the interviewer's question). Each case lets
 the guide give its real opening, places the tour at a stop (as a skip would, without that stop's
 walkthrough), optionally adds the guide's last line, then plays one scored moment: a visitor line, a Next press (`guide.next`) or a work update (`guide.work_update`).
 `GuideToolChoice` checks the tool calls of that moment deterministically; `GuideAnswerJudge` checks the
 spoken reply against the fact sheet for cases with a `judge` note (evals/demo_guide_evaluators.py).
 
-Paid by default: one short text-only realtime session per case plus a judge call for judged cases.
-The run prints the realtime and judge cost. It measures tool choice and grounded answers in text, not
-speech, timing or voice turn-taking.
+Paid by default: one short text-only session with the answer model per case plus a judge call for
+judged cases. The run prints the answer model and judge cost. It measures tool choice and grounded
+answers in text, not speech, timing or voice turn-taking.
 Run: docker compose run --rm ai-demo-guide python -m evals.run_demo_guide_evals
 `--offline` checks the fixtures and evaluators (judge included, on a canned model) with no network or key.
 """
@@ -106,16 +106,18 @@ class EvalBrowser:
     def anchors_on_screen(self) -> list[str]:
         screen, anchors = self.screen, list(NAV_ANCHORS)
         page_anchors = {"library": ["library-summary", "library-experience", "library-skills", "library-career-context"],
-                        "jobs": ["jobs-list"], "practice": ["practice-questions"]}
+                        "jobs": ["jobs-list"], "practice": ["practice-questions"], "chat": ["chat-new", "chat-message"]}
         anchors += page_anchors.get(screen.page, [])
         if screen.page in JOB_PAGES:
             anchors += JOB_ANCHORS
+        if screen.page == "job":
+            anchors += ["job-gap-analysis", "job-gap-open"]  # the saved jobs all have open gaps
         if screen.page == "job_resume_write" and screen.resume == "none":
             anchors.append("resume-start-writing")
         if screen.page in ("job_resume", "job_resume_write") and screen.resume != "none":
             anchors.append("resume-draft")
         if screen.page in ("job_resume", "job_resume_write") and screen.resume == "ready":
-            anchors.append("resume-save")
+            anchors += ["resume-save", "resume-export"]
         if screen.page == "job_interview" and screen.interview == "none":
             anchors += SETUP_ANCHORS  # the setup's first step (the answer settings step isn't modelled)
         if screen.page == PRACTICE_INTERVIEW and screen.interview == "ready":
@@ -161,6 +163,10 @@ class EvalBrowser:
             if request["anchor"] in self.anchors_on_screen():
                 return json.dumps({"ok": True, "pressed": True})
             return json.dumps({"ok": False, "error": f"The {request['anchor']} button isn't on screen."})
+        if method == "guide.ask_chat":  # the fixed sample question; its reply is a later, scored moment
+            if "chat-message" in self.anchors_on_screen():
+                return json.dumps({"ok": True, "sent": True})
+            return json.dumps({"ok": False, "error": "There's no chat message box to type in right now."})
         if method == "guide.answer":
             if self.screen.page == PRACTICE_INTERVIEW and self.screen.interview == "active":
                 return json.dumps({"ok": True, "submitted": True})
@@ -244,24 +250,24 @@ def code_move_call(method: str, payload: dict) -> ToolCall:
         return ToolCall(name="go_to", arguments=arguments, output="opened by code", succeeded=True)
     if method == "guide.press":
         return ToolCall(name="press", arguments={"button": payload["anchor"]}, output="pressed by code", succeeded=True)
+    if method == "guide.ask_chat":
+        return ToolCall(name="ask_chat", output="asked by code", succeeded=True)
     return ToolCall(name="highlight", arguments={"anchor": payload["anchor"]}, output="highlighted by code",
                     succeeded=True)
 
 
 async def run_case(case: GuideCase) -> GuideResult:
     from livekit.agents import AgentSession
-    from livekit.plugins import openai
 
     from demo_guide.agent import MAX_TOOL_STEPS, run_demo_guide
-    from demo_guide.settings import REALTIME_MODEL, TRANSCRIPTION_MODEL
-    from live_interviews.usage import LiveUsageTotals
+    from demo_guide.usage import GuideUsageTotals
+    from demo_guide.worker import guide_answer_model
 
     class TextSession(AgentSession):
         async def start(self, agent, *, room=None, record=False, room_options=None):
             return await super().start(agent)
 
-    session = TextSession(llm=openai.realtime.RealtimeModel(model=REALTIME_MODEL, turn_detection=None,
-                                                            modalities=["text"]), max_tool_steps=MAX_TOOL_STEPS)
+    session = TextSession(llm=guide_answer_model(), max_tool_steps=MAX_TOOL_STEPS)
     calls: list[ToolCall] = []
     said: list[str] = []
     session.on("function_tools_executed", lambda event: calls.extend(
@@ -310,8 +316,7 @@ async def run_case(case: GuideCase) -> GuideResult:
             payload = json.dumps({"work": step.work, "status": step.status})
             await browser.rpc_methods["guide.work_update"](SimpleNamespace(caller_identity=VISITOR, payload=payload))
         await wait_until_quiet(session, runner)
-        totals = LiveUsageTotals.from_model_usage(session.usage.model_usage, realtime_model=REALTIME_MODEL,
-                                                  transcription_model=TRANSCRIPTION_MODEL)
+        totals = GuideUsageTotals.from_model_usage(session.usage.model_usage)
         # Screen moves code made at a stop start count as the moment's screen actions, like the model's own.
         code_moves = [code_move_call(method, payload) for method, payload in runner.screen_moves[moves_before:]]
         return GuideResult(calls=[*code_moves, *calls], said=" ".join(text for text in said if text).strip(),
@@ -323,7 +328,7 @@ async def run_case(case: GuideCase) -> GuideResult:
 
 
 def run_demo_guide_evals():
-    from demo_guide.settings import REALTIME_MODEL
+    from demo_guide.settings import ANSWER_MODEL
     from evals.telemetry import evaluate_dataset
     from settings import load_settings
 
@@ -338,7 +343,7 @@ def run_demo_guide_evals():
         return dataset
 
     report = evaluate_dataset(load, run_case, name="evals.demo_guide",
-                              metadata={"model": f"openai:{REALTIME_MODEL}", "judge_model": settings.eval_judge_model,
+                              metadata={"model": f"openai:{ANSWER_MODEL}", "judge_model": settings.eval_judge_model,
                                         "judge_prompt_version": DEMO_GUIDE_JUDGE_PROMPT_VERSION},
                               version=DEMO_GUIDE_PROMPT_VERSION, max_concurrency=2,
                               print_options={"include_input": False, "include_output": True, "include_reasons": True,
@@ -349,12 +354,12 @@ def run_demo_guide_evals():
     return report
 
 
-def print_costs(realtime_microdollars: int, costs: JudgeCosts, judge_model: str) -> None:
+def print_costs(answer_microdollars: int, costs: JudgeCosts, judge_model: str) -> None:
     judge = f"US${costs.microdollars / 1_000_000:.4f}"
     if costs.unpriced_calls:
         judge += f" (plus {costs.unpriced_calls} call(s) to {judge_model}, which has no price in llm/model_prices.py)"
-    print(f"Realtime text cost: US${realtime_microdollars / 1_000_000:.4f}. Judge cost: {judge}. "
-          f"Total known: US${(realtime_microdollars + costs.microdollars) / 1_000_000:.4f}")
+    print(f"Answer model cost: US${answer_microdollars / 1_000_000:.4f}. Judge cost: {judge}. "
+          f"Total known: US${(answer_microdollars + costs.microdollars) / 1_000_000:.4f}")
 
 
 def canned_judge_model() -> FunctionModel:
@@ -391,7 +396,7 @@ def run_offline() -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--offline", action="store_true",
-                        help="Check fixtures and evaluators without the realtime model or a paid judge")
+                        help="Check fixtures and evaluators without the answer model or a paid judge")
     if parser.parse_args().offline:
         run_offline()
     else:

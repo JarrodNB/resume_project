@@ -4,7 +4,8 @@ Run with `python -m livekit.agents start demo_guide/worker.py`. The worker conne
 (LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET) and registers for explicit dispatch under the
 agent name Rails puts in each demo guide join token; it serves no HTTP. Each job calls Rails over
 the internal boundary (INTERVIEW_RAILS_ORIGIN, INTERVIEW_SERVICE_SECRET) and talks to OpenAI with
-OPENAI_API_KEY. It reads no database: what is on screen comes from the visitor's browser.
+OPENAI_API_KEY: a transcription model, a text model and a speech model (demo_guide/settings.py). It
+reads no database: what is on screen comes from the visitor's browser.
 Tracing uses the live interviews' Logfire setup, which keeps everything said (exported only when LOGFIRE_TOKEN is
 set): each job is one trace with its cost, flushed when the job shuts down.
 
@@ -20,9 +21,16 @@ import asyncio
 from livekit.agents import AgentServer, AgentSession, JobContext, JobProcess
 from livekit.plugins import openai
 
-from demo_guide.agent import guide_realtime_options, guide_session_options, run_demo_guide
+from demo_guide.agent import GUIDE_LANGUAGE, guide_session_options, run_demo_guide
 from demo_guide.client import RailsDemoGuideClient
-from demo_guide.settings import AGENT_NAME, DemoGuideSettings
+from demo_guide.settings import (
+    AGENT_NAME,
+    ANSWER_MODEL,
+    SPEECH_MODEL,
+    TRANSCRIPTION_MODEL,
+    VOICE,
+    DemoGuideSettings,
+)
 from live_interviews.agent import live_vad
 from live_interviews.telemetry import configure_live_tracing
 from telemetry.tracing import flush_tracing
@@ -40,7 +48,7 @@ async def entrypoint(ctx: JobContext) -> None:
 
     def make_session() -> AgentSession:
         vad = ctx.proc.userdata.get("vad") or live_vad()
-        return AgentSession(llm=openai.realtime.RealtimeModel(**guide_realtime_options()),
+        return AgentSession(stt=guide_transcriber(), llm=guide_answer_model(), tts=guide_voice(),
                             **guide_session_options(vad))
 
     await run_demo_guide(
@@ -57,6 +65,25 @@ async def entrypoint(ctx: JobContext) -> None:
 
 # A tour is at most 15 counted minutes and the agent's own wall-clock cap is 25 minutes
 # (WALL_CLOCK_SECONDS in demo_guide/agent.py); the extra 5 minutes let it say goodbye and finish.
+def guide_transcriber() -> openai.STT:
+    """Hears the visitor: the batch model transcribes each turn once the voice detector says it ended."""
+    return openai.STT(model=TRANSCRIPTION_MODEL, language=GUIDE_LANGUAGE, use_realtime=False)
+
+
+def guide_answer_model() -> openai.responses.LLM:
+    """Answers the visitor and calls the screen tools. Low reasoning keeps replies quick; the request
+    settings fix cache writes at the 30-minute lifetime its price assumes (llm/model_prices.py)."""
+    return openai.responses.LLM(model=ANSWER_MODEL, use_websocket=False, reasoning={"effort": "low"},
+                                service_tier="default", prompt_cache_options={"mode": "implicit", "ttl": "30m"})
+
+
+def guide_voice() -> openai.TTS:
+    """Reads every line aloud, in one voice."""
+    return openai.TTS(model=SPEECH_MODEL, voice=VOICE,
+                      instructions="Speak warmly and clearly at a relaxed pace, like a friendly guide showing "
+                                   "someone around an app.")
+
+
 DRAIN_SECONDS = 30 * 60
 IDLE_PROCESSES = 0
 

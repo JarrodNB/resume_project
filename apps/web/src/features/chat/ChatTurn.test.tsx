@@ -1,7 +1,8 @@
-/** Sends and recovers chat turns through user interactions and canonical GraphQL snapshots. */
+/** Sends and recovers chat turns through user interactions and canonical GraphQL snapshots, and tells a running demo tour about a reply. */
 import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { renderPage } from '@/test/renderPage'
+import { createGuideWorkHub, GuideWorkContext } from '@/features/demo-guide/guideWork'
 import { ChatTurn } from './ChatTurn'
 import { CHAT_CONVERSATION_UPDATED, CHAT_OPERATION_QUERY, SEND_CHAT_MESSAGE, RETRY_CHAT_MESSAGE, AUTHORIZE_CHAT_OUTPUT } from './chatTurnOperations'
 
@@ -220,4 +221,42 @@ it('links to Plan & billing for a reply that failed with the plan_ended code, an
     mocks: [query(operation('failed', { failureCode: 'dependency_unavailable' })), subscription()] })
   expect(await screen.findByText('Reply not saved')).toBeInTheDocument()
   expect(screen.queryByRole('link', { name: 'Plan & billing' })).not.toBeInTheDocument()
+})
+
+it('tells a running demo tour about the reply to a message sent here, but not about an earlier one', async () => {
+  const hub = createGuideWorkHub()
+  const heard: string[] = []
+  hub.connect((work, status) => { heard.push(`${work} ${status}`); return true })
+  const send = vi.fn(() => ({ data: { sendChatMessage: { __typename: 'SendChatMessagePayload', operation: operation('pending', { id: 'op-2' }), errors: [] } } }))
+  renderPage({ path: '/chat/:id', url: '/chat/chat-1', element: <GuideWorkContext value={hub}>
+    <ChatTurn conversationId="chat-1" maxCharacters={10000} onAccepted={vi.fn()} />
+  </GuideWorkContext>, mocks: [query(operation('accepted')), {
+    request: { query: SEND_CHAT_MESSAGE, variables: () => true }, result: send,
+  }, { ...subscription(operation('accepted', { id: 'op-2', updatedAt: '2026-10-28T00:01:00Z' })), delay: 300 }] })
+  const textbox = await screen.findByRole('textbox', { name: 'Your message' })
+  await waitFor(() => expect(textbox).toBeEnabled())
+  expect(heard).toEqual([])  // the earlier, finished reply is not news
+  fireEvent.change(textbox, { target: { value: 'Help me prepare.' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+  await waitFor(() => expect(heard).toEqual(['chat answering']))
+  await waitFor(() => expect(heard).toEqual(['chat answering', 'chat answered']))
+})
+
+it('tells a running demo tour when a message could not be sent', async () => {
+  const hub = createGuideWorkHub()
+  const heard: string[] = []
+  hub.connect((work, status) => { heard.push(`${work} ${status}`); return true })
+  renderPage({ path: '/chat/:id', url: '/chat/chat-1', element: <GuideWorkContext value={hub}>
+    <ChatTurn conversationId="chat-1" maxCharacters={10000} onAccepted={vi.fn()} />
+  </GuideWorkContext>, mocks: [query(), subscription(), {
+    request: { query: SEND_CHAT_MESSAGE, variables: () => true },
+    result: { data: { sendChatMessage: { __typename: 'SendChatMessagePayload', operation: null, errors: ['Try again.'] } } },
+  }] })
+  const textbox = await screen.findByRole('textbox', { name: 'Your message' })
+  await waitFor(() => expect(textbox).toBeEnabled())
+  fireEvent.change(textbox, { target: { value: 'Help me prepare.' } })
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Send message' })).toBeEnabled())
+  fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
+  await waitFor(() => expect(heard).toEqual(['chat refused']))
 })

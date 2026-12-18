@@ -12,7 +12,8 @@ WORK_UPDATE = "guide.work_update"
 
 WORK_STATUSES = {
     "tailor_resume": ("started", "completed", "failed", "refused"),
-    "interview": ("preparing", "ready", "active", "answered", "left", "failed", "refused"),
+    "interview": ("preparing", "ready", "active", "answered", "reviewed", "left", "failed", "refused"),
+    "chat": ("answering", "answered", "failed", "refused"),  # a message sent from the chat page (the chat demo)
 }
 
 

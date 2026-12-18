@@ -18,20 +18,24 @@ HIGHLIGHT = "guide.highlight"
 DESCRIBE_SCREEN = "guide.describe_screen"
 PRESS = "guide.press"
 ANSWER = "guide.answer"
+ASK_CHAT = "guide.ask_chat"  # the career chat demo: the browser sends its own fixed sample question
 
 PAGES = ("home", "library", "jobs", "job", "job_resume", "job_resume_write", "job_interview", "practice", "chat")
 JOB_PAGES = frozenset({"job", "job_resume", "job_resume_write", "job_interview"})  # these need the saved job's title
 ANCHORS = ("nav-library", "nav-jobs", "nav-practice", "nav-chat", "library-summary", "library-experience",
-           "library-skills", "library-career-context", "jobs-list", "job-posting", "job-resume-tab",
+           "library-skills", "library-career-context", "jobs-list", "jobs-add", "job-posting", "job-gap-analysis",
+           "job-resume-tab",
            "job-interview-tab", "practice-questions", "resume-start-writing", "resume-draft", "resume-save",
            "interview-setup-conversation", "interview-setup-type", "interview-setup-difficulty",
            "interview-setup-interviewer", "interview-setup-length", "interview-length-short", "interview-start",
-           "interview-answer-settings", "interview-mic-tap", "interview-enter-room", "interview-answer")
+           "interview-answer-settings", "interview-mic-tap", "interview-enter-room", "interview-answer", "interview-feedback",
+           "chat-new", "chat-message", "chat-reply", "resume-export", "job-gap-open")
 # The buttons the guide may press: start and save the resume draft, pick the short round, the
 # tap-to-record microphone (so no microphone opens while the guide types Maya's answers), the interview
-# setup's next button (Continue to settings, then Start interview), enter the interview room.
+# setup's next button (Continue to settings, then Start interview), enter the interview room, and start a
+# new chat (the career chat demo).
 PRESS_ANCHORS = ("resume-start-writing", "resume-save", "interview-length-short", "interview-mic-tap",
-                 "interview-start", "interview-enter-room")
+                 "interview-start", "interview-enter-room", "chat-new")
 MAX_ANSWER = 1_500  # characters of an answer the guide types as Maya (the browser refuses longer)
 
 PAGE_NAMES = {

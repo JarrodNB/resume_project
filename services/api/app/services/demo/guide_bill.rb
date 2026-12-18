@@ -3,8 +3,8 @@
 #
 # When the agent claims a connection it gets one `demo_guide_conversation` AI task on the demo user
 # and an unfinished usage report. Each heartbeat adds its usage deltas to the report's running
-# totals, one entry per model (the same realtime and input transcription models, priced by the
-# agent the same way as live interviews), so task totals, cost reports and the all-demo daily
+# totals, one entry per model (the guide's answer, transcription and speech models, each priced by
+# the agent), so task totals, cost reports and the all-demo daily
 # budget see the guide's cost while it talks. Finishing closes the report: known only when the agent
 # itself finished naming the last applied heartbeat as its final one, no agent took the connection
 # over (`usage_gap`) and every entry has a price; otherwise it stays unknown on the ledger. The
@@ -16,7 +16,15 @@ module Demo
   module GuideBill
     STAGE = "demo_guide".freeze
     TASK_TYPE = "demo_guide_conversation".freeze
-    MODELS = [ Interviews::LiveConversationBill::REALTIME_MODEL, Interviews::LiveConversationBill::TRANSCRIPTION_MODEL ].freeze
+    # The guide's models (services/ai/demo_guide/settings.py): a text model answers the visitor, the live
+    # interviews' batch model transcribes them and a speech model reads every line aloud.
+    ANSWER_MODEL = "gpt-6-luna".freeze
+    SPEECH_MODEL = "gpt-4o-mini-tts".freeze
+    # The guide's earlier realtime speech model. Still accepted so a worker running the earlier code, or
+    # a tour it still holds open during a deploy, is not refused mid-tour. Remove it once no such worker
+    # can be running.
+    PREVIOUS_REALTIME_MODEL = Interviews::LiveConversationBill::REALTIME_MODEL
+    MODELS = [ ANSWER_MODEL, Interviews::LiveConversationBill::TRANSCRIPTION_MODEL, SPEECH_MODEL, PREVIOUS_REALTIME_MODEL ].freeze
 
     # Opens the bill once per connection; a repeat claim keeps the first one.
     # @return [AiTask] the connection's bill

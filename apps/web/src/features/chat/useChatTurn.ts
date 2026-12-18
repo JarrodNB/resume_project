@@ -1,5 +1,6 @@
 /** Own a logical send and observe current-attempt output without starting work on reconnect.
  * Failed transport retains the submission key; a manual resend reconciles saved state first.
+ * `send` resolves to the saved operation's id, or false when nothing was sent.
  */
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useMutation, useQuery, useSubscription } from '@apollo/client/react'
@@ -88,7 +89,7 @@ export function useChatTurn(conversationId: string, onAccepted: (operationId: st
     })
   }, [running, operationId, attemptId, claimGeneration, attempt, authorize])
 
-  async function send(text: string) {
+  async function send(text: string): Promise<string | false> {
     if (writing.current || pending) return false
     writing.current = true
     setBusy(true)
@@ -99,7 +100,7 @@ export function useChatTurn(conversationId: string, onAccepted: (operationId: st
       if (retained.current) {
         const saved = (await query.refetch()).data?.chatConversation.latestOperation
         update(saved)
-        if (saved?.idempotencyKey === retained.current.key) { retained.current = null; return true }
+        if (saved?.idempotencyKey === retained.current.key) { retained.current = null; return saved.id }
       } else retained.current = { key: crypto.randomUUID(), text }
       const submission = retained.current!
       const result = (await sendMutation({ variables: { input: { conversationId, message: submission.text, idempotencyKey: submission.key } } })).data?.sendChatMessage
@@ -107,7 +108,7 @@ export function useChatTurn(conversationId: string, onAccepted: (operationId: st
       if (!result?.operation) throw new Error('No saved status was received. Retry the same message to check its status safely.')
       update(result.operation)
       retained.current = null
-      return true
+      return result.operation.id
     } catch (error) {
       setErrors([requestErrorMessage(error, error instanceof Error ? error.message : 'Could not send the message. Try again.')])
       return false

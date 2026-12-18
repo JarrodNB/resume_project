@@ -107,6 +107,14 @@ describe('InterviewPage', () => {
     expect(guide.onScreen()).toEqual([])
   })
 
+  it('tells a running guided tour when an answer\'s feedback is waiting for Continue', () => {
+    const { guide, heard } = runningTour()
+    state.interview = { ...snapshot, revision: 1, review: { operationId: 'turn-1', answerMessageId: 'answer-1', promptMessageId: 'opening', coaching: { strengths: ['Specific.'], improvements: ['Add impact.'], example_answer: 'I delivered [impact].' } } }
+    renderInterview(undefined, [], undefined, undefined, guide)
+    expect(heard).toEqual(['interview reviewed'])
+    expect(screen.getByRole('dialog', { name: 'Answer feedback' })).toHaveAttribute('data-tour', 'interview-feedback')
+  })
+
   it('tells a running guided tour while questions are prepared, when they are ready and when preparation fails', () => {
     const { guide, heard } = runningTour()
     const preparation = { id: 'prep', questionId: null, messageId: null, kind: 'preparation', status: 'running', failureCode: null, checkpoint: null, submissionKey: null, canRetry: true }

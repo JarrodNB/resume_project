@@ -1,5 +1,5 @@
 /** Lets app pages tell the voice guide about AI work they show (a resume being written, an
- * interview in progress), without the pages knowing anything about the tour.
+ * interview in progress, a chat reply), without the pages knowing anything about the tour.
  *
  * `AppLayout` makes one hub and shares it through `GuideWorkContext`. Pages use the hooks in
  * `useGuideWork.ts`; the guide room connects a sender while the tour runs. Each change is sent to
@@ -16,7 +16,8 @@ export const GUIDE_WORK_UPDATE_METHOD = 'guide.work_update'
 /** The allowed status words for each kind of work. */
 export const GUIDE_WORK_STATUSES = {
   tailor_resume: ['started', 'completed', 'failed', 'refused'],
-  interview: ['preparing', 'ready', 'active', 'answered', 'left', 'failed', 'refused'],
+  interview: ['preparing', 'ready', 'active', 'answered', 'reviewed', 'left', 'failed', 'refused'],
+  chat: ['answering', 'answered', 'failed', 'refused'],
 } as const
 export type GuideWork = keyof typeof GUIDE_WORK_STATUSES
 export type GuideWorkStatus<W extends GuideWork = GuideWork> = (typeof GUIDE_WORK_STATUSES)[W][number]

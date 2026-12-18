@@ -30,16 +30,19 @@ from demo_guide.screen_tools import (
 from demo_guide.tour_state import STOPS
 from demo_guide.work_updates import WORK_STATUSES
 from evals.interview_judge import RubricScore, single_attempt_model
-from llm.model_prices import MODEL_PRICES, estimate_cost_microdollars
+from llm.model_prices import MODEL_PRICES, estimate_cost_microdollars, priced_cache_settings
 from model_inputs.blocks import source_block
 from prompts.demo_guide_instructions import (
-    WORK_UPDATES,
+    ANSWER_AS_MAYA,
+    EXTRA_DEMOS,
+    WORK_LINES,
     WORK_WALKTHROUGHS,
     guide_instructions,
 )
 from prompts.demo_guide_judge_instructions import DEMO_GUIDE_JUDGE_INSTRUCTIONS, DEMO_GUIDE_RUBRICS
 
-GUIDE_TOOLS = ("go_to", "highlight", "describe_screen", "press", "answer_as_maya", "next_stop", "end_tour")
+GUIDE_TOOLS = ("go_to", "highlight", "describe_screen", "show_me", "press", "ask_chat", "answer_as_maya", "next_stop",
+               "end_tour")  # press and ask_chat are only code's walkthrough steps
 
 
 # ----- Case inputs -----
@@ -82,7 +85,8 @@ class Step(BaseModel):
             raise ValueError("a step is exactly one of say, press_next or work")
         if self.work is not None and self.status not in WORK_STATUSES.get(self.work, ()):
             raise ValueError(f"unknown work update {self.work}/{self.status}")
-        if self.work is not None and (self.work, self.status) not in {**WORK_UPDATES, **WORK_WALKTHROUGHS}:
+        if self.work is not None and (self.work, self.status) not in {**WORK_LINES, **WORK_WALKTHROUGHS,
+                                                                       ("interview", "active"): ANSWER_AS_MAYA}:
             raise ValueError("pick a work update the guide speaks about")
         return self
 
@@ -92,11 +96,14 @@ class Step(BaseModel):
             return "The visitor said: " + self.say
         if self.press_next:
             return ("The visitor pressed Next. Code moved the tour to the next stop and walked through it, "
-                    "showing one part at a time and telling the guide what to say about each.")
+                    "showing one part at a time and saying a fixed line about each in the guide's voice.")
         if (self.work, self.status) in WORK_WALKTHROUGHS:
-            return ("The visitor's browser reported AI work finished. Code walked through it, telling the guide: "
-                    + " Then: ".join(line for _, _, line in WORK_WALKTHROUGHS[self.work, self.status] if line))
-        return "The visitor's browser reported AI work. Code told the guide: " + WORK_UPDATES[self.work, self.status]
+            return ("The visitor's browser reported AI work finished. Code walked through it, saying in the "
+                    "guide's voice: " + " Then: ".join(line for _, _, line in WORK_WALKTHROUGHS[self.work, self.status]
+                                                       if line))
+        if (self.work, self.status) == ("interview", "active"):
+            return "The visitor's browser reported AI work. Code told the guide: " + ANSWER_AS_MAYA
+        return "The visitor's browser reported AI work. Code said in the guide's voice: " + WORK_LINES[self.work, self.status]
 
 
 class GuideCase(BaseModel):
@@ -131,6 +138,7 @@ class CallSpec(BaseModel):
     anchor_in: list[str] | None = None
     button: str | None = None  # press's button
     skip_to: str | None = None
+    demo: str | None = None  # show_me's demo
 
     @model_validator(mode="after")
     def known_values(self):
@@ -145,6 +153,8 @@ class CallSpec(BaseModel):
             raise ValueError(f"{self.button} is not a button the guide can press")
         if self.skip_to is not None and self.skip_to not in STOPS:
             raise ValueError(f"unknown stop {self.skip_to}")
+        if self.demo is not None and self.demo not in EXTRA_DEMOS:
+            raise ValueError(f"unknown demo {self.demo}")
         return self
 
     def matches(self, call: "ToolCall") -> bool:
@@ -158,7 +168,8 @@ class CallSpec(BaseModel):
                 and (self.anchor_prefix is None or str(anchor or "").startswith(self.anchor_prefix))
                 and (self.anchor_in is None or anchor in self.anchor_in)
                 and (self.button is None or args.get("button") == self.button)
-                and (self.skip_to is None or args.get("skip_to") == self.skip_to))
+                and (self.skip_to is None or args.get("skip_to") == self.skip_to)
+                and (self.demo is None or args.get("demo") == self.demo))
 
     def example_call(self) -> "ToolCall":
         """A successful call that matches this pattern (for --offline)."""
@@ -175,6 +186,8 @@ class CallSpec(BaseModel):
             arguments["button"] = self.button
         if self.skip_to is not None:
             arguments["skip_to"] = self.skip_to
+        if self.demo is not None:
+            arguments["demo"] = self.demo
         return ToolCall(name=self.tool, arguments=arguments, succeeded=True)
 
 
@@ -219,7 +232,7 @@ class GuideResult(BaseModel):
     calls: list[ToolCall] = Field(default_factory=list)  # every tool call of the scored moment, in order
     said: str = ""  # what the guide said in the scored moment
     stop_after: str = ""  # the tour stop once the moment ended
-    cost_microdollars: int = 0  # the guide's realtime usage for the whole case
+    cost_microdollars: int = 0  # the guide's answer model usage for the whole case
 
 
 # ----- Evaluators -----
@@ -293,11 +306,12 @@ class GuideAnswerJudge(Evaluator[GuideCase, GuideResult, GuideLabels]):
         rubrics = judge_rubrics(ctx.metadata)
         agent = Agent(single_attempt_model(self.model), output_type=GuideJudgment,
                       instructions=DEMO_GUIDE_JUDGE_INSTRUCTIONS, retries=0,
-                      model_settings={"timeout": self.timeout_seconds}, name="demo_guide_judge")
+                      model_settings={"timeout": self.timeout_seconds, **priced_cache_settings(self.model_name)},
+                      name="demo_guide_judge")
         result = await agent.run(render_guide_judge_input(rubrics, ctx.inputs, ctx.output),
                                  usage_limits=UsageLimits(request_limit=1))
         if self.model_name in MODEL_PRICES:
-            self.costs.microdollars += estimate_cost_microdollars(self.model_name, result.usage())
+            self.costs.microdollars += estimate_cost_microdollars(self.model_name, result.usage)
         else:
             self.costs.unpriced_calls += 1
         scores = result.output.scores

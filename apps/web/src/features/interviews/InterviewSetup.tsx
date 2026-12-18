@@ -101,7 +101,7 @@ export function InterviewSetup({ notice, initialSetup, job, onChangeRole }: { no
       </div></SetupRow>
       <SetupRow group={!live} title="Interview length" tourAnchor="interview-setup-length">{live
         ? <p className="interview-setup-help">Live interviews have 5 questions · ~10 min. Follow-up questions may extend it.</p>
-        : <><div className="interview-setup-length"><Switch name="length" options={lengthOptions} value={String(questionCount)} change={(value) => setQuestionCount(Number(value))} tourAnchors={{ '5': 'interview-length-short' }} />
+        : <><div className="interview-setup-length"><Switch name="length" options={lengthOptions} value={String(questionCount)} change={(value) => setQuestionCount(Number(value))} tourAnchors={{ '3': 'interview-length-short' }} />
           <span className="interview-setup-stops" aria-hidden="true">{Array.from({ length: questionCount + 1 }, (_, index) => <i key={index} />)}</span></div>
           <p className="interview-setup-help">{selected.length.description}. Follow-up questions may extend it.</p></>}</SetupRow>
       <SetupRow group={false} title={<label htmlFor={`${focusId}-trigger`} id={focusId}>Focus areas <span>(optional)</span></label>}><div className="interview-setup-focus">

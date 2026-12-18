@@ -2,8 +2,8 @@
 
 Knows nothing about LiveKit. One task sends everything queued, oldest first, so the final heartbeat
 always goes before the finish. Heartbeats carry counted seconds and priced usage since the totals
-Rails last acknowledged, priced with the live interview usage code (live_interviews/usage.py: same
-realtime and transcription models, same entry shape). A heartbeat whose answer was lost stays
+Rails last acknowledged, priced by demo_guide/usage.py (one entry per model, the shape Rails' live
+bills take). A heartbeat whose answer was lost stays
 pending and is resent unchanged (same sequence, so Rails replays it) before the next one; a refused
 one gives its seconds to the next. A Rails server error is retried twice after a short wait. A tour
 stop that keeps failing is dropped (it is progress information only). When Rails says the connection
@@ -22,7 +22,7 @@ from demo_guide.client import (
     RailsClientError,
     RailsTransportError,
 )
-from live_interviews.usage import LiveUsageTotals, heartbeat_usage
+from demo_guide.usage import GuideUsageTotals, heartbeat_usage
 
 logger = logging.getLogger(__name__)
 
@@ -58,7 +58,7 @@ class _PendingHeartbeat:
     sequence: int
     billed_seconds_delta: int
     usage: list
-    totals: LiveUsageTotals
+    totals: GuideUsageTotals
 
 
 class GuideReporter:
@@ -67,7 +67,7 @@ class GuideReporter:
     `usage_totals()` returns the session's running provider usage. `on_heartbeat(reply)` hears each
     non-final heartbeat answer; `on_ended()` hears that Rails ended the connection."""
 
-    def __init__(self, rails, connection_id: str, *, usage_totals: Callable[[], LiveUsageTotals],
+    def __init__(self, rails, connection_id: str, *, usage_totals: Callable[[], GuideUsageTotals],
                  on_heartbeat: Callable[[GuideHeartbeatReply], None], on_ended: Callable[[], None],
                  server_error_delays: tuple[float, ...] = SERVER_ERROR_DELAYS,
                  delivery_wait_seconds: float = DELIVERY_WAIT_SECONDS):
@@ -76,7 +76,7 @@ class GuideReporter:
         self._server_error_delays, self._delivery_wait_seconds = server_error_delays, delivery_wait_seconds
         self.ended = False  # Rails said the connection is over
         self.finished = False  # Rails accepted the finish
-        self._acknowledged = LiveUsageTotals()
+        self._acknowledged = GuideUsageTotals()
         self._unsent_seconds = 0
         self._pending: _PendingHeartbeat | None = None
         self._queue: asyncio.Queue = asyncio.Queue()
@@ -181,7 +181,7 @@ class GuideReporter:
 async def finish_failed_start(rails, connection_id: str) -> None:
     """Tell Rails a claimed connection could not start. If even this fails, Rails' quiet-connection
     job ends it."""
-    reporter = GuideReporter(rails, connection_id, usage_totals=LiveUsageTotals,
+    reporter = GuideReporter(rails, connection_id, usage_totals=GuideUsageTotals,
                              on_heartbeat=lambda _reply: None, on_ended=lambda: None)
     reporter.deliver(Finish("failed"))
     await reporter.delivered()

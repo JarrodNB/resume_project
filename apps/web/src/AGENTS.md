@@ -24,10 +24,12 @@ Source of the web app, organized by feature.
   See `docs/architecture/demo-guide.md`
 - `features/demo-guide/` — the demo voice guide (phase 2): `DemoGuidePanel` in `AppLayout` (demo accounts only; a start strip, then a
   fixed bottom bar with the guide's live line, mute and End), `useDemoGuideRoom` (`joinDemoGuide`/`endDemoGuide` plus the LiveKit room),
-  and `guideTools.ts`, the three LiveKit RPC methods the guide agent calls (`guide.navigate`, `guide.highlight`, `guide.describe_screen`).
+  and `guideTools.ts`, the LiveKit RPC methods the guide agent calls (`guide.navigate`, `guide.highlight`, `guide.describe_screen`,
+  `guide.press`, `guide.answer`, and `guide.ask_chat`, which sends a fixed sample question for the career chat demo).
   Pages and anchors are allowlisted in `tourTargets.ts`; an anchor is an element marked `data-tour="<anchor>"`, so keep those attributes
   when changing the navigation, library sections, jobs list/board, job header and tabs, the practice questions page (the anchor wraps the empty bank too),
-  the resume write card and draft, or the interview setup button, Enter interview room and answer box. Phase 3: `guideWork.ts` (a hub `AppLayout`
+  the resume write card and draft, or the interview setup button, Enter interview room and answer box, the chat's New chat button,
+  message box, Send message and newest reply, a saved resume's Download PDF button and the gap analysis's open requirements. Phase 3: `guideWork.ts` (a hub `AppLayout`
   shares through `GuideWorkContext`) and `useGuideWork.ts` let the resume and interview pages report AI work; while a tour runs the room sends
   each change once as `guide.work_update`, otherwise nothing happens
 - `features/account/` — data export download and password-confirmed account deletion on `/account/security`, plus `/account-deleted`

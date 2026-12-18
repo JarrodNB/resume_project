@@ -79,7 +79,12 @@ def test_terra_uses_its_published_standard_rates():
     assert estimate_cost_microdollars("openai:gpt-6.1-terra", usage) == 13_350
 
 
-@pytest.mark.parametrize("model", ["openai:gpt-6-luna", "openai:gpt-6.1-terra"])
+def test_sol_uses_its_published_standard_rates():
+    usage = RunUsage(input_tokens=10_000, cache_read_tokens=2_000, cache_write_tokens=1_000, output_tokens=1_000)
+    assert estimate_cost_microdollars("openai:gpt-6.1-sol", usage) == 26_700
+
+
+@pytest.mark.parametrize("model", ["openai:gpt-6-luna", "openai:gpt-6.1-terra", "openai:gpt-6.1-sol"])
 @pytest.mark.parametrize("usage", [
     RunUsage(input_tokens=10, cache_read_tokens=8, cache_write_tokens=8),
     RunUsage(input_tokens=272_001),

@@ -3,7 +3,7 @@
 The labels must score full marks against a guide that does exactly what they ask, and deliberate
 mistakes (a page off the allowlist, a highlight not on screen, a backwards stop, a forbidden call)
 must lose marks. The case runner is driven with the scripted model from tests/demo_guide_fakes.py in
-place of the realtime model, so this proves the wiring only, never how well the real model guides.
+place of the answer model, so this proves the wiring only, never how well the real model guides.
 """
 
 import asyncio
@@ -86,6 +86,16 @@ def test_judge_scores_each_rubric_once_on_a_canned_model():
     assert asyncio.run(judge.evaluate(unjudged)) == {}
 
 
+def test_a_priced_judge_adds_its_cost():
+    case = next(case for case in load_demo_guide_dataset().cases if case.name == "answer_price")
+    costs = JudgeCosts()
+    judge = GuideAnswerJudge(model=canned_judge_model(), model_name="openai:gpt-6.1-sol", timeout_seconds=10,
+                             costs=costs)
+    ctx = SimpleNamespace(inputs=case.inputs, metadata=case.metadata, output=GuideResult(said="No prices."))
+    asyncio.run(judge.evaluate(ctx))
+    assert costs.microdollars > 0 and costs.unpriced_calls == 0
+
+
 def test_browser_shows_only_the_current_pages_parts():
     browser = EvalBrowser()
     browser.screen = SimpleNamespace(page="job_resume_write", job_title="Senior Data Analyst", resume="none",
@@ -97,12 +107,12 @@ def test_browser_shows_only_the_current_pages_parts():
 
 
 def test_case_runner_drives_the_production_guide(monkeypatch):
-    """A scripted model stands in for the realtime model for the scored visitor line (the opening calls no tools,
-    so the stand-in answers it on its own)."""
+    """A scripted model stands in for the answer model for the scored visitor line (the opening is a fixed
+    line, so no model says it)."""
     model = ScriptedGuideLLM()
     model.plan.extend([Call("highlight", {"anchor": "job-resume-tab"}),
                        Call("go_to", {"page": "library"}), Say("Here's the career library again.")])
-    monkeypatch.setattr("livekit.plugins.openai.realtime.RealtimeModel", lambda **_options: model)
+    monkeypatch.setattr("demo_guide.worker.guide_answer_model", lambda: model)
     monkeypatch.setattr(runner_module, "QUIET_SECONDS", 0.2)
     case = next(case for case in load_demo_guide_dataset().cases
                 if case.name == "going_back_opens_page_without_moving_the_stop")

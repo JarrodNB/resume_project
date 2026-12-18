@@ -382,6 +382,7 @@ function interviewGuideWork(interview: InterviewSnapshotFragment | null | undefi
   const turn = interview.operations.filter((item) => item.kind === 'turn').at(-1)
   if (stopped(turn?.status)) return plain('failed')
   if (turn?.status === 'pending' || turn?.status === 'running') return { status: null, screen: { status: 'answered' } }
+  if (interview.review) return plain('reviewed')  // the answer's feedback, waiting for Continue
   const { question, reply } = currentInterviewPrompt(interview)
   if (!question || !reply?.content.trim()) return { status: null, screen: null }
   const number = interview.questions.toSorted((a, b) => a.position - b.position).findIndex((item) => item.id === question.id) + 1

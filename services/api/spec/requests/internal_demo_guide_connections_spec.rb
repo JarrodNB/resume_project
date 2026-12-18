@@ -12,8 +12,8 @@ RSpec.describe "Internal demo guide connections", type: :request do
   end
   let(:headers) { { "Authorization" => "Bearer guide-test" } }
   let(:base) { "/internal/demo_guide/connections/#{connection.id}" }
-  let(:realtime_usage) do
-    { model: "gpt-realtime-2.1-mini", input_tokens: 1_000, cached_input_tokens: 400, output_tokens: 300, cost_microdollars: 9_000 }
+  let(:answer_usage) do
+    { model: "gpt-6-luna", input_tokens: 1_000, cached_input_tokens: 400, output_tokens: 300, cost_microdollars: 9_000 }
   end
 
   around do |example|
@@ -28,7 +28,7 @@ RSpec.describe "Internal demo guide connections", type: :request do
     post "#{base}/claim", params: { room_name: room_name }, headers: headers, as: :json
   end
 
-  def heartbeat(sequence, billed_seconds_delta: 30, usage: [ realtime_usage ])
+  def heartbeat(sequence, billed_seconds_delta: 30, usage: [ answer_usage ])
     post "#{base}/heartbeat", params: { sequence: sequence, billed_seconds_delta: billed_seconds_delta, usage: usage },
       headers: headers, as: :json
   end
@@ -153,24 +153,34 @@ RSpec.describe "Internal demo guide connections", type: :request do
       heartbeat(1)
       expect(response).to have_http_status(:ok)
       expect(response.parsed_body).to eq("action" => "continue")
-      heartbeat(2, billed_seconds_delta: 12, usage: [ realtime_usage, { model: "gpt-transcribe", audio_milliseconds: 12_000, cost_microdollars: 900 } ])
+      heartbeat(2, billed_seconds_delta: 12, usage: [ answer_usage, { model: "gpt-transcribe", audio_milliseconds: 12_000, cost_microdollars: 900 },
+        { model: "gpt-4o-mini-tts", input_tokens: 50, output_tokens: 2_000, cost_microdollars: 24_030 } ])
       heartbeat(1)
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to eq("errors" => [ "Heartbeat sequence is stale" ])
       expect(connection.reload).to have_attributes(billed_seconds: 42, heartbeat_sequence: 2)
       task = connection.ai_task.reload
-      expect(task).to have_attributes(input_tokens: 2_000, cached_input_tokens: 800, output_tokens: 600, cost_microdollars: 18_900)
+      expect(task).to have_attributes(input_tokens: 2_050, cached_input_tokens: 800, output_tokens: 2_600, cost_microdollars: 42_930)
       expect(AiUsage::AttemptEntries.as_hashes(task.ai_usage_attempts.sole)).to contain_exactly(
-        { "stage" => "demo_guide", "provider" => "openai", "model" => "gpt-realtime-2.1-mini", "input_tokens" => 2_000,
+        { "stage" => "demo_guide", "provider" => "openai", "model" => "gpt-6-luna", "input_tokens" => 2_000,
           "cached_input_tokens" => 800, "output_tokens" => 600, "cost_microdollars" => 18_000 },
         { "stage" => "demo_guide", "provider" => "openai", "model" => "gpt-transcribe", "audio_milliseconds" => 12_000,
-          "cost_microdollars" => 900 }
+          "cost_microdollars" => 900 },
+        { "stage" => "demo_guide", "provider" => "openai", "model" => "gpt-4o-mini-tts", "input_tokens" => 50,
+          "output_tokens" => 2_000, "cost_microdollars" => 24_030 }
       )
+    end
+
+    it "still bills the earlier realtime model, from a worker running the earlier code during a deploy" do
+      claim
+      heartbeat(1, usage: [ answer_usage.merge(model: "gpt-realtime-2.1-mini") ])
+      expect(response).to have_http_status(:ok)
+      expect(connection.reload.ai_task.cost_microdollars).to eq(9_000)
     end
 
     it "counts guide spend toward the all-demo budget and the guide allowance, not the demo's own cap for other AI work" do
       claim
-      heartbeat(1, usage: [ realtime_usage.merge(cost_microdollars: 450_000) ])
+      heartbeat(1, usage: [ answer_usage.merge(cost_microdollars: 450_000) ])
       expect(AiUsage::DemoDailySpend.known_microdollars).to eq(450_000)
       expect(Demo::GuideAllowance.remaining_microdollars(user)).to eq(150_000)
       expect(AiUsage::DailySpend.known_microdollars(user)).to eq(0)
@@ -181,9 +191,9 @@ RSpec.describe "Internal demo guide connections", type: :request do
 
     it "says wrap up for allowance once the guide allowance is spent, counting this heartbeat's cost" do
       claim
-      heartbeat(1, usage: [ realtime_usage.merge(cost_microdollars: Demo::GuideAllowance::LIFETIME_MICRODOLLARS - 1) ])
+      heartbeat(1, usage: [ answer_usage.merge(cost_microdollars: Demo::GuideAllowance::LIFETIME_MICRODOLLARS - 1) ])
       expect(response.parsed_body).to eq("action" => "continue")
-      heartbeat(2, usage: [ realtime_usage.merge(cost_microdollars: 1) ])
+      heartbeat(2, usage: [ answer_usage.merge(cost_microdollars: 1) ])
       expect(response.parsed_body).to eq("action" => "wrap_up", "reason" => "allowance")
     end
 
@@ -217,7 +227,7 @@ RSpec.describe "Internal demo guide connections", type: :request do
 
     it "counts an unpriced bill at the conservative per-second rate" do
       claim
-      heartbeat(1, billed_seconds_delta: 100, usage: [ realtime_usage.except(:cost_microdollars) ])
+      heartbeat(1, billed_seconds_delta: 100, usage: [ answer_usage.except(:cost_microdollars) ])
       expect(response).to have_http_status(:ok)
       expect(Demo::GuideAllowance.remaining_microdollars(user)).to eq(600_000 - (100 * Demo::GuideAllowance::UNPRICED_MICRODOLLARS_PER_SECOND))
     end
@@ -228,14 +238,14 @@ RSpec.describe "Internal demo guide connections", type: :request do
       expect(response.parsed_body).to eq("errors" => [ "The guide agent has not claimed this connection" ])
       claim
       [ { sequence: "1", billed_seconds_delta: 30, usage: [] }, { sequence: 0, billed_seconds_delta: 30, usage: [] },
-        { sequence: 1, billed_seconds_delta: 901, usage: [] }, { sequence: 1, billed_seconds_delta: 30, usage: [ realtime_usage.merge(extra: 1) ] },
-        { sequence: 1, billed_seconds_delta: 30, usage: [ realtime_usage, realtime_usage ] } ].each do |body|
+        { sequence: 1, billed_seconds_delta: 901, usage: [] }, { sequence: 1, billed_seconds_delta: 30, usage: [ answer_usage.merge(extra: 1) ] },
+        { sequence: 1, billed_seconds_delta: 30, usage: [ answer_usage, answer_usage ] } ].each do |body|
         post "#{base}/heartbeat", params: body, headers: headers, as: :json
         expect(response).to have_http_status(:unprocessable_content), body.inspect
         expect(response.parsed_body).to include("code" => "invalid_request")
       end
-      # The live interview's retired models are not the guide's.
-      heartbeat(1, usage: [ { model: "gpt-6-luna", input_tokens: 10, cost_microdollars: 1 } ])
+      # The live interview's retired transcription model is not the guide's.
+      heartbeat(1, usage: [ { model: "gpt-live-transcribe", audio_milliseconds: 10, cost_microdollars: 1 } ])
       expect(response).to have_http_status(:conflict)
       expect(response.parsed_body).to include("code" => "unknown_usage_model")
       expect(connection.reload).to have_attributes(heartbeat_sequence: 0, billed_seconds: 0)
@@ -306,7 +316,7 @@ RSpec.describe "Internal demo guide connections", type: :request do
       other = create(:user, :demo)
       silent = with_livekit_env { Demo::JoinGuideService.call(user: other) } && other.demo_guide_connections.sole
       post "/internal/demo_guide/connections/#{silent.id}/claim", params: { room_name: silent.room_name }, headers: headers, as: :json
-      post "/internal/demo_guide/connections/#{silent.id}/heartbeat", params: { sequence: 1, billed_seconds_delta: 30, usage: [ realtime_usage ] },
+      post "/internal/demo_guide/connections/#{silent.id}/heartbeat", params: { sequence: 1, billed_seconds_delta: 30, usage: [ answer_usage ] },
         headers: headers, as: :json
       travel(45.seconds) do
         2.times do # a repeat finish changes nothing

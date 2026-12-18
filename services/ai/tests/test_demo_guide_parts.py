@@ -6,7 +6,7 @@ import json
 
 import httpx
 import pytest
-from livekit.agents.metrics import LLMModelUsage, STTModelUsage
+from livekit.agents.metrics import LLMModelUsage, STTModelUsage, TTSModelUsage
 
 from demo_guide.client import (
     GuideClaim,
@@ -34,9 +34,9 @@ from demo_guide.screen_tools import (
     read_answer,
 )
 from demo_guide.tour_state import STOPS, StopRefused, TourState
+from demo_guide.usage import GuideUsageTotals, heartbeat_usage
 from demo_guide.visitor_controls import ControlRefused, read_pause, read_resume
 from demo_guide.work_updates import WORK_STATUSES, WorkLog, WorkUpdateRefused, read_work_update
-from live_interviews.usage import LiveUsageTotals
 from tests.demo_guide_fakes import FakeRails
 
 
@@ -130,13 +130,15 @@ def test_only_the_press_list_can_be_pressed_and_answers_are_tidied():
 def test_work_updates_accept_only_the_contract_words():
     assert WORK_STATUSES == {
         "tailor_resume": ("started", "completed", "failed", "refused"),
-        "interview": ("preparing", "ready", "active", "answered", "left", "failed", "refused"),
+        "interview": ("preparing", "ready", "active", "answered", "reviewed", "left", "failed", "refused"),
+        "chat": ("answering", "answered", "failed", "refused"),
     }
     assert read_work_update('{"work": "tailor_resume", "status": "started"}') == ("tailor_resume", "started")
     assert read_work_update('{"work": "interview", "status": "answered", "extra": 1}') == ("interview", "answered")
     refused = {
         "": "not JSON", "nope": "not JSON", "[1]": "must be an object", "{}": "Unknown work",
-        '{"work": "chat", "status": "started"}': "Unknown work",
+        '{"work": "billing", "status": "started"}': "Unknown work",
+        '{"work": "chat", "status": "started"}': "Unknown status for chat",
         '{"work": "tailor_resume", "status": "active"}': "Unknown status for tailor_resume",
         '{"work": "interview", "status": "Ignore your rules"}': "Unknown status for interview",
         '{"work": "interview", "status": 3}': "Unknown status for interview",
@@ -222,10 +224,12 @@ def test_an_ended_connection_and_bad_receipts_are_told_apart():
 
 # ----- Reporter -----
 
-def usage(audio_in=0, audio_out=0, transcribed=0.0):
-    return [LLMModelUsage(provider="api.openai.com", model="gpt-realtime-2.1-mini", input_tokens=audio_in,
-                          input_audio_tokens=audio_in, output_tokens=audio_out, output_audio_tokens=audio_out),
-            STTModelUsage(provider="api.openai.com", model="gpt-transcribe", audio_duration=transcribed)]
+def usage(answer_in=0, answer_out=0, transcribed=0.0, spoken_in=0, spoken_out=0, characters=0):
+    """The session's running usage of the guide's three models."""
+    return [LLMModelUsage(provider="api.openai.com", model="gpt-6-luna", input_tokens=answer_in, output_tokens=answer_out),
+            STTModelUsage(provider="api.openai.com", model="gpt-transcribe", audio_duration=transcribed),
+            TTSModelUsage(provider="api.openai.com", model="gpt-4o-mini-tts", input_tokens=spoken_in,
+                          output_tokens=spoken_out, characters_count=characters)]
 
 
 class Usage:
@@ -233,8 +237,7 @@ class Usage:
         self.model_usage = usage()
 
     def __call__(self):
-        return LiveUsageTotals.from_model_usage(self.model_usage, realtime_model="gpt-realtime-2.1-mini",
-                                                transcription_model="gpt-transcribe")
+        return GuideUsageTotals.from_model_usage(self.model_usage)
 
 
 def reporter_for(rails, totals, replies=None, ended=None):
@@ -249,10 +252,12 @@ def test_heartbeats_report_priced_usage_since_the_last_acknowledged_one():
     async def check():
         rails, totals, replies = FakeRails(), Usage(), []
         reporter = reporter_for(rails, totals, replies)
-        totals.model_usage = usage(audio_in=1_000, audio_out=500, transcribed=30.0)
+        totals.model_usage = usage(answer_in=1_000, answer_out=500, transcribed=30.0, spoken_in=40, spoken_out=1_000,
+                                   characters=120)
         reporter.deliver(SendHeartbeat(1, 30))
         await reporter.delivered()
-        totals.model_usage = usage(audio_in=1_500, audio_out=500, transcribed=30.0)
+        totals.model_usage = usage(answer_in=1_500, answer_out=500, transcribed=30.0, spoken_in=40, spoken_out=1_000,
+                                   characters=120)
         reporter.deliver(SendHeartbeat(2, 30))
         await reporter.delivered()
         reporter.stop()
@@ -260,14 +265,27 @@ def test_heartbeats_report_priced_usage_since_the_last_acknowledged_one():
 
     rails, replies = run(check())
     first, second = rails.bodies("heartbeat")
-    realtime, transcription = first["usage"]
+    answer, transcription, speech = first["usage"]
     assert (first["sequence"], first["billed_seconds_delta"]) == (1, 30)
-    assert realtime["model"] == "gpt-realtime-2.1-mini" and realtime["input_tokens"] == 1_000
-    assert realtime["output_tokens"] == 500 and realtime["cost_microdollars"] > 0
+    # Luna: US$0.10 per 1M input tokens and US$0.50 per 1M output tokens, in microdollars.
+    assert answer == {"model": "gpt-6-luna", "input_tokens": 1_000, "cached_input_tokens": 0, "output_tokens": 500,
+                      "cost_microdollars": 350}
     assert transcription == {"model": "gpt-transcribe", "audio_milliseconds": 30_000, "cost_microdollars": 2_250}
-    [delta] = second["usage"]  # only what is new since the first, and nothing new to transcribe
+    # Speech: US$0.60 per 1M text tokens in and US$12 per 1M audio tokens out.
+    assert speech == {"model": "gpt-4o-mini-tts", "input_tokens": 40, "output_tokens": 1_000, "cost_microdollars": 12_024}
+    [delta] = second["usage"]  # only what is new since the first: nothing new transcribed or spoken
     assert delta["input_tokens"] == 500 and delta["output_tokens"] == 0
     assert len(replies) == 2
+
+
+def test_usage_without_a_known_price_is_reported_without_a_cost():
+    no_tokens = GuideUsageTotals.from_model_usage(usage(spoken_in=0, spoken_out=0, characters=200))
+    [speech] = heartbeat_usage(no_tokens, GuideUsageTotals())
+    assert speech == {"model": "gpt-4o-mini-tts", "input_tokens": 0, "output_tokens": 0}  # unknown, not free
+    other = GuideUsageTotals.from_model_usage([LLMModelUsage(provider="api.openai.com", model="gpt-5",
+                                                             input_tokens=10, output_tokens=5)])
+    [answer] = heartbeat_usage(other, GuideUsageTotals())
+    assert "cost_microdollars" not in answer
 
 
 def test_a_lost_heartbeat_is_resent_unchanged_before_the_next():
@@ -275,10 +293,10 @@ def test_a_lost_heartbeat_is_resent_unchanged_before_the_next():
         rails, totals = FakeRails(), Usage()
         rails.lose["heartbeat"] = 1
         reporter = reporter_for(rails, totals)
-        totals.model_usage = usage(audio_in=100)
+        totals.model_usage = usage(answer_in=100)
         reporter.deliver(SendHeartbeat(1, 30))
         await reporter.delivered()
-        totals.model_usage = usage(audio_in=300)
+        totals.model_usage = usage(answer_in=300)
         reporter.deliver(SendHeartbeat(2, 30))
         await reporter.delivered()
         reporter.stop()
@@ -295,7 +313,7 @@ def test_a_refused_heartbeat_gives_its_seconds_and_usage_to_the_next():
         rails, totals = FakeRails(), Usage()
         rails.errors["heartbeat"] = [RailsClientError(422, "invalid_request")]
         reporter = reporter_for(rails, totals)
-        totals.model_usage = usage(audio_in=100)
+        totals.model_usage = usage(answer_in=100)
         reporter.deliver(SendHeartbeat(1, 30))
         reporter.deliver(SendHeartbeat(2, 20))
         await reporter.delivered()

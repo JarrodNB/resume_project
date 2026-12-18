@@ -62,8 +62,10 @@ Automated specs continue to use isolated FactoryBot users rather than these acco
 | Frontend lint | `docker compose run --rm --no-deps web npm run lint` |
 
 Replace example test paths with the relevant files. Omit the test path to run the full
-suite. AI tests disable real model requests and remote tracing; only `db`-marked tests
-use Postgres and roll back their writes. Run the full AI suite without the marker filter
+suite. AI tests disable real model requests and remote tracing, and run with CI's
+environment: `tests/conftest.py` drops the dev container's `.env` settings (model overrides,
+timeouts, provider keys) before anything loads, so a local run matches CI (about four and a half
+minutes for the whole suite). Only `db`-marked tests use Postgres and roll back their writes. Run the full AI suite without the marker filter
 to include those tests; database tests may skip if Postgres is unavailable. API specs
 need the Compose database. See each service's `AGENTS.md` for fixtures and local rules.
 

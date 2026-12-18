@@ -191,16 +191,22 @@ skip it. Export indexes are not required.
   drive a real `AgentSession` in text mode with a scripted model (`tests/live_interview_fakes.py`);
   `evals/run_live_interviewer_evals.py` checks real tool choice (see
   docs/architecture/interview-sessions.md, "Live conversation mode").
-- `demo_guide/` — the `ai-demo-guide` LiveKit Agents worker: a model-led voice guide that tours demo
-  accounts through the app (docs/architecture/demo-guide.md, "Phase 2 contract"). Same realtime and
-  transcription models, VAD turn-taking, usage pricing (`live_interviews/usage.py`) and full-content
+- `demo_guide/` — the `ai-demo-guide` LiveKit Agents worker: a voice guide that tours demo accounts
+  through the app (docs/architecture/demo-guide.md, "Phase 2 contract" and "Why a cascade"). A
+  cascade: live interviews' batch transcription model hears the visitor, a text model (`gpt-6-luna`)
+  answers them through LiveKit's OpenAI plugin, and a speech model reads every line aloud. Code says
+  the tour's fixed lines word for word (`session.say`); the model only answers the visitor, picks an
+  on-request demo by name (`show_me`, walked by code) and answers the practice interview question
+  as Maya. The answer model is part of the live speech
+  exception: LiveKit runs its turns and tools, not Pydantic AI. VAD turn-taking and full-content
   tracing as live interviews, but its own small code: `agent.py` (runner, tools, `run_demo_guide`),
+  `usage.py` (the three models' priced heartbeat usage),
   `screen_tools.py` (the contract's page/anchor allowlists, exact RPC payloads, answers turned into
   short plain sentences), `tour_state.py` (pure stop order and skip-ahead), `work_updates.py` (the
   browser's `guide.work_update` words and repeat check; phase 3), `visitor_controls.py` (the
   `guide.pause`/`guide.resume` requests; phase 4), `reporter.py` (one ordered
   queue for heartbeats, tour stops and the finish), `client.py` (the four `/internal/demo_guide/`
-  calls) and `worker.py`. Tools `go_to`/`highlight`/`describe_screen` call the visitor's
+  calls) and `worker.py` (builds the three models). Tools `go_to`/`highlight`/`describe_screen` call the visitor's
   `guide.*` RPC methods; failures and timeouts become a sentence and the tour goes on. `next_stop`
   records the stop and swaps in that stop's instructions; `end_tour` hands the goodbye to code. The
   conversation is cut back at each stop and past a cap. Reads no database. Like live interviews it is a

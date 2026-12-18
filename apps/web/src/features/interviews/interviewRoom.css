@@ -25,6 +25,11 @@
 .interview-identity { font-weight: 600; margin-top: -12px; }
 .interview-status { font-size: 14px; font-weight: 500; color: var(--muted-foreground); }
 .interview-question, .interview-received { transition: opacity 200ms ease-out; }
+/* Retrying a question: a compact ink strip under the status, so cancelling sits beside what it changes. */
+.interview-retry { display: grid; justify-items: center; gap: 6px; }
+.interview-retry-strip { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 6px; padding: 3px 3px 3px 12px; border: 1.5px solid var(--rule-strong); border-radius: 4px; background: var(--card); }
+.interview-retry-label { display: inline-flex; align-items: center; gap: 8px; padding-right: 8px; border-right: 1px solid var(--border); font-size: 14px; font-weight: 700; }
+.interview-retry-help { max-width: 46ch; color: var(--muted-foreground); font-size: 13px; line-height: 1.5; }
 .interview-stage[data-waiting="true"] .interview-question, .interview-stage[data-waiting="true"] .interview-question + .interview-question-actions { opacity: .55; }
 .interview-question { font-size: clamp(20px, 2vw, 26px); line-height: 1.5; font-weight: 500; text-wrap: pretty; }
 .interview-stage .flex, .interview-stage .interview-question-actions { display: flex; flex-wrap: wrap; align-items: start; justify-content: center; gap: 8px; }

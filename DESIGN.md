@@ -372,6 +372,13 @@ Solid and square-shouldered, like a sign you can press.
 - The interviewer is a drawn bust at the top of the stage (112px, 88px on phones): a 3px ink outline on the card color, dot eyes, short brows and a small smile, like a transit pictogram. No fill colors, shading or shadow.
 - It has four moods. Idle blinks now and then. Listening (while the candidate records or answers) nods slowly with raised brows. Thinking (while the AI works on a reply) looks up, with the breathing blue AI ring around the head. Speaking opens the mouth: with the live interviewer's measured voice, or in random syllable-sized steps for saved and browser speech.
 - The face is decorative and hidden from screen readers; the status text says the same thing. Under reduced motion it stays still and the thinking ring stays faint.
+- Retrying a question shows a compact strip under the status heading: a 1.5px ink border with 4px corners holding "Answering this question again" (bold, with a retry icon), a hairline, and a ghost "Cancel retry" button. One short gray line below says the earlier answer and feedback come back on cancel.
+
+### Answer Feedback
+- After each answer, feedback opens in a dialog: a flat sheet with a 1.5px ink border, 6px corners and the popover lift. The 22px 800-weight title sits on a 2px ink rule, and the actions (Retry question, then Continue) stay pinned and centered under a hairline while the body scrolls.
+- Strengths and Improvements are two columns (stacked under 640px), each headed in 16px bold with a count on a 2px ink rule. Strengths use green "looks good" dots; improvements use hollow ink stops, because "could improve" gets no signal color.
+- The example answer sits on a `muted` panel. Its `[placeholders]` are bold with a dashed ink underline, so it is clear what to replace. The candidate's own answer is a closed "Your answer" disclosure below, so the feedback leads.
+- Closing the dialog leaves a 1.5px ink-bordered bar, centered like the rest of the interview stage: the ringed "feedback ready" stop beside "Feedback ready", a line of help, then View feedback, Retry question and Continue. The read-only copy on the completed review shows the same body inline, with the saved answer open at the top.
 
 ### Practice Questions
 - The Questions page is a bank, not a list of batches. A 1.5px ink-bordered "Get new questions" box holds the General/Technical/Knowledge view switch, a large primary button, and one line explaining the chosen type.

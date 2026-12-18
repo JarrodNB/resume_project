@@ -1,7 +1,7 @@
 """Check the deploy's restart script against a fake `docker` (no Docker, no server needed).
 
-infra/compose/restart-changed-services.sh restarts changed services and swaps ai-live without
-cutting off running live interviews. These tests put a fake `docker` (and a no-op `sleep`) first
+infra/compose/restart-changed-services.sh restarts changed services and swaps the LiveKit workers
+(ai-live, ai-demo-guide) without cutting off their running rooms. These tests put a fake `docker` (and a no-op `sleep`) first
 on PATH, give it the containers a server might have, and check which docker commands the script
 runs. The fake keeps its containers in a JSON file and records every call. Run with
 `python3 -m unittest discover -s script -p test_restart_changed_services.py -v` (or pytest).
@@ -37,9 +37,11 @@ FAKE_DOCKER = textwrap.dedent('''\
     elif args[:3] == ["compose", "config", "--hash"]:
         out = f"{{args[3]}} {{state['want']}}\\n"
     elif args[:3] == ["compose", "ps", "-a"]:
-        out = "".join(c["id"] + "\\n" for c in containers)
+        out = "".join(c["id"] + "\\n" for c in containers if c.get("service", "ai-live") == args[-1])
     elif args[:2] == ["compose", "up"] and "--no-start" in args:
-        new = {{"id": f"c{{len(state['calls'])}}", "name": f"/app-ai-live-{{len(containers) + 1}}",
+        service = args[-1]
+        mine = [c for c in containers if c.get("service", "ai-live") == service]
+        new = {{"id": f"c{{len(state['calls'])}}", "name": f"/app-{{service}}-{{len(mine) + 1}}", "service": service,
                "hash": state["want"], "state": "created", "logs": state["new_logs"]}}
         containers.append(new)
     elif args[0] == "inspect":
@@ -58,16 +60,18 @@ FAKE_DOCKER = textwrap.dedent('''\
 ''')
 
 
-def container(id, number, hash, state="running", name=None):
-    return {"id": id, "name": name or f"/app-ai-live-{number}", "hash": hash, "state": state, "logs": ""}
+def container(id, number, hash, state="running", name=None, service="ai-live"):
+    return {"id": id, "name": name or f"/app-{service}-{number}", "hash": hash, "state": state, "logs": "",
+            "service": service}
 
 
 class RestartChangedServicesTest(unittest.TestCase):
-    def run_script(self, containers, *, new_logs="INFO registered worker\n", register_seconds=3):
-        """Run the script against a server with these ai-live containers; returns (exit code, calls, containers)."""
+    def run_script(self, containers, *, new_logs="INFO registered worker\n", register_seconds=3,
+                   services=("api", "ai-live", "web")):
+        """Run the script against a server with these worker containers; returns (exit code, calls, containers)."""
         with tempfile.TemporaryDirectory() as temp:
             bin_dir = Path(temp)
-            state = {"services": ["api", "ai-live", "web"], "want": WANT, "containers": containers,
+            state = {"services": list(services), "want": WANT, "containers": containers,
                      "new_logs": new_logs, "calls": []}
             (bin_dir / "state.json").write_text(json.dumps(state))
             docker = bin_dir / "docker"
@@ -141,6 +145,19 @@ class RestartChangedServicesTest(unittest.TestCase):
         self.assertEqual(containers["old"]["name"], "/app-ai-live-1")
         self.assertFalse([call for call in calls if "old" in call and call[0] in ("rename", "update", "kill", "rm")])
         self.assertEqual(sum(call[0] == "logs" for call in calls), 4)  # three checks, then the tail for the log
+
+    def test_the_demo_guide_worker_is_swapped_and_drained_like_ai_live(self):
+        services = ("api", "ai-live", "ai-demo-guide", "web")
+        code, calls, containers = self.run_script(
+            [container("live", 1, WANT), container("guide", 1, "oldhash", service="ai-demo-guide")], services=services)
+        self.assertEqual(code, 0)
+        self.assertIn(["compose", "up", "-d", "--remove-orphans", "api", "web"], calls)
+        new = next(c for c in containers.values() if c["id"] not in ("live", "guide"))
+        self.assertEqual(new["service"], "ai-demo-guide")
+        self.assertIn("ai-demo-guide=2", next(call for call in calls if "--no-start" in call))
+        self.assertEqual(self.started(calls), [new["id"]])
+        self.assertRegex(containers["guide"]["name"], r"^/app-ai-demo-guide-1-draining-\d+$")
+        self.assertEqual(self.drained(calls), ["guide"])  # the unchanged ai-live is left alone
 
 
 if __name__ == "__main__":

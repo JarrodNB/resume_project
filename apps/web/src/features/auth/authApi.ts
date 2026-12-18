@@ -3,7 +3,8 @@
 import { API_URL } from '@/lib/apiConfig'
 
 export interface AuthCredentials { email: string; password: string; name?: string }
-export interface SessionUser { id: string; email: string; name: string | null }
+/** Safe user fields. `demoExpiresAt` is set (ISO time) only for a short-lived demo account. */
+export interface SessionUser { id: string; email: string; name: string | null; demoExpiresAt?: string | null }
 export interface BrowserSession { user: SessionUser | null; csrfToken: string; taskOutcomeCursor?: string | null }
 
 export class AuthRequestError extends Error {
@@ -32,6 +33,16 @@ export async function sessionRequest(signal?: AbortSignal): Promise<BrowserSessi
 }
 export function signInRequest(credentials: AuthCredentials, csrfToken: string): Promise<BrowserSession> {
   return requestSession('/auth/sign_in', credentials, csrfToken)
+}
+/** Opens a demo link: Rails signs this browser out of any old account and into a fresh demo account.
+ * Fails with 404 when the link is unknown, inactive, expired or full, and 429 when rate limited. */
+export async function startDemoRequest(code: string, csrfToken: string): Promise<BrowserSession> {
+  const response = await fetch(`${API_URL}/auth/demo`, {
+    method: 'POST', credentials: 'include', headers: { ...JSON_HEADERS, 'X-CSRF-Token': csrfToken },
+    body: JSON.stringify({ code }),
+  })
+  if (!response.ok) throw new AuthRequestError(await readErrorMessages(response), response.status)
+  return response.json()
 }
 export function signUpRequest(credentials: AuthCredentials, turnstileToken: string, csrfToken: string): Promise<{ message: string }> {
   return accountRequest('/auth/sign_up', { user: credentials, turnstile_token: turnstileToken }, csrfToken)

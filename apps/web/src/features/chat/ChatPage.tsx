@@ -30,7 +30,7 @@ export function ChatPage() {
     if (createdId) void navigate(`/chat/${createdId}`)
   }
 
-  const newChat = <Button disabled={workspace.creating} onClick={() => void createChat()}><Plus aria-hidden />{workspace.creating ? 'Starting…' : 'New chat'}</Button>
+  const newChat = <Button data-tour="chat-new" disabled={workspace.creating} onClick={() => void createChat()}><Plus aria-hidden />{workspace.creating ? 'Starting…' : 'New chat'}</Button>
   const list = <ChatConversationList workspace={workspace} activeId={id} />
   const scope = <>
     <p>Careerdrafter can discuss your career and job search using what you share in chat and what you have saved.</p>

@@ -125,7 +125,7 @@ export function SavedResumeEditor({ resumeId, title = '', sections, includeSumma
       <ResumeUnsavedChanges dirty={dirty} discarded={deleted} />
       <ResumeEditorActions editing={editing} pending={pending} dirty={dirty} disabled={summaryBusy || deletion.pending || !!exportPending} errors={errors} onPreview={() => setEditing(false)} onEdit={() => setEditing(true)} onSave={() => void save()}>
         {(['PDF', 'DOCX'] as const).map((format) => (
-          <Button key={format} type="button" variant="outline" disabled={dirty || pending || summaryBusy || deletion.pending || !!exportPending} onClick={() => void download(format)}>
+          <Button key={format} type="button" variant="outline" data-tour={format === 'PDF' ? 'resume-export' : undefined} disabled={dirty || pending || summaryBusy || deletion.pending || !!exportPending} onClick={() => void download(format)}>
             <Download aria-hidden /> {exportPending === format ? `Preparing ${format}…` : `Download ${format}`}
           </Button>
         ))}

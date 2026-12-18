@@ -63,10 +63,10 @@ export function GapAnalysisResultView({
         )}
         <div className="border-t border-border pt-3">{comparedNote}</div>
       </section>
-      <RequirementGroup title="Gaps to fill" count={`${groups.gaps.length} ${groups.gaps.length === 1 ? 'gap' : 'gaps'}`} countClass="border-signal-action text-signal-action-text" empty={groups.gaps.length === 0}>
+      <RequirementGroup tour={groups.gaps.length > 0 ? 'job-gap-open' : undefined} title="Gaps to fill" count={`${groups.gaps.length} ${groups.gaps.length === 1 ? 'gap' : 'gaps'}`} countClass="border-signal-action text-signal-action-text" empty={groups.gaps.length === 0}>
         {groups.gaps.map((assessment) => <OpenRequirementRow key={assessment.requirement} {...rowProps(assessment)} />)}
       </RequirementGroup>
-      <RequirementGroup title="Could be stronger" count={`${groups.couldBeStronger.length} partly met`} countClass="border-foreground text-foreground" empty={groups.couldBeStronger.length === 0}>
+      <RequirementGroup tour={groups.gaps.length === 0 ? 'job-gap-open' : undefined} title="Could be stronger" count={`${groups.couldBeStronger.length} partly met`} countClass="border-foreground text-foreground" empty={groups.couldBeStronger.length === 0}>
         {groups.couldBeStronger.map((assessment) => <OpenRequirementRow key={assessment.requirement} {...rowProps(assessment)} />)}
       </RequirementGroup>
       <RequirementGroup title="Answered" count={`${groups.answered.length} answered`} countClass="border-foreground text-foreground" empty={groups.answered.length === 0}>
@@ -87,12 +87,15 @@ export function GapAnalysisResultView({
 
 /** A titled group of rows on an ink rule; nothing when empty. */
 function RequirementGroup({
+  tour,
   title,
   count,
   countClass,
   empty,
   children,
 }: {
+  /** The demo guide's anchor for the open requirements a visitor can answer (gaps, else partly met). */
+  tour?: 'job-gap-open'
   title: string
   count?: string
   countClass?: string
@@ -101,7 +104,7 @@ function RequirementGroup({
 }) {
   if (empty) return null
   return (
-    <section>
+    <section data-tour={tour}>
       <h3 className="flex items-center gap-2 border-b-2 border-foreground pb-2.5 text-base leading-tight font-bold">
         {title}
         {count && <Badge variant="outline" className={cn(countClass)}>{count}</Badge>}

@@ -34,7 +34,7 @@ export function ExperienceSection({ experiences, highlightsOf, movingHighlight =
 
   return (
     <>
-      <LibrarySection sectionId={LIBRARY_SECTION_ANCHORS.experience} title="Experience" count={experiences.length} emptyText="No roles yet." addLabel="Add role" onAdd={() => setEditing('new')}
+      <LibrarySection sectionId={LIBRARY_SECTION_ANCHORS.experience} tourAnchor="library-experience" title="Experience" count={experiences.length} emptyText="No roles yet." addLabel="Add role" onAdd={() => setEditing('new')}
         reviewActions={<LibrarySectionReview section="experience" />} reviewSection="experience">
         <div className="career-line">
         {experiences.map((entry, index) => (

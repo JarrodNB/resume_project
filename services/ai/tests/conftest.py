@@ -1,6 +1,14 @@
 """
-Description: Shared pytest setup. Blocks real LLM requests and Logfire exports, and provides
-fake task dependencies.
+Description: Shared pytest setup. Runs every test with CI's environment, blocks real LLM requests
+and Logfire exports, and provides fake task dependencies.
+
+The dev containers load the developer's real `.env` (model overrides, screening timeouts, provider
+keys, service addresses), and settings read it, so a test run there used to differ from CI: tests
+that assume the defaults failed and waited out real timeouts. Before anything is imported, every
+environment variable is dropped except the operating system's own, the test database and Redis
+addresses (only `db`-marked and Redis tests use them), and CI's placeholder OpenAI key, so
+`pytest` behaves the same in a dev container and in CI. A test that needs a setting sets it
+itself (`monkeypatch.setenv`).
 Index:
     - fake_file_storage: an empty FakeFileStorage
     - fake_job_site: an empty FakeJobSite
@@ -13,11 +21,17 @@ Index:
 
 import os
 
+# The environment variables a test run keeps (see the header); everything else is dropped.
+KEPT_ENVIRONMENT = {"PATH", "HOME", "USER", "HOSTNAME", "LANG", "TERM", "TZ", "TMPDIR", "PYTHONPATH",
+                    "PYTHONUNBUFFERED", "VIRTUAL_ENV", "UV_PROJECT_ENVIRONMENT", "UV_TOOL_BIN_DIR", "HF_HOME",
+                    "CI", "DB_HOST", "DB_NAME", "DB_USERNAME", "DB_PASSWORD", "DB_ADMIN_USERNAME",
+                    "DB_ADMIN_PASSWORD", "AI_TEST_REDIS_URL", "REDIS_SERVER", "TEST_REPOSITORY_ROOT"}
+KEPT_PREFIXES = ("LC_", "PYTEST_", "GITHUB_", "RUNNER_")
+for name in list(os.environ):
+    if name not in KEPT_ENVIRONMENT and not name.startswith(KEPT_PREFIXES):
+        del os.environ[name]
+os.environ["OPENAI_API_KEY"] = "ci-placeholder"  # lets agents build their provider; no request is sent
 os.environ["LOGFIRE_SEND_TO_LOGFIRE"] = "false"
-os.environ.pop("LOGFIRE_TOKEN", None)
-# Tests assume the default live interview models, so a developer override must not change them.
-os.environ.pop("INTERVIEW_PREPARATION_MODEL", None)
-os.environ.pop("INTERVIEW_DIALOGUE_MODEL", None)
 # Tests never reach a real ai-mcp service; tool tests start their own local server.
 os.environ["MCP_TOOLS_SECRET"] = "test-only-mcp-tools-secret-0123456789"
 os.environ["MCP_TOOLS_URL"] = "http://127.0.0.1:9/mcp"

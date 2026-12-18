@@ -20,6 +20,12 @@ development: &recurring
   delete_unverified_accounts:
     class: Accounts::DeleteUnverifiedAccountsJob
     schedule: every hour at minute 37
+  recover_demo_guide_connections:
+    class: Demo::RecoverGuideConnectionsJob
+    schedule: every minute
+  delete_expired_demo_accounts:
+    class: Demo::DeleteExpiredDemoAccountsJob
+    schedule: every 15 minutes
   send_trial_ending_emails:
     class: Accounts::SendTrialEndingEmailsJob
     schedule: every day at 9:10am

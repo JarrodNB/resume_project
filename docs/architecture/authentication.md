@@ -22,6 +22,17 @@ without signing in. Authenticated HTTP work
 uses Devise's `current_user`; domain reads/writes remain scoped to that user.
 Responses containing session state are not cacheable.
 
+Safe account fields are `id`, `email`, `name` and `demoExpiresAt` (ISO 8601 for a
+temporary demo account, otherwise null). `BrowserSessionPayload` builds this response
+for bootstrap, sign-in and demo sign-in alike.
+
+`POST /auth/demo` with `{ code }` (CSRF required, 10 per hour per IP) creates a
+temporary demo account from a demo link and signs the browser in to it, signing out
+any current account first. It returns the sign-in JSON, or one `404`
+`{ "error": "demo_link_unavailable" }` for every unusable link. Demo accounts cannot
+change their password or start billing and receive no email; see
+[Demo guide](demo-guide.md).
+
 Each successful session transition replaces the Apollo cache and closes the old
 socket. A BroadcastChannel sends only a change notification to other browser tabs;
 they discard their old session view and bootstrap again before rendering routes.

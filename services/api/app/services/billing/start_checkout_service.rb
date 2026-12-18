@@ -1,6 +1,6 @@
 # Starts a Stripe Checkout for a user who wants to subscribe, and returns the Checkout URL.
 #
-# Refuses if the user is already paid. Creates the user's Stripe customer once (kept on their
+# Refuses demo accounts (they are temporary and never pay) and users who are already paid. Creates the user's Stripe customer once (kept on their
 # billing row; Stripe is called with no lock held, and the row's unique user index settles double clicks) and reuses it after that.
 # Needs the Stripe key and price id (`checkout_configured?`). If Stripe isn't set up or can't be reached, returns a plain user-facing error instead of raising.
 module Billing
@@ -11,6 +11,7 @@ module Billing
     end
 
     def call
+      return failure([ BillingPage::DEMO_REFUSED ], code: :demo_account) if @user.demo?
       return failure([ BillingPage::UNAVAILABLE ]) unless @gateway.checkout_configured?
 
       customer_id = customer_id_for_unpaid_user

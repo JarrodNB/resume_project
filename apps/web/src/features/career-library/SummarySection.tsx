@@ -29,7 +29,7 @@ export function SummarySection({ profile, libraryHasContent }: { profile: Career
   const [editing, setEditing] = useState(false)
 
   return (
-    <LibrarySectionFrame sectionId={LIBRARY_SECTION_ANCHORS.summary} title="Summary" reviewSection="summary" actions={<>
+    <LibrarySectionFrame sectionId={LIBRARY_SECTION_ANCHORS.summary} tourAnchor="library-summary" title="Summary" reviewSection="summary" actions={<>
       {profile.summary && <>
         <SummaryInclusionControl checked={profile.includeSummary !== false} disabled={preference.busy} description={null} onChange={(checked) => void preference.save(UPDATE_PROFILE_MUTATION, { attributes: { includeSummary: checked } })} />
         <LibrarySectionReview section="summary" />

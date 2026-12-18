@@ -1,5 +1,6 @@
 /** Keep view switching, save feedback, and document actions together.
- * Preview is the default view; editing never discards the current draft.
+ * Preview is the default view; editing never discards the current draft. Save resume carries the
+ * voice guide's `resume-save` anchor, so the demo guide can save the draft it just had written.
  */
 import type { ReactNode } from 'react'
 import { Check, Eye, LoaderCircle, PencilLine, Save } from 'lucide-react'
@@ -47,7 +48,7 @@ export function ResumeEditorActions({ pending, disabled = false, empty = false, 
         </div>
         <div className="resume-document-actions">
           {children}
-          <Button type="button" disabled={pending || disabled || empty} onClick={onSave}>
+          <Button type="button" data-tour="resume-save" disabled={pending || disabled || empty} onClick={onSave}>
             {pending ? <LoaderCircle className="animate-spin" aria-hidden /> : <Save aria-hidden />}
             {pending ? 'Saving…' : 'Save resume'}
           </Button>

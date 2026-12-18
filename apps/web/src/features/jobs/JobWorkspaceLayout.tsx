@@ -26,12 +26,12 @@ import { useJob } from './useJobs'
 import type { JobWorkspaceContext } from './useJobWorkspace'
 import { WriteResumeAction } from './WriteResumeAction'
 
-/** Each tab's path inside `/jobs/:id`; the first is the default tab. */
+/** Each tab's path inside `/jobs/:id`; the first is the default tab. `tourAnchor` marks a tab the demo voice guide can point at. */
 const JOB_TABS = [
   { path: '', label: 'Fit' },
-  { path: 'resume', label: 'Resume' },
+  { path: 'resume', label: 'Resume', tourAnchor: 'job-resume-tab' },
   { path: 'study', label: 'Study' },
-  { path: 'interview', label: 'Interview' },
+  { path: 'interview', label: 'Interview', tourAnchor: 'job-interview-tab' },
   { path: 'posting', label: 'Posting' },
 ]
 
@@ -92,7 +92,7 @@ function JobWorkspace({ id }: { id: string }) {
     <div className="job-workspace">
       <JobBoardImportNotice jobId={id} />
       <JobImportCheckNotice jobId={id} />
-      <header className="job-workspace-header">
+      <header className="job-workspace-header" data-tour="job-posting">
         <div className="job-workspace-title">
           <h1 title={job.title}>{job.title}</h1>
           <p>{[job.company ?? 'Unknown company', job.location].filter(Boolean).join(' · ')}</p>
@@ -135,6 +135,7 @@ function JobWorkspace({ id }: { id: string }) {
               to={tab.path ? `${base}/${tab.path}` : base}
               aria-current={active ? 'page' : undefined}
               className={cn('section-tab', active && 'is-active')}
+              data-tour={tab.tourAnchor}
             >
               {tab.label}
             </Link>

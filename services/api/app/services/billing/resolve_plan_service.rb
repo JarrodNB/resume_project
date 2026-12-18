@@ -3,7 +3,8 @@
 # Reads only Rails data (the user's trial date and their billing subscription row); it never
 # calls the payment provider. Everything else asks this service instead of re-deriving the plan.
 # Also says how much known AI spend the user may use per UTC day (their hidden daily cap).
-# The cap is never shown to users. A confirmed user whose trial date is missing (confirmed while
+# The cap is never shown to users. A demo account's cap (DEMO_ACCOUNT_AI_SPEND_CAP_MICRODOLLARS)
+# covers its whole 24-hour life rather than a UTC day; AiUsage::DailySpend counts it that way. A confirmed user whose trial date is missing (confirmed while
 # the trial dates were still being added) gets the trial from seven days after confirming (Billing::Trial).
 # Index:
 #   - Plan: can_manage_billing (a Stripe customer exists), payment_failed (paid, but the last charge failed and Stripe is retrying), plan, trial_ends_at, current_period_end, cancel_at_period_end, daily_spend_cap_microdollars, trial?, paid?, ended?, ai_access?
@@ -33,7 +34,10 @@ module Billing
       elsif trial_ends_at && trial_ends_at > Time.current then "trial"
       else "ended"
       end
-      plan_cap = paid ? PAID_DAILY_AI_SPEND_CAP_MICRODOLLARS : TRIAL_DAILY_AI_SPEND_CAP_MICRODOLLARS
+      plan_cap = if paid then PAID_DAILY_AI_SPEND_CAP_MICRODOLLARS
+      elsif @user.demo? then DEMO_ACCOUNT_AI_SPEND_CAP_MICRODOLLARS
+      else TRIAL_DAILY_AI_SPEND_CAP_MICRODOLLARS
+      end
       success(Plan.new(plan: plan, trial_ends_at: trial_ends_at,
         current_period_end: subscription&.current_period_end,
         cancel_at_period_end: subscription ? subscription.cancel_at_period_end : false,

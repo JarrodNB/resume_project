@@ -20,6 +20,7 @@ when changing a contract or feature:
 | [Billing](architecture/billing.md) | Trial, paid plan, Stripe checkout and webhooks, hidden daily caps, production rollout |
 | [AI cost accounting](architecture/ai-cost-accounting.md) | Combined spend, background embedding receipts, price checks, verified reconciliation |
 | [Career library](architecture/career-library.md) | Imports, merging, retrieval, embeddings, gap analysis, tailoring, job ingestion |
+| [Demo guide](architecture/demo-guide.md) | Resume-linked demo links, temporary demo accounts with sample data, the planned voice guide |
 
 Decision rationale lives beside the behavior it explains in these guides.
 
@@ -66,6 +67,8 @@ Decision rationale lives beside the behavior it explains in these guides.
 Live interviews add one path beside this: the browser joins a LiveKit Cloud room with a token
 from Rails, the `ai-live` worker (same `services/ai` image) joins it, talks to OpenAI's realtime
 model and calls Rails' internal `live_connections` endpoints. Neither side waits on SQS.
+The demo voice guide works the same way with its own agent and Rails' internal `demo_guide`
+endpoints ([demo guide](architecture/demo-guide.md)).
 
 ## Code navigation and dependency directions
 

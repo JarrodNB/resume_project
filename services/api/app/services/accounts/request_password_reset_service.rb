@@ -10,7 +10,8 @@ module Accounts
     # Serializes resends with password changes; Devise generates and stores its token digest.
     def call
       user = User.find_by(email: @email.strip.downcase)
-      return success unless user
+      # Demo accounts look like missing ones: their placeholder address must never be mailed.
+      return success if user.nil? || user.demo?
       user.with_lock { user.send_reset_password_instructions if user.confirmed? }
       success
     rescue ActiveJob::EnqueueError

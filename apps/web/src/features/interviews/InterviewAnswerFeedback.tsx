@@ -1,7 +1,8 @@
 /** Show saved coaching separately from the candidate's answer and interviewer speech.
  * During the interview the feedback opens in a dialog as soon as it arrives, so it is read without
  * scrolling; closing it leaves a short "feedback ready" bar to reopen it. Continue leaves the review
- * step explicitly. Saved review copies after the interview are read-only and stay inline.
+ * step explicitly. Saved review copies after the interview are read-only and stay inline. During a
+ * demo tour the voice guide highlights the open dialog (its `interview-feedback` anchor).
  */
 import { useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
@@ -66,7 +67,7 @@ function ReviewFeedback({ content, answer, busy, continueDisabled, onContinue, o
       </div>
     </section>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogContent aria-describedby={undefined} className="answer-feedback-dialog">
+      <DialogContent aria-describedby={undefined} data-tour="interview-feedback" className="answer-feedback-dialog">
         <header className="answer-feedback-head"><DialogTitle>Answer feedback</DialogTitle></header>
         <div className="answer-feedback-scroll">
           <div className="answer-feedback">

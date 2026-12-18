@@ -1,6 +1,8 @@
 # Stops new trial-user AI work once the trial users' combined known spend today (UTC) reaches a
 # site-wide limit, so a wave of fake signups can't run up an unbounded bill. Paying subscribers are
-# never blocked by it, and their spend does not count toward the total.
+# never blocked by it, and their spend does not count toward the total. Demo accounts don't count
+# either: they have their own all-demo budget (AiUsage::DemoDailySpend), so demo visits can never
+# pause AI for real trial users.
 # Each receipt keeps its plan classification from creation, including after cancellation or upgrade.
 # Counts general AI, spoken interviews and background embeddings, because all of them are billed.
 # Spend from accounts deleted since is kept as anonymous daily totals (DeletedAccountAiSpend), so deleting an
@@ -14,7 +16,7 @@ module AiUsage
 
     # Capture this once when work starts; later plan changes must not move its costs.
     def self.counts_user?(user)
-      !BillingSubscription.paid.exists?(user_id: user.id)
+      !user.demo? && !BillingSubscription.paid.exists?(user_id: user.id)
     end
 
     def self.limit_reached?

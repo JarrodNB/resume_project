@@ -1,7 +1,9 @@
 # Decides whether a user may start (or continue) AI work: the plan must allow AI, today's known
 # spend must be under their hidden daily cap, then hourly starts and in-flight work are checked.
 # Spend is one combined daily total across general AI and spoken interviews. A site-wide daily limit
-# applies to trial users only. Hourly and in-flight limits stay separate for general AI and interviews.
+# applies to trial users only. Demo accounts instead have one cap over their whole life and an
+# all-demo daily budget (AiUsage::DemoDailySpend). Demo accounts get one plain message for every spend
+# or plan refusal (DEMO_LIMIT_MESSAGE), never trial or subscription wording; the codes stay the same. Hourly and in-flight limits stay separate for general AI and interviews.
 # No message ever contains a cap or spend amount; users must not be able to tune against them.
 # Optional references have their own bounded in-flight pool so they never block answering.
 # Development-only unmetered interview testing skips spend/start gates; concurrency still bounds work.
@@ -16,6 +18,7 @@ module AiUsage
     PLAN_ENDED_MESSAGE = "Your free trial has ended. Subscribe to keep using AI features."
     DAILY_LIMIT_MESSAGE = "You've reached today's usage limit. Try again tomorrow."
     SITE_LIMIT_MESSAGE = "AI features have reached today's limit for all of Careerdrafter. They'll be back after midnight UTC."
+    DEMO_LIMIT_MESSAGE = "This demo has reached its AI limit for now."
 
     # Failure code to store on an operation whose allowance check was refused: a distinct code for an
     # ended plan (the web app shows a subscribe prompt), the general limit code for everything else.
@@ -35,9 +38,9 @@ module AiUsage
     def call
       unless @interview && Interviews::LocalTesting.unmetered?
         plan = Billing::ResolvePlanService.call(user: @user).value
-        return failure([ PLAN_ENDED_MESSAGE ], code: :plan_ended) unless plan.ai_access?
-        return failure([ DAILY_LIMIT_MESSAGE ]) if DailySpend.known_microdollars(@user) >= plan.daily_spend_cap_microdollars
-        return failure([ SITE_LIMIT_MESSAGE ]) if plan.trial? && SiteDailySpend.limit_reached?
+        return failure([ limit_message(PLAN_ENDED_MESSAGE) ], code: :plan_ended) unless plan.ai_access?
+        return failure([ limit_message(DAILY_LIMIT_MESSAGE) ]) if DailySpend.known_microdollars(@user) >= plan.daily_spend_cap_microdollars
+        return failure([ limit_message(SITE_LIMIT_MESSAGE) ]) if shared_budget_reached?(plan)
         return failure([ "You've started too many #{@interview ? 'interview sessions' : 'AI tasks'} in the last hour. Please try again later." ]) if !@existing_task && hourly_limit_reached?
       end
       return failure([ "You already have #{@interview ? (@reference_work ? 'career references' : 'interview operations') : 'AI tasks'} running. Wait for them to finish, then try again." ]) if in_flight_limit_reached?
@@ -46,6 +49,18 @@ module AiUsage
     end
 
     private
+
+    # A demo account sees one plain message instead of trial, subscription or daily wording.
+    def limit_message(message)
+      @user.demo? ? DEMO_LIMIT_MESSAGE : message
+    end
+
+    # Demo accounts share the all-demo budget; other trial users share the site-wide trial budget.
+    def shared_budget_reached?(plan)
+      return DemoDailySpend.limit_reached? if @user.demo?
+
+      plan.trial? && SiteDailySpend.limit_reached?
+    end
 
     # Prepared interview children share their root's hourly admission only; all other
     # tasks keep their existing count, including failures and finished work.

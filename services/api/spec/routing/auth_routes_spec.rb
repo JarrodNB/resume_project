@@ -12,6 +12,11 @@ RSpec.describe "Auth routes", type: :routing do
     expect(get: "/auth/confirmation/verify").not_to be_routable
   end
 
+  it "routes only POST for demo sign-in" do
+    expect(post: "/auth/demo").to route_to("auth/demos#create", format: :json)
+    expect(get: "/auth/demo").not_to be_routable
+  end
+
   it "does not route account update or deletion" do
     expect(delete: "/auth/sign_up").not_to be_routable
     expect(put: "/auth/sign_up").not_to be_routable

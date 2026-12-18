@@ -143,6 +143,9 @@ joined room never claimed within 10 minutes), finishing them as `disconnected` o
 through `Interviews::FinishLiveService`. It re-checks under row locks, so it is safe to run twice
 and to race a late agent heartbeat. See
 [live interview recovery](interview-sessions.md#dropped-connections-rejoin-and-recovery).
+`Demo::RecoverGuideConnectionsJob` does the same every minute for the demo voice guide's rooms
+(no heartbeat for 2 minutes, or never claimed within 5 minutes), through `Demo::FinishGuideService`;
+see [the demo guide](demo-guide.md#rails-details).
 
 After migrations and before retiring the old runtime, run
 `bin/rails interviews:adopt_delivery`. It adopts only legacy pending/running operations

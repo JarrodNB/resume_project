@@ -21,13 +21,15 @@ interface LibrarySectionFrameProps {
   actions?: ReactNode
   reviewSection?: ReviewSection
   offLine?: boolean
+  /** Marks the section for the demo voice guide (`data-tour`). */
+  tourAnchor?: string
   children: ReactNode
 }
 
 /** Renders a section heading row above its records. */
-export function LibrarySectionFrame({ sectionId, title, actions, reviewSection, offLine = false, children }: LibrarySectionFrameProps) {
+export function LibrarySectionFrame({ sectionId, title, actions, reviewSection, offLine = false, tourAnchor, children }: LibrarySectionFrameProps) {
   return (
-    <section id={sectionId} className={cn('library-section', offLine && 'is-off-line')} aria-labelledby={`${sectionId}-heading`}>
+    <section id={sectionId} className={cn('library-section', offLine && 'is-off-line')} aria-labelledby={`${sectionId}-heading`} data-tour={tourAnchor}>
       <div className="library-section-head">
         <div className="library-section-title">
           <h2 id={`${sectionId}-heading`}>{title}</h2>

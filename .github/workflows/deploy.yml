@@ -115,8 +115,8 @@ jobs:
           aws s3 cp --only-show-errors compose.tgz "s3://jobapp-backups-016170038537/deploy/compose-${GITHUB_SHA}.tgz"
 
       # restart-changed-services.sh runs `compose up -d`, which only recreates services whose image
-      # tag or config changed. A changed ai-live starts next to the old one, which drains its live
-      # interviews in the background, so the deploy does not wait for them.
+      # tag or config changed. A changed ai-live or ai-demo-guide starts next to the old one, which
+      # drains its running rooms in the background, so the deploy does not wait for them.
       - name: Restart changed services
         env:
           TAGS: ${{ needs.plan.outputs.tags }}

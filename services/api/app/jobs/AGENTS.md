@@ -14,6 +14,8 @@ the dedicated jobs process. See `docs/architecture/background-jobs.md` from the 
 - `interviews/recover_live_connections_job.rb` — minutely end of live interview rooms whose agent went
   quiet (no heartbeat for 150 s, or never claimed within 10 minutes); see
   `Interviews::RecoverLiveConnectionsService`.
+- `demo/recover_guide_connections_job.rb` — minutely end of demo voice guide rooms whose agent went
+  quiet (no heartbeat for 2 minutes, or never claimed within 5); see `Demo::RecoverGuideConnectionsService`.
 - `ai_executions/prune_stream_grants_job.rb` — bounded expiry cleanup for observer grants;
   catches up remaining batches without touching durable model execution.
 
@@ -30,6 +32,8 @@ the dedicated jobs process. See `docs/architecture/background-jobs.md` from the 
   see `Accounts::DeleteUnverifiedAccountsService`.
 - `accounts/send_trial_ending_emails_job.rb` — daily bounded trial-ending email (once per user, skips paid users);
   see `Accounts::SendTrialEndingEmailsService`.
+- `demo/delete_expired_demo_accounts_job.rb` — every 15 minutes, bounded removal of demo accounts past
+  `demo_expires_at`; see `Demo::DeleteExpiredDemoAccountsService`.
 - `resume_imports/purge_old_uploads_job.rb` — daily bounded purge of uploaded resume files 30 days
   after their parse finished; see `docs/architecture/privacy-and-data.md`.
 - `billing/sync_subscription_job.rb` — `perform(subscription_id)` runs `Billing::SyncSubscriptionService` (default queue; retries temporary Stripe errors); enqueued by the Stripe webhook.

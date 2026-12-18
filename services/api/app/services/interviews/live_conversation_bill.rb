@@ -53,17 +53,18 @@ module Interviews
     end
 
     # True when `usage` is a list of at most one delta per known model with bounded counts only.
-    def self.valid_usage?(usage)
-      usage.is_a?(Array) && usage.length <= MODELS.length && usage.all? do |entry|
-        entry.is_a?(Hash) && MODELS.include?(entry["model"]) && (entry.keys - [ "model", *COUNTS ]).empty? &&
+    # `models` lets another LiveKit bill (Demo::GuideBill) check against its own model list.
+    def self.valid_usage?(usage, models: MODELS)
+      usage.is_a?(Array) && usage.length <= models.length && usage.all? do |entry|
+        entry.is_a?(Hash) && models.include?(entry["model"]) && (entry.keys - [ "model", *COUNTS ]).empty? &&
           entry.except("model").values.all? { |value| value.is_a?(Integer) && value.between?(0, MAX_COUNT) }
       end && usage.map { |entry| entry["model"] }.uniq.length == usage.length
     end
 
     # True when `usage` names a model this bill does not know (the agent and Rails disagree on
     # the live models), so the heartbeat can be refused with its own code.
-    def self.unknown_model?(usage)
-      usage.is_a?(Array) && usage.any? { |entry| entry.is_a?(Hash) && entry.key?("model") && !MODELS.include?(entry["model"]) }
+    def self.unknown_model?(usage, models: MODELS)
+      usage.is_a?(Array) && usage.any? { |entry| entry.is_a?(Hash) && entry.key?("model") && !models.include?(entry["model"]) }
     end
 
     # Adds one heartbeat's deltas to the running totals. A delta without a price leaves that
@@ -71,13 +72,19 @@ module Interviews
     def self.add(connection, usage)
       return if usage.empty?
 
-      task = connection.ai_task.lock!
-      report = task.ai_usage_attempts.find_by!(attempt_id: connection.observation_id)
+      add_usage(connection.ai_task, connection.observation_id, usage, stage: STAGE)
+    end
+
+    # Adds validated heartbeat deltas to the running totals of `task`'s usage report `attempt_id`,
+    # one entry per model under `stage`. Shared with Demo::GuideBill.
+    def self.add_usage(task, attempt_id, usage, stage:)
+      task.lock!
+      report = task.ai_usage_attempts.find_by!(attempt_id: attempt_id)
       totals = AiUsage::AttemptEntries.as_hashes(report).index_by { |entry| entry["model"] }
       usage.each do |delta|
         previous = totals[delta["model"]]
         priced = delta.key?("cost_microdollars") && (previous.nil? || previous.key?("cost_microdollars"))
-        entry = { "stage" => STAGE, "provider" => PROVIDER, "model" => delta["model"] }
+        entry = { "stage" => stage, "provider" => PROVIDER, "model" => delta["model"] }
         (COUNTS - [ "cost_microdollars" ]).each do |count|
           entry[count] = previous.to_h[count].to_i + delta[count].to_i if delta.key?(count) || previous&.key?(count)
         end

@@ -33,7 +33,7 @@ RSpec.describe "AI spend of deleted accounts" do
 
     yesterday = DeletedAccountAiSpend.find_by!(spend_date: 2.days.ago.utc.to_date, counts_toward_trial_budget: true)
     expect(yesterday).to have_attributes(cost_microdollars: 7_000, request_count: 1)
-    expect(DeletedAccountAiSpend.column_names).to match_array(%w[id spend_date counts_toward_trial_budget cost_microdollars request_count created_at updated_at])
+    expect(DeletedAccountAiSpend.column_names).to match_array(%w[id spend_date counts_toward_trial_budget demo cost_microdollars request_count created_at updated_at])
   end
 
   it "adds up several deleted accounts on the same day" do

@@ -1,4 +1,5 @@
-/** Starting an interview for a saved job keeps the round choices, even when the start is rejected. */
+/** Starting an interview for a saved job keeps the round choices, even when the start is rejected,
+ * and a running guided tour hears about a refused start. */
 import { fireEvent, screen } from '@testing-library/react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import type { MockLink } from '@apollo/client/testing'
@@ -10,6 +11,7 @@ import { InterviewSetup } from './InterviewSetup'
 import { JobWorkspaceLayout } from '@/features/jobs/JobWorkspaceLayout'
 import { JobInterviewTab } from './JobInterviewTab'
 import { START_INTERVIEW } from './interviewOperations'
+import { createGuideWorkHub, GuideWorkContext, type GuideWorkHub } from '@/features/demo-guide/guideWork'
 
 vi.mock('@/features/auth/useAuth', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }))
 const job = { id: 'selected-job', title: 'Laboratory technician', company: 'Sample Labs', description: null,
@@ -26,9 +28,10 @@ function started() {
   } } } }
 }
 
-function mount(mocks: MockLink.MockedResponse[]) {
+function mount(mocks: MockLink.MockedResponse[], guide?: GuideWorkHub) {
+  const setup = <InterviewSetup job={job} notice={null} />
   return renderPage({ path: '/jobs/:jobId/interview', url: '/jobs/selected-job/interview',
-    element: <InterviewSetup job={job} notice={null} />, mocks,
+    element: guide ? <GuideWorkContext value={guide}>{setup}</GuideWorkContext> : setup, mocks,
     extraRoutes: [{ path: '/practice/interviews/:id', element: <p>Saved interview</p> }],
   })
 }
@@ -75,4 +78,21 @@ it('links to Plan & billing when starting is refused because the trial ended', a
   fireEvent.click(screen.getByRole('button', { name: 'Start interview' }))
   expect(await screen.findByRole('alert')).toHaveTextContent(PLAN_ENDED_MESSAGE)
   expect(screen.getByRole('link', { name: 'Plan & billing' })).toHaveAttribute('href', '/account/billing')
+})
+
+it('marks the next setup button for the guide and tells a running guided tour when the start is refused', async () => {
+  const guide = createGuideWorkHub()
+  const heard: string[] = []
+  guide.connect((work, status) => { heard.push(`${work} ${status}`); return true })
+  const refuse = vi.fn(() => ({ data: { startInterview: { __typename: 'StartInterviewPayload', interview: null, errors: ['The demo has reached its AI limit.'], errorCode: null } } }))
+  mount([startMock(defaultSetup, refuse)], guide)
+  const next = screen.getByRole('button', { name: 'Continue to settings' })
+  expect(next).toHaveAttribute('data-tour', 'interview-start')
+  fireEvent.click(next)
+  const start = screen.getByRole('button', { name: 'Start interview' })
+  expect(start).toHaveAttribute('data-tour', 'interview-start')
+  fireEvent.click(start)
+  expect(await screen.findByText('The demo has reached its AI limit.')).toBeVisible()
+  expect(heard).toEqual(['interview refused'])
+  expect(guide.onScreen()).toEqual([{ work: 'interview', status: 'refused' }])
 })

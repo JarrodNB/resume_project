@@ -56,7 +56,7 @@ export function GapAnalysisCard({ jobId, comparison, gapResponses, dismissedRequ
   const finished = task?.status === 'COMPLETED'
 
   return (
-    <section className="grid gap-4">
+    <section className="grid gap-4" data-tour="job-gap-analysis">
       <div className={finished ? 'sr-only' : 'grid gap-1'}>
         <h2 className="text-xl font-extrabold tracking-[-0.01em]">How you match</h2>
         <p className="text-sm text-muted-foreground">

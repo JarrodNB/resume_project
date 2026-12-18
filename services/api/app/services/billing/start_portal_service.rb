@@ -1,7 +1,7 @@
 # Opens the Stripe Customer Portal for a user who has a Stripe customer, and returns its URL.
 #
 # In the portal they can update their card, see invoices or cancel at period end. Never creates a
-# customer: a user who never started checkout has nothing to manage. If Stripe isn't set up or can't
+# customer: a user who never started checkout has nothing to manage. Demo accounts are refused. If Stripe isn't set up or can't
 # be reached, returns a plain user-facing error instead of raising. Needs only the Stripe secret key
 # (`configured?`), not the checkout price id.
 module Billing
@@ -12,6 +12,7 @@ module Billing
     end
 
     def call
+      return failure([ BillingPage::DEMO_REFUSED ], code: :demo_account) if @user.demo?
       return failure([ BillingPage::UNAVAILABLE ]) unless @gateway.configured?
 
       customer_id = @user.billing_subscription&.stripe_customer_id

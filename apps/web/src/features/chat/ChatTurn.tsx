@@ -5,6 +5,9 @@
  * Assistant replies are drawn as Markdown; the user's own words stay plain text.
  * Before the first words arrive, a small moving line of stops fills the wait.
  * In the message box, Enter sends and Shift+Enter starts a new line.
+ * During a demo tour, a message sent here is reported to the voice guide (answering, answered,
+ * failed, or refused when it couldn't be sent), so the guide can talk about the reply; replies to
+ * earlier messages are never reported. The newest reply carries the guide's `chat-reply` anchor.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { SendHorizontal } from 'lucide-react'
@@ -16,6 +19,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { ErrorAlert } from '@/components/ErrorAlert'
 import { MutationErrorAlert, PlanEndedFailureLink } from '@/features/billing/PlanBillingLink'
 import { chatFailureMessage, useChatTurn } from './useChatTurn'
+import { useGuideWorkReport, useGuideWorkStatus } from '@/features/demo-guide/useGuideWork'
 
 type SavedMessage = { id: string; role: string; content: string; thumbsDown: boolean; thumbsUp: boolean }
 
@@ -38,13 +42,24 @@ export function ChatTurn({ conversationId, maxCharacters, onAccepted, messages =
   const inputLocked = turn.busy || turn.pending
   const canSend = !!draft.trim() && !oversized && !inputLocked && !turn.error && !turn.checking
 
+  // Only the reply to a message sent from this page is the guide's news.
+  const [sentId, setSentId] = useState<string | null>(null)
+  const reportToGuide = useGuideWorkReport()
+  const ours = !!turn.operation && turn.operation.id === sentId
+  const replyShown = ours && turn.operation?.status === 'accepted' && refreshedOperation === turn.operation.id
+  useGuideWorkStatus('chat', !ours ? null : failed ? 'failed' : replyShown ? 'answered' : 'answering')
+
   const input = useRef<HTMLTextAreaElement>(null)
   const refocusWhenUnlocked = useRef(false)
   async function send(event: React.SubmitEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!canSend) return
     refocusWhenUnlocked.current = document.activeElement === input.current
-    if (await turn.send(draft)) setDraft('')
+    const sent = await turn.send(draft)
+    if (sent) {
+      setDraft('')
+      setSentId(sent)
+    } else reportToGuide('chat', 'refused')
   }
 
   // Locking the box drops its focus. Hand it back so the next message can be typed right away,
@@ -79,7 +94,8 @@ export function ChatTurn({ conversationId, maxCharacters, onAccepted, messages =
       {earlier}
       {messages.length === 0 && !pendingMessage && <p className="chat-empty">This chat is ready for your first message.</p>}
       <ol className="chat-messages">
-        {messages.map((message) => <li key={message.id} className="chat-message" data-role={message.role === 'user' ? 'user' : 'assistant'}>
+        {messages.map((message, index) => <li key={message.id} className="chat-message" data-role={message.role === 'user' ? 'user' : 'assistant'}
+          data-tour={message.role === 'assistant' && index === messages.length - 1 ? 'chat-reply' : undefined}>
           <p className="chat-speaker">{message.role === 'user' ? 'You' : 'Careerdrafter'}</p>
           {message.role === 'user' ? <p className="chat-text">{message.content}</p> : <ChatMarkdown content={message.content} />}
           {message.role === 'assistant' && <ChatReplyFeedback conversationId={conversationId} messageId={message.id} thumbsDown={message.thumbsDown} thumbsUp={message.thumbsUp} />}
@@ -117,14 +133,14 @@ export function ChatTurn({ conversationId, maxCharacters, onAccepted, messages =
     <form onSubmit={(event) => void send(event)} className="chat-composer">
       <label htmlFor={`chat-message-${conversationId}`} className="sr-only">Your message</label>
       <Textarea ref={input} id={`chat-message-${conversationId}`} value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={sendOnEnter}
-        disabled={inputLocked} aria-invalid={oversized} aria-describedby={`chat-message-keys-${conversationId} chat-message-help-${conversationId}`}
+        disabled={inputLocked} data-tour="chat-message" aria-invalid={oversized} aria-describedby={`chat-message-keys-${conversationId} chat-message-help-${conversationId}`}
         enterKeyHint="send" placeholder="What would you like to work through?" className="chat-input" />
       <div className="chat-composer-foot">
         <p id={`chat-message-keys-${conversationId}`} className="chat-composer-keys"><kbd>Enter</kbd> to send, <kbd>Shift+Enter</kbd> for a new line</p>
         <p id={`chat-message-help-${conversationId}`} className="chat-composer-count" data-oversized={oversized || undefined}>
           {length.toLocaleString()} / {maxCharacters.toLocaleString()} characters{oversized ? ' — shorten your message before sending.' : ''}
         </p>
-        <Button type="submit" disabled={!canSend}><SendHorizontal aria-hidden />{turn.busy ? 'Sending…' : 'Send message'}</Button>
+        <Button type="submit" data-tour="chat-send" disabled={!canSend}><SendHorizontal aria-hidden />{turn.busy ? 'Sending…' : 'Send message'}</Button>
       </div>
     </form>
   </div>

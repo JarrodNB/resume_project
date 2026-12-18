@@ -47,7 +47,9 @@ pytest suite for the worker. Run with `docker compose run --rm ai-worker pytest`
 - `test_guardrail_task_results.py` — SQS results retain capability usage on success/block,
   preserve complete tailoring outcomes, and isolate usage between tasks.
 - Non-database tests mock profile-contact loading to keep task tracing independent of Postgres.
-- `conftest.py` — disables Logfire export and real model requests; `task_dependencies`,
+- `conftest.py` — runs every test with CI's environment (drops the local `.env` settings except the
+  test database and Redis addresses, sets the placeholder OpenAI key), disables Logfire export and
+  real model requests; `task_dependencies`,
   `fake_file_storage`, `fake_job_site`, `fake_context_reader` fixtures
 - `test_interview_feedback_instructions.py` — FunctionModel captures actual requests to verify trusted scope selects exclusively subject-correction or personal-fact coaching policies.
 - `fakes.py` — `FakeFileStorage`, `build_docx_bytes`, `FakeJobSite` (httpx.MockTransport),
@@ -129,6 +131,9 @@ pytest suite for the worker. Run with `docker compose run --rm ai-worker pytest`
 
 ## Local Rules
 
+- A test that needs a setting sets it itself (`monkeypatch.setenv`); never rely on the developer's
+  `.env`, which `conftest.py` drops.
+
 - Never call real SQS, S3, OpenAI, Logfire, or job sites from tests; pass fakes and override
   agents with `TestModel`.
 - Only `db`-marked tests touch Postgres (the compose `db` service); they roll back everything
@@ -171,3 +176,7 @@ unknown expiration within partially stated periods.
 - `test_mcp_interview_questions.py` — real HTTP practice-question list and single-question read: token-only owner scope, rejected tokens and references, hidden database errors, feedback status and current/out-of-date/none feedback rendering, STAR answers, `Q-` references that never resolve as jobs, screening reuse, blocked entries, answer receipts, caps and empty bank. `test_interview_question_bank_reader.py` verifies owner, active-slot filtering and order under reader grants.
 - `test_mcp_saved_jobs.py` — real HTTP list auth, owner scope, references, screened rendering, fail-closed checks and caps. `test_saved_jobs_reader.py` verifies active owner filtering and ordering under reader grants. Chat execution tests cover accounted saved-job listing and recent-job context, including left-out labels.
 - Saved-job tests cover summary reference rejection, owned detail reads, accounted field checks, list-to-summary receipt bounds and per-run caching.
+
+- `demo_guide_fakes.py` — fake Rails, room, visitor browser (scripted RPC answers) and a one-plan scripted model for the voice demo guide.
+- `test_demo_guide_agent.py` — a real text-mode `AgentSession`: contract RPC payloads, allowlist refusals with no RPC, tool schemas' enums, failures and timeouts as plain sentences, stop order and skip-ahead reaching Rails, fixed lines said word for word, `end_tour`/heartbeat `wrap_up`/clock/visitor-away endings, Rails ending the connection, conversation trimming, no JSON in model-facing text, and a session span with cost.
+- `test_demo_guide_parts.py` — tour order, screen payloads and sentences, the Rails client on fake HTTP, and the reporter's heartbeat sequencing, resends, refusals, retries and the three models' pricing.

@@ -60,6 +60,17 @@ runs. `AiUsage::DailySpend` leaves these tasks out of the hidden daily cap total
 incomplete until the agent's final heartbeat closes it; see
 [provider accounting](interview-provider-accounting.md#live-interviews).
 
+The demo voice guide keeps one `demo_guide_conversation` task per guide room connection, on the
+demo user, built the same way (`Demo::GuideBill`, stage `demo_guide`, the same realtime and
+transcription models). `AiUsage::DailySpend` also leaves it out (both are in
+`AiTask::LIVE_BILL_TASK_TYPES`), so the guide never uses up the demo's US$0.50 cap for other AI work;
+its own US$0.60 guide allowance limits it, and it counts toward the all-demo daily budget
+(`AiUsage::DemoDailySpend`). Its report is known only when the agent finishes the connection itself.
+When it is not, Rails also charges the unreported agent time at US$0.001 a second; that estimate is
+kept on the guide connection, not in the ledger, and is added to the guide allowance, the all-demo
+budget and deleted demo accounts' kept totals; see
+[the demo guide](demo-guide.md#limits-and-the-bill).
+
 ## Reconcile verified receipts
 
 Provider account-level totals cannot reliably identify an application's individual

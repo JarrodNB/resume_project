@@ -231,4 +231,5 @@ def test_judge_usage_and_knowledge_averages_survive_native_reports():
     assert summary["calls"] == 2
     row = summary["models"][0]
     assert row["input_tokens"] == 160 and row["output_tokens"] == 40
-    assert not summary["complete"]  # No invented price for a new judge model.
+    # 160 input tokens at $2.00 and 40 output tokens at $10.00 per million, the judge's published rates.
+    assert summary["complete"] and row["known_cost_microdollars"] == 720

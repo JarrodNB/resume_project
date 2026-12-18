@@ -53,12 +53,17 @@ MODEL_PRICES: dict[str, ModelPrice] = {
     "openai:gpt-6-luna": ModelPrice(input=0.10, cached_input=0.01, output=0.50, cache_write=0.125),
     # Standard rates from https://developers.openai.com/api/docs/pricing, checked 2026-11-02.
     "openai:gpt-6.1-terra": ModelPrice(input=1.00, cached_input=0.05, output=5.00, cache_write=1.25),
+    # The evals' judge model. Standard rates from https://developers.openai.com/api/docs/pricing, checked 2026-12-11.
+    "openai:gpt-6.1-sol": ModelPrice(input=2.00, cached_input=0.10, output=10.00, cache_write=2.50),
     "openai:gpt-5": ModelPrice(input=1.25, cached_input=0.125, output=10.00),
     "openai:gpt-5-nano": ModelPrice(input=0.05, cached_input=0.005, output=0.40),
     # The live interviewer's realtime speech model, billed by OpenAI (not LiveKit Inference).
     # Standard rates from https://developers.openai.com/api/docs/pricing, checked 2026-11-28.
     "openai:gpt-realtime-2.1-mini": ModelPrice(input=0.60, cached_input=0.06, output=2.40, audio_input=10.00,
                                                cached_audio_input=0.30, audio_output=20.00),
+    # Text to speech: text input tokens, and output tokens that are generated audio. The same rates
+    # the spoken interview's speech adapter uses (interviews/audio_providers.py). No cached rate.
+    "openai:gpt-4o-mini-tts": ModelPrice(input=0.60, cached_input=0.60, output=12.00),
     # Embeddings bill input tokens only.
     "openai:text-embedding-3-small": ModelPrice(input=0.02, cached_input=0.02, output=0.0),
     # TypeSafe Jev, https://docs.typesafe.ai/models checked 2026-10-05: $0.042 per 1M input
@@ -77,7 +82,7 @@ MODEL_PRICES: dict[str, ModelPrice] = {
 
 # Above 272K input tokens these models bill higher rates, which this table does not hold.
 # Their cache_write price is the 30-minute rate, so requests must fix that lifetime.
-SHORT_CONTEXT_MODELS = {"openai:gpt-6-luna", "openai:gpt-6.1-terra"}
+SHORT_CONTEXT_MODELS = {"openai:gpt-6-luna", "openai:gpt-6.1-terra", "openai:gpt-6.1-sol"}
 MAX_SHORT_CONTEXT_INPUT_TOKENS = 272_000
 
 
